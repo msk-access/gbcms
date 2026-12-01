@@ -126,6 +126,11 @@ impl std::hash::Hash for ReadView {
 }
 
 impl ReadView {
+    /// Where the read's alignment starts on the reference.
+    pub(crate) fn start(&self) -> i64 {
+        self.ref_start
+    }
+
     /// The readable bases `[first, after)` of a read aligned at `ref_start` with `cigar`.
     /// None when none is readable.
     pub(crate) fn new(
@@ -332,6 +337,14 @@ pub(crate) struct Hap {
     x_seg: Option<(i64, i64)>,
 }
 
+/// The first base past the event's run on one side of a haplotype's window, where the guard masks
+/// it (see [`Site::rule_run_next`]).
+pub(crate) struct RunNextCol<'a> {
+    pub col: i64,
+    pub right: bool,
+    pub next: &'a [crate::counting::carrier::NextBase],
+}
+
 /// What a haplotype column holds: a window position's reference base, or one of an applied
 /// row's own bases (the row, and the index in its ALT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +359,7 @@ impl Hap {
         self.rows.capacity() * 8 + self.seq.capacity() + self.segs.capacity() * 32 + self.seg_rows.capacity() * 8
     }
 
-    /// Measurement only: the haplotype's base at column `c` (a masked base is WILD).
+    /// The haplotype's base at column `c` (a masked base, or a column past its end, is WILD).
     pub(crate) fn base(&self, c: usize) -> u8 {
         self.seq.get(c).copied().unwrap_or(WILD)
     }
@@ -719,6 +732,10 @@ pub(crate) struct Site {
     /// the edge, where a circular contig runs on at its start): that edge, genome
     /// coordinates, as (first base, one past the last).
     edge: (Option<i64>, Option<i64>),
+    /// The rules' window of X's event (RJ-36), set once per site ([`Site::with_rule_window`]); None
+    /// for an SNV, or where the rules lay none. A REF or ALT call holds it on every haplotype
+    /// the call needs it on ([`Site::rule_columns`]).
+    rule_window: Option<crate::counting::carrier::RuleWindow>,
 }
 
 /// Measurement only, TEMPORARY: what a covered telling base read confidently as neither
@@ -1759,6 +1776,75 @@ impl Site {
     /// Whether X substitutes bases without changing the length (an SNV or an MNP).
     pub(crate) fn is_substitution(&self) -> bool {
         !self.rows[0].changes_length()
+    }
+
+    /// The site with the rules' window of its event ([`crate::counting::carrier::rule_window`]).
+    pub(crate) fn with_rule_window(mut self, window: Option<crate::counting::carrier::RuleWindow>) -> Site {
+        self.rule_window = window;
+        self
+    }
+
+    /// Whether the rules lay a window for X's event that a call must hold.
+    pub(crate) fn has_rule_window(&self) -> bool {
+        self.rule_window.is_some()
+    }
+
+    /// Whether the rules' window for X's event is a complex site's (a delins's; RJ-36).
+    pub(crate) fn rule_window_complex(&self) -> bool {
+        self.rule_window.as_ref().is_some_and(|w| w.complex)
+    }
+
+    /// The columns `[a, b]` (inclusive) of `hap` the rules' window holds for a read starting at
+    /// `read_start`: as many columns as the window's held bases, from where its first base lies in
+    /// `hap` (back from where its last does, when read from the right), as RJ-23 counts a long
+    /// insertion's equal windows. A read starting at an exon start that cuts the window's left flank
+    /// holds the window cut there (its bases before the start are the intron's).
+    pub(crate) fn rule_columns(&self, hap: &Hap, read_start: i64) -> Option<(i64, i64)> {
+        let w = self.rule_window.as_ref()?;
+        let cut = w.cut_for(read_start);
+        let shrunk = w.lens.0.min(w.lens.1) - cut.min(w.lens.0.min(w.lens.1));
+        if w.tail {
+            let hold = w.hold.min(shrunk) as i64;
+            let b = self.column_in(hap, w.to - 1 - self.start);
+            Some((b - hold + 1, b))
+        } else {
+            let hold = w.hold.saturating_sub(cut).min(shrunk) as i64;
+            let a = self.column_in(hap, w.from + cut as i64 - self.start);
+            Some((a, a + hold - 1))
+        }
+    }
+
+    /// `hap`'s own bases, before the guard's masks: each masked column holds the reference's base
+    /// there, or the applied row's own. The runs a mask lies in are the allele's: the masks weigh on
+    /// the reads alone (RJ-23, RJ-36).
+    pub(crate) fn own_bases(&self, hap: &Hap) -> Vec<u8> {
+        let mut own = hap.seq.clone();
+        for (c, b) in own.iter_mut().enumerate().filter(|(_, b)| **b == WILD) {
+            *b = match hap.source(c as i64) {
+                Source::Ref(p) => usize::try_from(p).ok().and_then(|p| self.reference.get(p)).copied().unwrap_or(WILD),
+                Source::Row(r, i) => self.rows[r].alt_al.get(i).copied().unwrap_or(WILD),
+            };
+        }
+        own
+    }
+
+    /// The columns of `hap` of the first base past each run the rules' window grew through.
+    pub(crate) fn rule_telling(&self, hap: &Hap) -> Vec<i64> {
+        self.rule_window.as_ref().map_or_else(Vec::new, |w| w.telling.iter().map(|&p| self.column_in(hap, p - self.start)).collect())
+    }
+
+    /// The first base past the event's run on each side where the guard masks it: its column in
+    /// `hap`, the side it lies on, and the bases that would run the run on there, each with the base
+    /// past it that tells it from the allele with that base there (as the rules find them, on the
+    /// alleles' own bases).
+    pub(crate) fn rule_run_next(&self, hap: &Hap) -> Vec<RunNextCol<'_>> {
+        self.rule_window.as_ref().map_or_else(Vec::new, |w| {
+            w.run_next
+                .iter()
+                .filter(|n| self.masked.contains(&(n.genome - self.start)))
+                .map(|n| RunNextCol { col: self.column_in(hap, n.genome - self.start), right: n.right, next: &n.next[..] })
+                .collect()
+        })
     }
 
     /// Whether X is a pure insertion of [`LONG_EVENT`] bases or more read over equal windows.
@@ -3135,6 +3221,7 @@ impl Site {
             background_bases,
             background_masks,
             edge,
+            rule_window: None,
         };
 
         // The context rows a read over X can reach: REF span meeting X's ± the longest read

@@ -111,6 +111,8 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   background task, HPC job or agent run fails, the next message says what failed and what follows:
   fixed and rerun, stopped on purpose, a red-first test failing as intended, or still open. The
   operator should never need to ask.
+- **Web search through Firecrawl** (2026-11-28: "Use Firecrawl to search the web when needed"). When a web search is
+  needed, use Firecrawl first. If its tools are not loaded in the session, say so and use WebSearch.
 
 ## Local first while CI minutes are short (operator, 2026-11-17)
 "we are running currently out of github actioins minutes assigned to us and we should do most of it local untill we

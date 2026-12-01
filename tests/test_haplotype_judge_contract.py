@@ -984,8 +984,9 @@ def test_another_unit_count_of_a_vntr_is_partial_evidence(tmp_path, differ):
 
 def test_reads_ending_inside_a_delins_count_alike_on_either_allele(tmp_path):
     """A 24>6 delins in unique sequence: 10 REF and 10 ALT reads spanning it, and 10 of
-    each ending three bases into its event (its first bases differ). Each read is judged
-    by the bases it holds, on REF and ALT alike: (20, 20)."""
+    each ending three bases into its event (its first bases differ). The judge holds the
+    rules path's windows at every site (RJ-36), so a read short of them is depth only, on
+    REF and ALT alike: (10, 10), as the rules path counts them."""
     ref = _contig(274, length=1600)
     p0 = 800  # 0-based start of the 24 REF bases
     rng = random.Random(6)
@@ -999,7 +1000,7 @@ def test_reads_ending_inside_a_delins_count_alike_on_either_allele(tmp_path):
     reads += [_plain(f"e{i}", ref, p0 + 3 - READ_LEN) for i in range(10)]
     reads += [_plain(f"f{i}", alt, p0 + 3 - READ_LEN) for i in range(10)]
     [(rd, ad, _)] = _run(tmp_path, ref, [row], reads)
-    assert (rd, ad) == (20, 20)
+    assert (rd, ad) == (10, 10)
 
 
 # ── Clip admission is bounded by the read's fragment (RJ-13) ──
