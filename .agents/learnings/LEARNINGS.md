@@ -42,8 +42,10 @@ regenerating a section.
   public docs and chose the light scrub (PR #450).
 - **Promotion target:** `.agents/rules/decision-protocol.md` (website pages record "decided <date>" with the ticket,
   no operator tag, no chat quote): DONE. Memory: `working-agreements.md` ("No operator words on the website") and
-  its `MEMORY.md` index line: DONE. Open: whether the agent notes (`.agents/`, `docs/harness/`, `CONTINUITY.md`)
-  keep quoting the operator waits for the operator.
+  its `MEMORY.md` index line: DONE. The agent notes (`.agents/`, `docs/harness/`, `CONTINUITY.md`) record a decision
+  as a plain, exact rule with "decided <date>", no verbatim quote, and an unclear rule is asked, not settled from
+  remembered wording (decided 2026-12-01), in the protocol and the memory note: DONE. Older notes keep their quotes
+  until rewritten.
 - **Related:** [[working-agreements]].
 
 ## [LRN-20261201-001] rule-body | the speed floor was stated as a hard gate on the judge's default
