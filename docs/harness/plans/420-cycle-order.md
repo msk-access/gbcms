@@ -90,6 +90,11 @@ case. It is read again when J1 is worked (Stage 4.1).
 
 ### 1.4 Speed (the floor: faster than the C++ GetBaseCountsMultiSample 1.2.5)
 
+Amended (operator, 2026-12-01: "if we have higher accuracy then we can compromise on speed, but it
+should not increase linearly"): where the judge is measurably more accurate, it may be slower than
+the C++ tool, but its slowdown must not grow with the input (rows, BAMs, depth). The bound's number
+waits for the operator; memory `speed-floor`.
+
 Measured on HPC with the pf71 kit's production tasks (whole nodes, untraced, 3 repeats, the
 median wall time): on 2026-10-30 (pf71, develop fe34f443) and on 2026-11-13 (pf73, develop
 3be1765b, build dv680). The rules path met the floor in all 8 cells both times (0.39 to 0.94 of
@@ -274,7 +279,9 @@ The trial's verdict comes after 2.2: every bar on two of the three items, and ba
 
 #335 with #150, #312, #412 and #406, built in the order of the gains measured in 1.4. Each change
 proves that it moves no count (binning invariance; every arm identical). Done when the floor holds
-on the pf71 kit (HPC) and the judge stays within 2 times the rules path's wall time per arm.
+on the pf71 kit (HPC) and the judge stays within 2 times the rules path's wall time per arm; or,
+where the judge is more accurate, when its ratio to the C++ tool stays level across the kit's cells
+(amended 2026-12-01, §1.4).
 
 ### Stage 4: the default
 

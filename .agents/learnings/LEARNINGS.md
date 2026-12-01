@@ -33,6 +33,19 @@ regenerating a section.
 
 ---
 
+## [LRN-20261201-001] rule-body | the speed floor was stated as a hard gate on the judge's default
+- **Status:** open (the bound's number and the reading wait for the operator).
+- **Cause:** rule-body. The `speed-floor` memory said the judge "meets the floor before it becomes the default", so a
+  summary of the 6.8.0 work named speed as the blocker of the default. The operator, 2026-12-01: "if we have higher
+  accuracy then we can compromise on speed, but it should not increase linearly". The rule had no term for a
+  slower, more accurate path, and no test of how the slowdown scales.
+- **Promotion target:** `.agents/memory/speed-floor.md` ("Accuracy may cost time, within a bound", the description
+  and the default line), `.agents/memory/MEMORY.md` (the index line) and `docs/harness/plans/420-cycle-order.md`
+  (§1.4 and Stage 3's "Done when"): DONE, uncommitted in the `334-land` worktree for the docs commit after #447.
+  Open: the bound's number, and whether "not linearly" means the ratio to the C++ tool stays level as rows, BAMs and
+  depth rise (the reading written down).
+- **Related:** [[speed-floor]], [[universal-haplotype-judge]].
+
 ## [LRN-20261128-001] rule-trigger | two #334 MNV count rules were recommended from synthetic probes alone
 - **Status:** open (the promotion waits for the operator).
 - **Cause:** rule-trigger. `decision-protocol.md` asks for a measure before a count-affecting decision, but it did not
