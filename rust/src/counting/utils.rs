@@ -210,6 +210,33 @@ pub struct ClassifyResult {
     /// better than ALT and REF: its index into `Variant::reach_rows`, `u16::MAX` where none.
     /// Diagnostic only (OBSERVED_ALLELE / COEXISTING_ALLELE).
     pub fits_listed: u16,
+    /// An ALT call over a window a run grew, left depth only because the base past the run is
+    /// masked (RJ-36): its confident bases fit the ALT as far as they go, so it is no REF's for a
+    /// sibling row's guard (RJ-25's tie rule).
+    pub grown_masked: bool,
+    /// An MNV's read whose gaps change the length of a run beside the block, with no base it reads
+    /// telling the allele as it is from the one with the run changed (RJ-36): depth only by its own
+    /// bases, with its block's own call. The engine gives it its mate's call where the mate is
+    /// another allele, or the block's call where the mate's is the same (RJ-36's mate rule).
+    pub run_untold: Option<RunUntold>,
+    /// An MNV's read whose gaps change the length of a run beside the block, told by a base it reads
+    /// (another allele, RJ-36): its block's own call. A sibling row's REF guard reads it: a read whose
+    /// block is the MNV's ALT carries the MNV's change by its own bases, wherever the alignment put them.
+    pub other_run_block: Option<RunUntold>,
+}
+
+/// The block's own call of an MNV's read whose bases tell neither run length
+/// ([`ClassifyResult::run_untold`]): REF or the ALT where its block's bases make that call and
+/// tell it from every other allele of its length (RJ-25), else none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunUntold {
+    /// The block's bases make no REF or ALT call.
+    NoCall,
+    /// The block's bases are REF's.
+    Ref,
+    /// The block's bases are the ALT's; with whether every base where the alleles differ was read
+    /// confidently as the ALT's (`mnp_confirmed`).
+    Alt(bool),
 }
 
 impl ClassifyResult {
@@ -250,6 +277,9 @@ impl ClassifyResult {
             fits_none: false,
             tied_listed: [u16::MAX; 4],
             fits_listed: u16::MAX,
+            grown_masked: false,
+            run_untold: None,
+            other_run_block: None,
         }
     }
 

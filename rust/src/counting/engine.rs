@@ -59,7 +59,7 @@ use super::fragment::{FragmentEvidence, MoleculeClass, hash_qname, hash_molecule
 use super::alignment::{SW_GAP_EXTEND, SW_GAP_OPEN};
 use super::variant_checks::{check_snp, check_mnp, check_complex, check_insertion, check_deletion, splice_skip_triage, reconstruct_span, MnpResult};
 use bio::alignment::distance::levenshtein;
-use super::utils::{find_read_pos, ref_end, soft_clips, ClassifyResult, ClassifyPhase};
+use super::utils::{find_read_pos, ref_end, soft_clips, ClassifyResult, ClassifyPhase, RunUntold};
 use crate::shared::bam_utils::{lies_outside, outside, ReadCache, Reads};
 use super::mfsd;
 use super::rna;
@@ -846,10 +846,10 @@ fn count_bam_binned_core(
                 "{}: depth reads by deciding rule over {} variant(s): withdrawn as uninformative \
                  {} REF, {} ALT ({} unjudged); ALT kept by its bases {}; exact-carrier rule {} \
                  judged, {} fell back; junction judge {}; sibling guards {} REF excluded, {} ALT \
-                 claimed; clip admissions {}; SW fallback {}",
+                 claimed; clip admissions {}; mate's call {}; SW fallback {}",
                 bam_label, all_counts.len(), t.ref_withdrawn, t.alt_withdrawn, t.alt_unjudged,
                 t.alt_by_bases, t.carrier_judged, t.carrier_fallback, t.junction_judged, t.sibling_ref_excluded,
-                t.sibling_alt_claimed, t.clip_admitted, sw,
+                t.sibling_alt_claimed, t.clip_admitted, t.mate_told, sw,
             );
 
             // Records stored without bases (SEQ '*') show no allele, so the read
@@ -1296,8 +1296,17 @@ fn count_bin_shared(
         let cache = &read_cache;
         let rna_edges = (mode == "rna").then_some(&edges);
         // The judge that counts a row: the call's, or the sequence judge for a row prep routed
-        // to it under the rules (RJ-25, 2026-11-03).
-        let judge_of = |v: &Variant| if v.judge_routed { judge::ReadJudge::Haplotype } else { read_judge };
+        // to it under the rules (RJ-25, 2026-11-03), or the rules for a row whose run ends the
+        // reference with no base past it (RJ-36: both paths count it alike, and say so).
+        let judge_of = |v: &Variant| {
+            if v.judge_routed {
+                judge::ReadJudge::Haplotype
+            } else if read_judge == judge::ReadJudge::Haplotype && carrier::judge_defers(v) {
+                judge::ReadJudge::Rules
+            } else {
+                read_judge
+            }
+        };
         let guard_of = |v| {
             carrier::CarrierGuard::new(move || {
                 let counted = |r: &Record| counted_read(r, v, mode, enforce_strandedness, strandedness, min_mapq);
@@ -1306,7 +1315,7 @@ fn count_bin_shared(
                     // do: heuristic BAQ where it applies, and in RNA a clip reaching an exon edge
                     // left out (one quality contract).
                     let use_baq = baq_applies(apply_baq, boundary_distance(v, annotation));
-                    let spare = if use_baq { baq_own_span(v) } else { None };
+                    let spare = if use_baq { baq_own_span(v, false) } else { None };
                     junction::guard_read_as(cache, v, &counted, min_baseq, siblings, &|r: &Record| {
                         Some((effective_quals(r, use_baq, spare), carrier::readable_with(r, rna_edges)?))
                     })
@@ -1323,7 +1332,7 @@ fn count_bin_shared(
         let tolerance_of = |v| {
             carrier::Tolerance::new(v, move |each: &mut dyn FnMut(&Record, &[u8])| {
                 let use_baq = baq_applies(apply_baq, boundary_distance(v, annotation));
-                let spare = if use_baq { baq_own_span(v) } else { None };
+                let spare = if use_baq { baq_own_span(v, true) } else { None };
                 let counted = |r: &Record| counted_read(r, v, mode, enforce_strandedness, strandedness, min_mapq);
                 tolerance_reads(cache, v, use_baq, spare, &counted, each);
             })
@@ -1361,7 +1370,7 @@ fn count_bin_shared(
             }
         };
 
-        let (counts_orig, obs_orig) = count_variant_from_cache(
+        let (counts_orig, obs_orig, told) = count_variant_with_mates(
             &read_cache, variant, siblings,
             min_mapq, min_baseq,
             filter_improper_pair, filter_indel,
@@ -1445,11 +1454,12 @@ fn count_bin_shared(
             // The main counts' BAQ rule on the main counts' own distance (a
             // decomposed form keeps the variant's contig, position and REF).
             let use_baq = baq_applies(apply_baq, final_counts.exon_boundary_dist);
+            // (the original form's untold reads: these counts and ASJD read the row as given)
             let (read_cts, frag_cts) = count_per_transcript(
                 &read_cache, variant, siblings, annot,
                 min_mapq, min_baseq, fragment_qual_threshold,
                 backend, use_baq, umi_tag, enforce_strandedness, strandedness,
-                amplicon_mode, &rules,
+                amplicon_mode, &rules, &told,
             );
             final_counts.transcript_read_counts = read_cts;
             final_counts.transcript_fragment_counts = frag_cts;
@@ -1461,7 +1471,7 @@ fn count_bin_shared(
             let asjd = detect_asjd(
                 &read_cache, variant, siblings, annot,
                 min_mapq, min_baseq, backend, use_baq, enforce_strandedness, strandedness,
-                fasta_reader, &rules,
+                fasta_reader, &rules, umi_tag, amplicon_mode, &told,
             );
             final_counts.asjd_flag = asjd.flag;
             final_counts.asjd_pval = asjd.pval;
@@ -1529,14 +1539,14 @@ fn row_haplotypes<'a, R: Reads + ?Sized>(
             return (None, Vec::new());
         };
         let use_baq = baq_applies(apply_baq, boundary_distance(v, annotation));
-        let spare = if use_baq { baq_own_span(v) } else { None };
+        let spare = if use_baq { baq_own_span(v, false) } else { None };
         let reads = run
             .iter()
             .enumerate()
             .filter(|(_, r)| !lies_outside(r, (v_start, v_end)) && counted(r))
             .map(|(at, r)| (at, r, effective_quals(r, use_baq, spare)));
         let (reads, from) = judge::site_views(reads, min_baseq, rules);
-        let site = judge::site_for(v, rules.guard.and_then(|g| g.get(v)), reference, &reads);
+        let site = judge::site_for(v, rules.guard.and_then(|g| g.get(v)), reference, &reads, rules);
         // the calls on these records take these views rather than read them again
         (site, judge::kept_views(reads, from, min_baseq, rules))
     })
@@ -1668,6 +1678,44 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
     variant_index: u32,
     rules: &carrier::ReadRules,
 ) -> Result<(BaseCounts, Vec<Observation>)> {
+    let (counts, observations, _) = count_variant_with_mates(
+        read_cache, variant, sibling_variants, min_mapq, min_baseq, _filter_improper_pair, _filter_indel,
+        fragment_qual_threshold, backend, apply_baq, umi_tag, mode, enforce_strandedness, strandedness, mfsd,
+        editing_sites, annotation, amplicon_mode, emit_obs, variant_index, rules,
+    )?;
+    Ok((counts, observations))
+}
+
+/// [`count_variant_from_cache`], with the final call of each MNV read the mate rule told (RJ-36),
+/// which the per-transcript counts and ASJD read so that every count at the row counts it alike.
+#[allow(clippy::too_many_arguments)]
+fn count_variant_with_mates<R: Reads + ?Sized>(
+    read_cache: &R,
+    variant: &Variant,
+    sibling_variants: &[Variant],
+    min_mapq: u8,        // Used in Phase 1 for MAPQ skip after MQ0 tracking
+    min_baseq: u8,
+    _filter_improper_pair: bool, // Already filtered in Phase 0
+    _filter_indel: bool,         // Already filtered in Phase 0
+    fragment_qual_threshold: u8,
+    backend: &AlignmentBackend,
+    apply_baq: bool,
+    umi_tag: Option<[u8; 2]>,
+    mode: &str,
+    enforce_strandedness: bool,
+    strandedness: rna::Strandedness,
+    mfsd: bool,
+    editing_sites: &Option<std::sync::Arc<rna::EditingSites>>,
+    annotation: &Option<std::sync::Arc<AnnotationIndex>>,
+    amplicon_mode: bool,
+    // ── Observation export (additive; counting is untouched) ──
+    // `emit_obs` is the output-aware gate (invariant 3): when false, no per-molecule
+    // rows are built or allocated. `variant_index` is stamped onto each row so the
+    // caller can join back to its input `variants` list.
+    emit_obs: bool,
+    variant_index: u32,
+    rules: &carrier::ReadRules,
+) -> Result<(BaseCounts, Vec<Observation>, MateCalls)> {
 
     let mut counts = BaseCounts::default();
 
@@ -1727,7 +1775,7 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
     }
     let use_baq = baq_applies(apply_baq, exon_boundary_dist);
     // The variant's own indel span that BAQ leaves alone, once per variant.
-    let baq_spare = if use_baq { baq_own_span(variant) } else { None };
+    let baq_spare = if use_baq { baq_own_span(variant, rules.judge == judge::ReadJudge::Rules) } else { None };
     if apply_baq && !use_baq {
         debug!(
             "BAQ skipped at {}:{} {}>{}: bases {}-{} are {}bp from an annotated exon boundary",
@@ -1754,6 +1802,16 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
     // (OBSERVED_ALLELE / COEXISTING_ALLELE), counted with DP.
     let mut tied_with: Vec<u32> = vec![0; variant.reach_rows.len()];
     let mut fits_listed: Vec<u32> = vec![0; variant.reach_rows.len()];
+    // RJ-36's mate rule, at an MNV's row: each counted read's call by its pair and read number,
+    // and the reads whose bases tell neither length of a run beside the block, depth only until
+    // their mates' calls are known (after the loop).
+    let mate_rule = window::allele_kind(&variant.ref_allele, &variant.alt_allele) == Some(AlleleKind::Mnp);
+    let mut mate_calls: Vec<(u64, bool, MateCall)> = Vec::new();
+    // (the antisense reads strandedness excludes, whose calls tell only each other's)
+    let mut excluded_calls: Vec<(u64, bool, MateCall)> = Vec::new();
+    let mut untold: Vec<UntoldRead> = Vec::new();
+    // each untold read's final call, for the per-transcript counts and ASJD
+    let mut told = MateCalls::default();
 
     // Create SW aligners ONCE per variant (indelpost pattern), scored by `sw_score`.
     let mut alt_aligner = Aligner::new(SW_GAP_OPEN, SW_GAP_EXTEND, &sw_score);
@@ -1886,20 +1944,18 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
         // read still counts toward DP/DPF and is recorded as
         // partial_alt/any_alt below.
         // The haplotype judge weighs the site's alleles itself: no sibling contest.
-        let contested = rules.judge == judge::ReadJudge::Rules;
-        let claimed_by_sibling = contested && sibling_claims_alt(
-            record, variant, &result, sibling_variants, effective_quals, min_baseq, rules,
-        );
-        let is_alt = result.is_alt && !claimed_by_sibling;
         // ── MULTI-ALLELIC REF GUARD: a REF read that is ALT for a sibling
         // whose change lies where this row's REF is read (`ref_guard_siblings`)
         // is the sibling's molecule. Excluded here, beside the AD guard, so RD and
         // RDF drop the same molecules; recorded as partial_alt/any_alt below.
-        let ref_claimed_by_sibling = contested && sibling_claims_ref(
-            record, variant, &result, &ref_guard_siblings, effective_quals, min_baseq,
-            &mut alt_aligner, &mut ref_aligner, backend, rules,
+        // (`row_call`, the call every count at the row reads, an MNV's untold read
+        // weighed by both guards as its block's call.)
+        let call = row_call(
+            record, variant, &result, sibling_variants, &ref_guard_siblings, effective_quals, min_baseq,
+            &mut alt_aligner, &mut ref_aligner, backend, rules, mate_rule,
         );
-        let is_ref = result.is_ref && !ref_claimed_by_sibling;
+        let (is_ref, is_alt) = (call.is_ref, call.is_alt);
+        let (claimed_by_sibling, ref_claimed_by_sibling) = (call.alt_claimed, call.ref_claimed);
         // One line per classified read, named, so a count can be traced back to
         // the reads behind it (read-level validation against the BAM).
         trace!(
@@ -1922,6 +1978,16 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
                 counts.antisense_depth += 1;
                 if is_alt {
                     counts.antisense_strand_alt_count += 1;
+                }
+            }
+            // RJ-36's mate rule holds for this tally too: an excluded read's call tells its
+            // excluded mate's, and an untold one takes its excluded mate's call after the loop.
+            if mate_rule {
+                let (pair, _) = molecule_key(record, umi_tag, amplicon_mode);
+                let read1 = record.is_first_in_template();
+                excluded_calls.push((pair, read1, call.mate_call()));
+                if let Some(block) = call.untold {
+                    untold.push(UntoldRead::new(record, variant, &result, pair, block, mode, strandedness, true));
                 }
             }
             continue;
@@ -2023,8 +2089,8 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
             d.carrier_judged += u64::from(result.carrier_judged);
             d.junction_judged += u64::from(result.junction_judged);
             d.carrier_fallback += u64::from(result.carrier_fallback);
-            d.sibling_ref_excluded += u64::from((result.is_ref || result.ref_untold) && ref_claimed_by_sibling);
-            d.sibling_alt_claimed += u64::from(result.is_alt && claimed_by_sibling);
+            d.sibling_ref_excluded += u64::from(call.ref_excluded);
+            d.sibling_alt_claimed += u64::from(claimed_by_sibling);
             d.clip_admitted += u64::from(clip_admitted);
         }
 
@@ -2056,7 +2122,7 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
         // The size is read only by the mFSD size classes below (`evidence.insert_size`, gated
         // by `mfsd`), so with mFSD off it is not computed: a 0 is ignored by `observe`.
         let tlen = mfsd::fragment_size_for_evidence(mfsd, record, variant, is_alt);
-        let informative = !result.uninformative || ref_claimed_by_sibling;
+        let informative = !result.uninformative || ref_claimed_by_sibling || claimed_by_sibling;
         evidence.observe(is_ref, is_alt, base_qual, is_read1, is_forward, tlen, result.has_n_base, result.is_structural, record.mapq(), informative);
 
         // Secondary/supplementary records end here: they are fragment evidence
@@ -2067,6 +2133,12 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
         // disabled.
         if !first_class {
             continue;
+        }
+        // A read whose ALT or REF call a sibling claimed is partial evidence for this row (below).
+        let sibling_claimed = claimed_by_sibling || ref_claimed_by_sibling;
+        let partial = call.partial;
+        if mate_rule {
+            mate_calls.push((mol_hash, is_read1, call.mate_call()));
         }
 
         // ── ALLELE-SPECIFIC COUNTS: only REF/ALT reads contribute to RD/AD.
@@ -2096,13 +2168,16 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
             // ALT or REF call was claimed by a sibling is partial evidence
             // for this row: the molecule carries a variant in this tract but
             // belongs to the sibling's representation.
-            let sibling_claimed = claimed_by_sibling || ref_claimed_by_sibling;
-            if result.partial_match_count > 0 || result.has_nearby_evidence || sibling_claimed {
+            if partial {
                 counts.any_alt += 1;
                 counts.partial_alt += 1;
                 trace!("partial_alt++: partial_match={} nearby_evidence={} sibling_claimed={} (any_alt={}, partial_alt={})",
                     result.partial_match_count, result.has_nearby_evidence, sibling_claimed,
                     counts.any_alt, counts.partial_alt);
+            } else if let Some(block) = call.untold {
+                // An MNV's read whose bases tell neither run length: depth only until its mate's
+                // call is known (RJ-36's mate rule, after the loop).
+                untold.push(UntoldRead::new(record, variant, &result, mol_hash, block, mode, strandedness, false));
             }
             continue;
         }
@@ -2150,6 +2225,73 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
                 counts.antisense_depth += 1;
                 if is_alt { counts.antisense_strand_alt_count += 1; }
             }
+        }
+    }
+
+    // ── RJ-36's MATE RULE: an MNV's read whose bases tell neither length of a run beside the
+    // block takes its mate's call: another allele where the mate is, REF or the ALT where the
+    // mate's call is its block's own; else it stays depth only. DP and its fragment hold it
+    // already (the fragment takes its mate's call). An antisense read strandedness excludes
+    // takes its excluded mate's call for the antisense tally alone.
+    if !untold.is_empty() {
+        let (calls, excluded) = (MateCalls::calls(mate_calls), MateCalls::calls(excluded_calls));
+        for u in &untold {
+            let (mate, call) = MateCalls::told_by(if u.excluded { &excluded } else { &calls }, u.pair, u.read1, u.block);
+            // The read's call line again, now with its final call (the last line for a read is its
+            // count's), and the mate's call and its block's own beside it.
+            trace!(
+                "read call {}:{} {}>{} read={} mate={} ref={} alt={} phase={:?} partial={} nearby=false \
+                 sibling_claimed=false ref_sibling_claimed=false uninformative={} antisense_excluded={} \
+                 rule=mate_call mate_call={:?} block={:?}",
+                variant.chrom, variant.pos + 1, variant.ref_allele, variant.alt_allele,
+                String::from_utf8_lossy(&u.name), if u.read1 { 1 } else { 2 },
+                call == MateCall::Ref, call == MateCall::Alt, u.phase, u8::from(call == MateCall::Partial),
+                call == MateCall::Untold, u.excluded, mate, u.block,
+            );
+            if !u.excluded {
+                told.0.insert((u.pair, u.read1, u.block), call);
+            }
+            match call {
+                MateCall::Untold => continue,
+                _ if u.excluded => {}
+                MateCall::Partial => {
+                    counts.any_alt += 1;
+                    counts.partial_alt += 1;
+                }
+                MateCall::Ref => {
+                    counts.rd += 1;
+                    if u.reverse { counts.rd_rev += 1; } else { counts.rd_fwd += 1; }
+                    ref_dists.extend(u.dist);
+                }
+                MateCall::Alt => {
+                    counts.ad += 1;
+                    counts.any_alt += 1;
+                    if u.block == RunUntold::Alt(true) { counts.mnp_confirmed_alt += 1; }
+                    for (k, n) in spelled.iter_mut().enumerate() {
+                        *n += u.spells.0 >> k & 1;
+                    }
+                    for (k, n) in spelled_indel.iter_mut().enumerate() {
+                        *n += u32::from(u.spells.1 >> k & 1 == 1);
+                    }
+                    if u.reverse { counts.ad_rev += 1; } else { counts.ad_fwd += 1; }
+                    alt_dists.extend(u.dist);
+                    if u.junction { counts.splice_spanning_count += 1; }
+                }
+            }
+            // REF and ALT reads count in the RNA strand depths, as in the loop
+            match (u.sense, call) {
+                (Some(true), MateCall::Ref | MateCall::Alt) => {
+                    counts.sense_depth += 1;
+                    counts.sense_strand_alt_count += u32::from(call == MateCall::Alt);
+                }
+                (Some(false), MateCall::Ref | MateCall::Alt) => {
+                    counts.antisense_depth += 1;
+                    counts.antisense_strand_alt_count += u32::from(call == MateCall::Alt);
+                }
+                _ => {}
+            }
+            // (a tally of the reads counted with DP)
+            counts.decisions.mate_told += u64::from(!u.excluded);
         }
     }
 
@@ -2360,12 +2502,12 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
         "Phase stats {}:{} {}>{}: P0={} P1={} P2={} P2.5={} P3={} splice_skip_excluded={} \
          sw_fallback={} clip_candidates={} | withdrawn ref={} alt={} (unjudged {}) \
          alt_by_bases={} carrier judged={} fallback={} junction judged={} sibling ref_excluded={} \
-         alt_claimed={} clip_admitted={} ({} backend, {} reads overlapping the window)",
+         alt_claimed={} clip_admitted={} mate_told={} ({} backend, {} reads overlapping the window)",
         variant.chrom, variant.pos + 1, variant.ref_allele, variant.alt_allele,
         phase_counts[0], phase_counts[1], phase_counts[2], phase_counts[3], phase_counts[4],
         counts.splice_skip_excluded, counts.sw_fallback_reads, counts.clip_candidates,
         d.ref_withdrawn, d.alt_withdrawn, d.alt_unjudged, d.alt_by_bases, d.carrier_judged,
-        d.carrier_fallback, d.junction_judged, d.sibling_ref_excluded, d.sibling_alt_claimed, d.clip_admitted,
+        d.carrier_fallback, d.junction_judged, d.sibling_ref_excluded, d.sibling_alt_claimed, d.clip_admitted, d.mate_told,
         match backend {
             AlignmentBackend::SmithWaterman => "SW",
             AlignmentBackend::PairHMM { .. } => "HMM",
@@ -2373,7 +2515,7 @@ fn count_variant_from_cache<R: Reads + ?Sized>(
         reads_considered,
     );
 
-    Ok((counts, observations))
+    Ok((counts, observations, told))
 }
 
 
@@ -2466,7 +2608,12 @@ fn sibling_claims_ref<F: Fn(u8, u8) -> i32>(
         let sib_result = check_allele_with_qual(
             record, sib, &[], quals, min_baseq, alt_aligner, ref_aligner, backend, rules,
         );
-        if sib_result.is_alt {
+        // (a sibling's ALT call a grown run's masked base left depth only is its ALT as far as the read's
+        // confident bases go: no REF here either; nor is an MNV sibling's read whose block is its ALT, the
+        // run beside the block of another length or untold: its own bases carry the MNV's change, wherever
+        // the alignment put them, RJ-36)
+        let block_alt = |b: Option<RunUntold>| matches!(b, Some(RunUntold::Alt(_)));
+        if sib_result.is_alt || sib_result.grown_masked || block_alt(sib_result.run_untold) || block_alt(sib_result.other_run_block) {
             trace!(
                 "Multi-allelic guard: read={} is ALT for sibling {}>{} at {}:{} inside the \
                  window of {}>{} — excluded from its REF",
@@ -2989,7 +3136,22 @@ fn check_allele_with_qual<F: Fn(u8, u8) -> i32>(
         classify_complex(record, variant, route, siblings, quals, min_baseq, alt_aligner, ref_aligner, backend, rules)
     } else if kind == AlleleKind::Mnp {
         // MNP: selective discriminating-position quality gate with no Phase 3 fallback.
-        match check_mnp(record, variant, quals, min_baseq) {
+        let mnp = check_mnp(record, variant, quals, min_baseq);
+        // A read an aligner wrote with its gap off the block is judged by its own bases, as one
+        // written with the gap at the block (RJ-4, judged by bases): where its gaps change the length
+        // of a run beside the block, it is another allele (or depth only, where no base it reads tells
+        // it from REF and the ALT), whatever its block where the alignment places it (RJ-36; decided).
+        // Where they leave its length as it is, its bases decide only over a block the alignment reads
+        // REF, another allele or none confidently: an ALT read keeps its call, and REF changes only to
+        // ALT.
+        if let Some((result, run)) = by_mnv_block(record, variant, quals, min_baseq, rules) {
+            let aligned_ref = matches!(mnp, MnpResult::Ref(..));
+            let off_alt = matches!(mnp, MnpResult::Ref(..) | MnpResult::ThirdAllele(..) | MnpResult::LowQuality(..));
+            if run || (off_alt && (result.is_alt || (result.is_ref && !aligned_ref))) {
+                return result;
+            }
+        }
+        match mnp {
             MnpResult::Ref(_, had_n)
                 if rules.guard.and_then(|g| g.get(variant)).is_some_and(|g| {
                     !carrier::tells_others_aligned(record, quals, min_baseq, variant, g, carrier::Side::Ref)
@@ -3189,6 +3351,19 @@ fn by_bases(
     Some(result)
 }
 
+/// An MNV's read written with its gap off the block, judged by its own bases
+/// (`carrier::mnv_block_judged`), with whether its gaps change the length of a run beside the block;
+/// or None.
+fn by_mnv_block(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules: &carrier::ReadRules) -> Option<(ClassifyResult, bool)> {
+    let (mut result, run) = carrier::mnv_block_judged(record, variant, quals, min_baseq, rules)?;
+    result.carrier_judged = true;
+    trace!(
+        "{}:{} {}>{} read={}: an MNV read with its gap off the block, judged by its own bases: ref={} alt={} another run length={}",
+        variant.chrom, variant.pos + 1, variant.ref_allele, variant.alt_allele, read_name(record), result.is_ref, result.is_alt, run,
+    );
+    Some((result, run))
+}
+
 /// Smith-Waterman scoring for the read classifiers: an N in the read or the
 /// haplotype is neutral (0), evidence for neither a match nor a mismatch (as in
 /// GATK), so duplex-masked bases decide nothing.
@@ -3232,6 +3407,196 @@ fn molecule_key(record: &Record, umi_tag: Option<[u8; 2]>, amplicon_mode: bool) 
         key ^= if record.is_first_in_template() { 0x1 } else { 0x2 };
     }
     (key, umi.is_some())
+}
+
+/// A counted read's call at an MNV's row, for RJ-36's mate rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MateCall {
+    Ref,
+    Alt,
+    /// Another allele (partial_alt).
+    Partial,
+    /// Depth only.
+    Untold,
+}
+
+/// Each untold MNV read's final call (RJ-36's mate rule), by its pair, read number and block's own
+/// call, from the main counts. The per-transcript counts and ASJD read it, so every count at the row
+/// counts the read alike; a read it does not hold stays depth only.
+#[derive(Debug, Default)]
+struct MateCalls(HashMap<(u64, bool, RunUntold), MateCall>);
+
+impl MateCalls {
+    /// Each read's call by its pair and read number; two records of one pair and read number that
+    /// disagree tell nothing.
+    fn calls(calls: Vec<(u64, bool, MateCall)>) -> HashMap<(u64, bool), MateCall> {
+        let mut map: HashMap<(u64, bool), MateCall> = HashMap::with_capacity(calls.len());
+        for (pair, read1, call) in calls {
+            map.entry((pair, read1)).and_modify(|c| if *c != call { *c = MateCall::Untold }).or_insert(call);
+        }
+        map
+    }
+
+    /// An untold read's mate's call in `calls`, and the read's own from it: another allele where the
+    /// mate is, REF or the ALT where the mate's call is the block's own, else depth only.
+    fn told_by(calls: &HashMap<(u64, bool), MateCall>, pair: u64, read1: bool, block: RunUntold) -> (MateCall, MateCall) {
+        let mate = calls.get(&(pair, !read1)).copied().unwrap_or(MateCall::Untold);
+        let call = match (mate, block) {
+            (MateCall::Partial, _) => MateCall::Partial,
+            (MateCall::Alt, RunUntold::Alt(_)) => MateCall::Alt,
+            (MateCall::Ref, RunUntold::Ref) => MateCall::Ref,
+            _ => MateCall::Untold,
+        };
+        (mate, call)
+    }
+
+    /// The final call the main counts gave an untold read (depth only where they held none).
+    fn of(&self, pair: u64, read1: bool, block: RunUntold) -> MateCall {
+        self.0.get(&(pair, read1, block)).copied().unwrap_or(MateCall::Untold)
+    }
+}
+
+/// A read's call at a row as every count at the row reads it (the main counts, the per-transcript
+/// counts, ASJD): its classification after the multi-allelic guards (the rules path; the sequence
+/// judge weighs the site's alleles itself).
+#[derive(Debug, Clone, Copy)]
+struct RowCall {
+    is_ref: bool,
+    is_alt: bool,
+    /// A sibling claimed it as ALT (the AD-claiming guard).
+    alt_claimed: bool,
+    /// A sibling claimed it from this row's REF (the REF guard).
+    ref_claimed: bool,
+    /// The REF guard's claim on a read the row's REF would hold otherwise (logs only).
+    ref_excluded: bool,
+    /// Another allele: partial bases, nearby evidence, or a sibling's claim (partial_alt).
+    partial: bool,
+    /// An MNV's read no base tells the run's length of, with its block's own call: depth only until
+    /// its mate's call is known (RJ-36's mate rule).
+    untold: Option<RunUntold>,
+}
+
+impl RowCall {
+    fn mate_call(&self) -> MateCall {
+        if self.is_alt {
+            MateCall::Alt
+        } else if self.is_ref {
+            MateCall::Ref
+        } else if self.partial {
+            MateCall::Partial
+        } else {
+            MateCall::Untold
+        }
+    }
+
+    /// REF and ALT as a count reads them, an untold read with the final call the main counts gave it.
+    fn counted(&self, told: &MateCalls, pair: u64, read1: bool) -> (bool, bool) {
+        match self.untold {
+            Some(block) => {
+                let call = told.of(pair, read1, block);
+                (call == MateCall::Ref, call == MateCall::Alt)
+            }
+            None => (self.is_ref, self.is_alt),
+        }
+    }
+}
+
+/// [`RowCall`] of a classified read. Under the rules the two multi-allelic guards weigh an MNV's read
+/// no base tells the run's length of as its block's REF or ALT call: whose molecule it is, its
+/// block's bases answer, as a plain MNP read's do; whether it counts, its mate's call decides (RJ-36).
+#[allow(clippy::too_many_arguments)]
+fn row_call<F: Fn(u8, u8) -> i32>(
+    record: &Record,
+    variant: &Variant,
+    result: &ClassifyResult,
+    sibling_variants: &[Variant],
+    ref_guard_siblings: &[&Variant],
+    quals: &[u8],
+    min_baseq: u8,
+    alt_aligner: &mut Aligner<F>,
+    ref_aligner: &mut Aligner<F>,
+    backend: &AlignmentBackend,
+    rules: &carrier::ReadRules,
+    mate_rule: bool,
+) -> RowCall {
+    let contested = rules.judge == judge::ReadJudge::Rules;
+    let weighed = match result.run_untold.filter(|_| mate_rule) {
+        Some(block @ (RunUntold::Ref | RunUntold::Alt(_))) => ClassifyResult {
+            is_ref: block == RunUntold::Ref,
+            is_alt: block != RunUntold::Ref,
+            mnp_confirmed: block == RunUntold::Alt(true),
+            uninformative: false,
+            ..*result
+        },
+        _ => *result,
+    };
+    let alt_claimed = contested && sibling_claims_alt(record, variant, &weighed, sibling_variants, quals, min_baseq, rules);
+    let ref_claimed = contested
+        && sibling_claims_ref(record, variant, &weighed, ref_guard_siblings, quals, min_baseq, alt_aligner, ref_aligner, backend, rules);
+    let is_alt = result.is_alt && !alt_claimed;
+    let is_ref = result.is_ref && !ref_claimed;
+    let partial = !is_ref && !is_alt && (result.partial_match_count > 0 || result.has_nearby_evidence || alt_claimed || ref_claimed);
+    RowCall {
+        is_ref,
+        is_alt,
+        alt_claimed,
+        ref_claimed,
+        ref_excluded: (weighed.is_ref || weighed.ref_untold) && ref_claimed,
+        partial,
+        untold: result.run_untold.filter(|_| mate_rule && !is_ref && !is_alt && !partial),
+    }
+}
+
+/// An MNV's read whose bases tell neither length of a run beside the block, held until its mate's
+/// call is known (RJ-36's mate rule), with what its REF or ALT call would count.
+struct UntoldRead {
+    /// Its pair's key (`molecule_key`) and whether it is read 1.
+    pair: u64,
+    read1: bool,
+    /// Its block's own call.
+    block: RunUntold,
+    reverse: bool,
+    /// Its variant base's distance to the read's nearer end.
+    dist: Option<u32>,
+    /// `spells_listed`, `spells_listed_indel`.
+    spells: (u32, u64),
+    /// An RNA read crossing a splice junction.
+    junction: bool,
+    /// An RNA read's sense (None for DNA).
+    sense: Option<bool>,
+    /// An antisense read strandedness excludes: it counts in the antisense tally alone.
+    excluded: bool,
+    /// Its phase and name, for its trace line.
+    phase: ClassifyPhase,
+    name: Vec<u8>,
+}
+
+impl UntoldRead {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        record: &Record,
+        variant: &Variant,
+        result: &ClassifyResult,
+        pair: u64,
+        block: RunUntold,
+        mode: &str,
+        strandedness: rna::Strandedness,
+        excluded: bool,
+    ) -> Self {
+        UntoldRead {
+            pair,
+            read1: record.is_first_in_template(),
+            block,
+            reverse: record.is_reverse(),
+            dist: find_read_pos(record, variant.pos).map(|i| i.min(record.seq_len().saturating_sub(1 + i)) as u32),
+            spells: (result.spells_listed, result.spells_listed_indel),
+            junction: mode == "rna" && rna::has_splice_junction(record),
+            sense: (mode == "rna").then(|| rna::is_sense_strand(record, variant.gene_strand, strandedness)),
+            excluded,
+            phase: result.phase,
+            name: record.qname().to_vec(),
+        }
+    }
 }
 
 /// The rule that decided a read's call, for its `read call` trace line.
@@ -3315,9 +3680,11 @@ fn count_per_transcript<R: Reads + ?Sized>(
     strandedness: rna::Strandedness,
     amplicon_mode: bool,
     rules: &carrier::ReadRules,
+    told: &MateCalls,
 ) -> (String, String) {
-    let baq_spare = if use_baq { baq_own_span(variant) } else { None };
+    let baq_spare = if use_baq { baq_own_span(variant, rules.judge == judge::ReadJudge::Rules) } else { None };
     let ref_guard_siblings = ref_guard_siblings(variant, sibling_variants);
+    let mate_rule = window::allele_kind(&variant.ref_allele, &variant.alt_allele) == Some(AlleleKind::Mnp);
     // Step 1: Find overlapping transcripts
     let chrom = crate::shared::contig::normalize_contig(&variant.chrom);
     let transcript_ids = annotation.overlapping_transcripts(&chrom, variant.pos);
@@ -3431,16 +3798,11 @@ fn count_per_transcript<R: Reads + ?Sized>(
             // fragment evidence.
             // Both still count tx_dp.
             // (The haplotype judge weighs the site's alleles itself: no sibling contest.)
-            let contested = rules.judge == judge::ReadJudge::Rules;
-            let claimed_by_sibling = contested && sibling_claims_alt(
-                record, variant, &result, sibling_variants, effective_quals, min_baseq, rules,
+            let call = row_call(
+                record, variant, &result, sibling_variants, &ref_guard_siblings, effective_quals, min_baseq,
+                &mut alt_aligner, &mut ref_aligner, backend, rules, mate_rule,
             );
-            let is_alt = result.is_alt && !claimed_by_sibling;
-            let is_ref = result.is_ref
-                && !(contested && sibling_claims_ref(
-                    record, variant, &result, &ref_guard_siblings, effective_quals, min_baseq,
-                    &mut alt_aligner, &mut ref_aligner, backend, rules,
-                ));
+            let (is_ref, is_alt) = (call.is_ref, call.is_alt);
 
             // Only the resolved call reads this evidence (`resolve`), so whether the
             // read was informative is not needed here.
@@ -3451,6 +3813,8 @@ fn count_per_transcript<R: Reads + ?Sized>(
             evidence.observe(is_ref, is_alt, result.qual, is_read1, is_forward, tlen, result.has_n_base, result.is_structural, record.mapq(), !result.uninformative);
 
             if first_class {
+                // an MNV's untold read counts as the main counts' mate rule told it (RJ-36)
+                let (is_ref, is_alt) = call.counted(told, mol_hash, is_read1);
                 if is_ref {
                     tx_rd += 1;
                 } else if is_alt {
@@ -3639,11 +4003,13 @@ const BAQ_BOUNDARY_SUPPRESS_BP: i32 = 5;
 /// The span whose read indels BAQ spares for `v`: the variant's own event (grown
 /// through repeats, or its discrimination window without a reference) plus two
 /// flank bases. None for an SNV, whose reads' indels are never its evidence.
-fn baq_own_span(v: &Variant) -> Option<(i64, i64)> {
+fn baq_own_span(v: &Variant, rules_windows: bool) -> Option<(i64, i64)> {
     if v.ref_allele.len() == 1 && v.alt_allele.len() == 1 {
         return None;
     }
-    let (lo, hi) = carrier::grown_event(v).unwrap_or_else(|| window::discrimination_window(v));
+    // under the rules the windows grow through runs (RJ-36): a read's own gap there is spared too
+    let grown = if rules_windows { carrier::grown_event_for_windows(v) } else { carrier::grown_event(v) };
+    let (lo, hi) = grown.unwrap_or_else(|| window::discrimination_window(v));
     Some((lo - 2, hi + 2))
 }
 
@@ -3947,9 +4313,13 @@ fn detect_asjd<R: Reads + ?Sized>(
     strandedness: rna::Strandedness,
     fasta_reader: &mut Option<bio::io::fasta::IndexedReader<std::fs::File>>,
     rules: &carrier::ReadRules,
+    umi_tag: Option<[u8; 2]>,
+    amplicon_mode: bool,
+    told: &MateCalls,
 ) -> AsjdResult {
-    let baq_spare = if use_baq { baq_own_span(variant) } else { None };
+    let baq_spare = if use_baq { baq_own_span(variant, rules.judge == judge::ReadJudge::Rules) } else { None };
     let ref_guard_siblings = ref_guard_siblings(variant, sibling_variants);
+    let mate_rule = window::allele_kind(&variant.ref_allele, &variant.alt_allele) == Some(AlleleKind::Mnp);
     // Bind the normalized key, then borrow it as &str so the junction/motif lookups
     // below are unchanged.
     let chrom_key = crate::shared::contig::normalize_contig(&variant.chrom);
@@ -4012,16 +4382,18 @@ fn detect_asjd<R: Reads + ?Sized>(
         // the per-transcript counts apply. A read a co-annotated sibling claims is the
         // sibling's molecule, so it votes for neither of this row's junction partitions.
         // (The haplotype judge weighs the site's alleles itself: no sibling contest.)
-        let contested = rules.judge == judge::ReadJudge::Rules;
-        let is_alt = result.is_alt
-            && !(contested && sibling_claims_alt(
-                record, variant, &result, sibling_variants, effective_quals, min_baseq, rules,
-            ));
-        let is_ref = result.is_ref
-            && !(contested && sibling_claims_ref(
-                record, variant, &result, &ref_guard_siblings, effective_quals, min_baseq,
-                &mut alt_aligner, &mut ref_aligner, backend, rules,
-            ));
+        // An MNV's untold read votes as the main counts' mate rule told it (RJ-36): a
+        // first-class read, as only those are told.
+        let call = row_call(
+            record, variant, &result, sibling_variants, &ref_guard_siblings, effective_quals, min_baseq,
+            &mut alt_aligner, &mut ref_aligner, backend, rules, mate_rule,
+        );
+        let (is_ref, is_alt) = match call.untold {
+            Some(_) if !(record.is_supplementary() || record.is_secondary()) => {
+                call.counted(told, molecule_key(record, umi_tag, amplicon_mode).0, record.is_first_in_template())
+            }
+            _ => (call.is_ref, call.is_alt),
+        };
 
         let qh = crate::shared::fragment::hash_qname(record.qname());
         if is_ref || is_alt {
@@ -4249,6 +4621,15 @@ mod tests {
     use super::*;
     use rust_htslib::bam::record::CigarString;
     use std::ffi::CString;
+
+    #[test]
+    fn the_rules_baq_span_spares_the_grown_window_and_the_judges_does_not() {
+        // C>TG after 6 A: the rules' windows grow left through the run, the judge's event does not
+        let ctx = format!("GCATCAGTC{}CGTCATGCAGT", "A".repeat(6));
+        let v = Variant::new("1".into(), 15, "C".into(), "TG".into(), "COMPLEX".into(), None, 0, 0, None, None, Some((0, ctx)), None);
+        assert_eq!(baq_own_span(&v, false), Some((13, 19)));
+        assert_eq!(baq_own_span(&v, true), Some((7, 19)));
+    }
 
     #[test]
     fn test_baq_applies_threshold() {
@@ -6016,7 +6397,7 @@ mod tests {
             }
             let cache = ReadCache::new(reads.clone());
             let use_baq = rng.chance(1, 2);
-            let spare = if use_baq { baq_own_span(&v) } else { None };
+            let spare = if use_baq { baq_own_span(&v, false) } else { None };
             let counted = |r: &Record| r.mapq() > 0;
             let walk = |reads: &dyn Reads| {
                 let mut seen = Vec::new();
@@ -6110,6 +6491,57 @@ mod tests {
             std::fs::remove_file(path.with_extension("fa.fai")).ok();
         }
         assert!(sites > 30, "{sites} sites");
+    }
+
+    #[test]
+    fn an_exon_start_cutting_the_left_flank_leaves_the_judges_window_to_reads_starting_at_it() {
+        // RNA: the delins AGT>TA lies one base inside an exon that starts at 300, so the rules'
+        // window (the change and two flank bases each side) reads from the right: its first flank
+        // base is cut by the exon start, as a spliced read's is. Unspliced reads starting at the
+        // exon start and holding the rest of the window count under the sequence judge; the base
+        // before the start is the intron's. Without the exon edge the same reads are depth only.
+        let mut rng = Lcg::new(0x5eed_0301);
+        let mut ctx = reference(&mut rng, 600);
+        ctx[298..310].copy_from_slice(b"AGCAGTCGATCA");
+        let mut v = build_variant(301, "AGT", "TA");
+        v.event_ref = Some((0, String::from_utf8(ctx.clone()).unwrap()));
+        let alt: Vec<u8> = [&ctx[..301], b"TA", &ctx[304..]].concat();
+        let mk = |name: String, seq: &[u8], cigar: Vec<Cigar>| {
+            let mut rec = Record::new();
+            rec.set(name.as_bytes(), Some(&CigarString(cigar)), seq, &vec![37; seq.len()]);
+            rec.set_pos(300);
+            rec.set_tid(0);
+            rec.set_mapq(60);
+            rec
+        };
+        let mut reads = Vec::new();
+        for k in 0..3 {
+            reads.push(mk(format!("ref{k}"), &ctx[300..360], vec![Cigar::Match(60)]));
+        }
+        for k in 0..4 {
+            reads.push(mk(format!("alt{k}"), &alt[300..359], vec![Cigar::Match(3), Cigar::Del(1), Cigar::Match(56)]));
+        }
+        let path = temp_fasta("exonstart", &ctx);
+        let fasta = crate::normalize::fasta::CachedFasta::open(path.to_str().unwrap()).expect("the FASTA");
+        let count = |edges: Option<&carrier::ClipEdges>| {
+            let cache = ReadCache::new(reads.clone());
+            let haps = row_haplotypes(&cache, &v, Some(&fasta), false, &None, 20, |r: &Record| r.mapq() >= 1);
+            let rules = carrier::ReadRules { judge: judge::ReadJudge::Haplotype, haplotypes: Some(&haps), clip_edges: edges, ..carrier::ReadRules::DNA };
+            let (counts, _) = count_variant_from_cache(
+                &cache, &v, &[], 1, 20, false, false, 10, &AlignmentBackend::SmithWaterman, false, None,
+                "rna", false, rna::Strandedness::Unstranded, false, &None, &None, false, false, 0, &rules,
+            )
+            .expect("counts");
+            assert_counts_hold(&counts);
+            counts
+        };
+        let cut = carrier::ClipEdges::new(|| (vec![300], vec![]));
+        let with_edge = count(Some(&cut));
+        assert_eq!((with_edge.ad, with_edge.rd), (4, 3), "the reads starting at the exon start hold the window");
+        let uncut = count(None);
+        assert_eq!((uncut.ad, uncut.rd), (0, 0), "with no exon edge the window's first flank base lies before them");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(path.with_extension("fa.fai")).ok();
     }
 
     /// Reads of a transcript's spliced bases (`exons`, 0-based `[start, end)` on `ctx`, in
@@ -6219,7 +6651,7 @@ mod tests {
             let per_transcript = |reads: &dyn Reads| {
                 count_per_transcript(
                     reads, &v, &[], &annot, 1, 20, 10, &AlignmentBackend::SmithWaterman, use_baq, None, false,
-                    rna::Strandedness::Unstranded, false, &rules,
+                    rna::Strandedness::Unstranded, false, &rules, &MateCalls::default(),
                 )
             };
             let whole = per_transcript(&reads);
@@ -6231,7 +6663,7 @@ mod tests {
                     "{:?}",
                     detect_asjd(
                         reads, &v, &[], &annot, 1, 20, &AlignmentBackend::SmithWaterman, use_baq, false,
-                        rna::Strandedness::Unstranded, &mut None, &rules,
+                        rna::Strandedness::Unstranded, &mut None, &rules, None, false, &MateCalls::default(),
                     )
                 )
             };

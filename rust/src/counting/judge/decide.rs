@@ -14,7 +14,7 @@ use rust_htslib::bam::record::{Cigar, Record};
 use super::graph::{self, ShortReads, Workspace};
 use super::haplotypes::{graphs_bytes, neither_trace, other_option, AlnTags, Class, Hap, NeitherRule, OwnGapRule, ReadView, RefBaseRule, Scorer, Site, StateGraph};
 use super::score::{Alignment, Placed, DELTA, WILD};
-use crate::counting::carrier::{readable_range, ReadRules};
+use crate::counting::carrier::{mnv_block_judged, readable_range, run_reaching, ReadRules};
 use crate::counting::utils::{soft_clips, ClassifyPhase, ClassifyResult};
 use crate::counting::window::{allele_kind, AlleleKind};
 use crate::shared::bam_utils::{cigar_of, find_read_pos, fragment_query_span, ref_end};
@@ -882,6 +882,107 @@ fn window_missed<'h, F: Fn(usize) -> std::rc::Rc<Hap>>(site: &'h Site, ex: &Exam
     Some(wa.covers().map(|(s, e)| (s + off, e + off)))
 }
 
+/// The masked bases (WILD) the read's alignment `wa` leaves over at each end of the read: before its
+/// first placed base, and after its last. Below `--min-baseq` they are no evidence for a placement, so
+/// the alignment does not place them, but the rules read the read on over them.
+fn wild_overhang(read: &ReadView, wa: &Alignment) -> (usize, usize) {
+    let n = wa.placed.len().min(read.seq.len());
+    let first = wa.placed.iter().position(|p| matches!(p, Placed::At(_))).unwrap_or(n);
+    let last = wa.placed.iter().rposition(|p| matches!(p, Placed::At(_))).unwrap_or(0);
+    let before = (0..first).rev().take_while(|&i| read.seq[i] == WILD).count();
+    let after = (last + 1..n).take_while(|&i| read.seq[i] == WILD).count();
+    (before, after)
+}
+
+/// Where the rules' window is missed on candidate `k`: the columns of its haplotype the read's
+/// alignment covers, None where it covers the whole window. As the rules hold a window over the read's
+/// span, a masked base the alignment left over at an end of the read (below `--min-baseq`, so no
+/// evidence for a placement) still holds its column.
+#[inline(never)]
+fn rule_window_missed<'h, F: Fn(usize) -> std::rc::Rc<Hap>>(site: &'h Site, read: &ReadView, ex: &Examined<'h, '_, F>, k: usize) -> Option<Option<(usize, usize)>> {
+    let (hap_k, k_al) = (ex.hap(k), ex.align(k));
+    let (a, b) = site.rule_columns(&hap_k, read.start())?;
+    let (wa, off) = (&k_al.0, k_al.1);
+    let covers = wa.covers().map(|(s, e)| {
+        let (before, after) = wild_overhang(read, wa);
+        (s.saturating_sub(before), e + after)
+    });
+    if covers.is_some_and(|(s, e)| ((s + off) as i64) <= a && b <= (e + off) as i64) {
+        return None;
+    }
+    Some(covers.map(|(s, e)| (s + off, e + off)))
+}
+
+/// Whether a call on candidate `w` (the allele `side`: 0 REF, 1 the ALT) is left depth only by the
+/// first base past a run the rules' window grew through, on `w`'s haplotype (RJ-36): the read reads
+/// it masked (below `--min-baseq`), a masked base its alignment left over at the read's end
+/// included; a base it does not reach is no base it read masked. Or, where the guard masks the first
+/// base past the
+/// event's run, the read shows the base that would run the run on there (a masked base takes any
+/// base, so that base alone does not tell that read from the call): not so where the read reads,
+/// confidently, the base past it at which the call with the run one unit longer first differs from
+/// the call with the guard's change there (as the rules find it, on the alleles' own bases), and
+/// shows the call's own base there: it is judged as before.
+#[inline(never)]
+fn rule_telling_masked<'h, F: Fn(usize) -> std::rc::Rc<Hap>>(site: &'h Site, read: &ReadView, ex: &Examined<'h, '_, F>, w: usize, side: usize) -> bool {
+    let hap = ex.hap(w);
+    let telling = site.rule_telling(&hap);
+    let run_next = site.rule_run_next(&hap);
+    if telling.is_empty() && run_next.is_empty() {
+        return false;
+    }
+    let al = ex.align(w);
+    let (wa, off) = (&al.0, al.1);
+    let (before, after) = wild_overhang(read, wa);
+    // As the rules read it: the read's base at a column; where the read has none there (a deletion
+    // in it), the base it shows in its place, the next one it aligns; a masked base the alignment
+    // left over at an end of the read holds its column (WILD); None at a column it does not reach.
+    let base_at = |col: i64| -> Option<u8> {
+        let (s, e) = wa.covers()?;
+        let (s, e) = ((s + off) as i64, (e + off) as i64);
+        if col < s {
+            return (col >= s - before as i64).then_some(WILD);
+        }
+        if col > e {
+            return (col <= e + after as i64).then_some(WILD);
+        }
+        wa.placed.iter().position(|p| matches!(*p, Placed::At(c) if (c + off) as i64 >= col)).map(|i| read.seq[i])
+    };
+    // a base the read shows confidently (not masked) at a column
+    let confident_at = |col: i64| base_at(col).map(|b| b.to_ascii_uppercase()).filter(|b| b"ACGT".contains(b));
+    // a base past a run the read does not reach: where the called haplotype's run ending (starting) at
+    // it starts (ends) inside the columns the rules' window holds, the read ends inside the run (RJ-36)
+    let reach_end = wa.covers().map(|(_, e)| (e + off) as i64 + after as i64);
+    let held = site.rule_columns(&hap, read.start());
+    // the haplotype's own bases, its masks undone: a mask weighs on the reads, not on the run
+    let own = std::cell::OnceCell::new();
+    let short_in_run = |col: i64| {
+        let (Some(r1), Some((a, b))) = (reach_end, held) else {
+            return false;
+        };
+        let right = col > r1;
+        usize::try_from(col)
+            .ok()
+            .and_then(|c| run_reaching(own.get_or_init(|| site.own_bases(&hap)), c, right))
+            .is_some_and(|f| if right { f as i64 <= b } else { f as i64 >= a })
+    };
+    telling.iter().any(|&col| match base_at(col) {
+        Some(b) => b == WILD,
+        None => short_in_run(col),
+    })
+        || run_next.iter().any(|n| {
+            let Some(shown) = confident_at(n.col) else {
+                return false;
+            };
+            n.next.iter().filter(|x| x.base == shown).any(|x| {
+                // the base past it where the call with the run one unit longer and the call with the
+                // guard's change there first differ: a read showing the call's own base there is the
+                // second, and is judged as it was
+                !x.tells[side].is_some_and(|(t, own)| confident_at(if n.right { n.col + t as i64 } else { n.col - t as i64 }) == Some(own))
+            })
+        })
+}
+
 /// The haplotypes a long insertion's call on `w` needs the equal window held on (RJ-23): `w`
 /// itself, and the best haplotype of every other class that scores within [`DELTA`] of it, the
 /// alleles the read ties. A call that beats every other class by the margin holds its own
@@ -999,6 +1100,25 @@ fn conclude_margin<'h, F: Fn(usize) -> std::rc::Rc<Hap>>(
                 trace!("haplotype judge: a {call:?} call at a long insertion holding no equal window from its anchor on state {k} (the read covers {covers:?}) → depth only");
                 return Verdict { call: Call::Depth, qual: 0, best: scores, holds_anchor: false, placed: None, confirmed: false, spells: 0, spells_x: 0, clip: None, fits: FitsTrace::default(), fits_none: false, neither: NeitherTrace::default(), owngap: OwnGapTrace::default(), named: Named::default() };
             }
+        }
+    }
+    // The rules' window at every other site with one (RJ-36): a REF or ALT call holds it on the
+    // called haplotype and on every other class's best within the margin, as above, and reads the
+    // base past each run the window grew through confidently, else depth only. At a complex site (a
+    // delins), another allele's call holds it too: a read short of it is no partial evidence (as the
+    // rules count it).
+    let held_by = matches!(call, Call::Alt | Call::Ref) || (call == Call::Other && site.rule_window_complex());
+    if !site.long_insertion() && site.has_rule_window() && held_by {
+        let needs = if ref_by_reach && call == Call::Ref { vec![w] } else { windows_to_hold(best, w) };
+        for k in needs {
+            if let Some(covers) = rule_window_missed(site, read, ex, k) {
+                trace!("haplotype judge: a {call:?} call holding no rules window on state {k} (the read covers {covers:?}) → depth only");
+                return Verdict { call: Call::Depth, qual: 0, best: scores, holds_anchor: false, placed: None, confirmed: false, spells: 0, spells_x: 0, clip: None, fits: FitsTrace::default(), fits_none: false, neither: NeitherTrace::default(), owngap: OwnGapTrace::default(), named: Named::default() };
+            }
+        }
+        if matches!(call, Call::Alt | Call::Ref) && rule_telling_masked(site, read, ex, w, usize::from(call == Call::Alt)) {
+            trace!("haplotype judge: the base past a grown run is masked on a {call:?} call → depth only");
+            return Verdict { call: Call::Depth, qual: 0, best: scores, holds_anchor: false, placed: None, confirmed: false, spells: 0, spells_x: 0, clip: None, fits: FitsTrace::default(), fits_none: false, neither: NeitherTrace::default(), owngap: OwnGapTrace::default(), named: Named::default() };
         }
     }
     if call == Call::Other && !ask_anchor {
@@ -1513,6 +1633,27 @@ pub(crate) fn classify(record: &Record, variant: &Variant, quals: &[u8], min_bas
             }
             out
         }
+    };
+    // An MNV's read whose own gaps change the length of a run beside the block is another allele, or
+    // depth only where no base it reads tells it from REF and the ALT: the rules' call on its own bases,
+    // so both paths count such a read alike, whatever the haplotypes score (RJ-36, RJ-9; decided).
+    let out = match (allele_kind(&variant.ref_allele, &variant.alt_allele) == Some(AlleleKind::Mnp))
+        .then(|| mnv_block_judged(record, variant, quals, min_baseq, rules))
+        .flatten()
+    {
+        Some((r, true)) => {
+            trace!(
+                "haplotype judge {}:{} {}>{} read={}: an MNV read whose gaps change the length of a run beside the block → {}",
+                variant.chrom, variant.pos + 1, variant.ref_allele, variant.alt_allele, String::from_utf8_lossy(record.qname()),
+                if r.has_nearby_evidence { "another allele" } else { "depth only" },
+            );
+            let mut o = if r.has_nearby_evidence { ClassifyResult::neither_with_partial(PHASE, 1, false) } else { depth() };
+            (o.clip_admissible, o.read_from_right) = (out.clip_admissible, out.read_from_right);
+            // depth only: its block's own call, for its mate's (RJ-36's mate rule)
+            o.run_untold = r.run_untold;
+            o
+        }
+        _ => out,
     };
     let out = mark(out, record, variant);
     haplotypes.keep_verdict(key, out);

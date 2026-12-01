@@ -494,6 +494,17 @@ pub fn check_mnp(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8
     if end_read_pos - start_read_pos != len - 1 {
         return MnpResult::Structural; // A gap inside the block (from dispatch, a splice N)
     }
+    check_mnp_at(record, variant, quals, min_baseq, start_read_pos)
+}
+
+/// [`check_mnp`]'s call on the block read from read index `start_read_pos`: where the
+/// alignment places it, or where an MNV's read places it by its own bases (RJ-4).
+/// Structural when the read does not hold the whole block from there.
+pub fn check_mnp_at(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, start_read_pos: usize) -> MnpResult {
+    let len = variant.ref_allele.len();
+    if start_read_pos + len > record.seq().len() || start_read_pos + len > quals.len() {
+        return MnpResult::Structural;
+    }
 
     // ── Step 4+5: Masked per-position evaluation ──
     // Each discriminating position (REF ≠ ALT) is independently evaluated:

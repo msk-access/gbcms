@@ -516,7 +516,7 @@ pub(crate) fn kept_views(views: Vec<ReadView>, from: Vec<(usize, Option<Vec<u8>>
 /// (`Variant::reach_rows`), and from its guard the other alleles the reads show at the
 /// locus (site states) and the background changes recurring there (contexts). None, with
 /// a warning, when the reference does not hold the window or the row's REF.
-pub(crate) fn site_for(v: &Variant, guard: Option<&Guard>, reference: &CachedFasta, reads: &[ReadView]) -> Option<Site> {
+pub(crate) fn site_for(v: &Variant, guard: Option<&Guard>, reference: &CachedFasta, reads: &[ReadView], rules: &super::carrier::ReadRules) -> Option<Site> {
     let target = Row::new(v.pos, v.ref_allele.as_bytes(), v.alt_allele.as_bytes());
     let listed: Vec<Row> = v.reach_rows.iter().map(|(p, r, a)| Row::new(*p, r.as_bytes(), a.as_bytes())).collect();
     // the guard's other alleles as the judge takes them: past its masks, trimmed to the
@@ -563,7 +563,7 @@ pub(crate) fn site_for(v: &Variant, guard: Option<&Guard>, reference: &CachedFas
     let right_edge = (window.len() as i64) < hi - lo;
     let edges = ((want_lo < 0).then_some(lo), right_edge.then_some(lo + window.len() as i64));
     let candidates = Candidates { listed, discovered, background, masked, found, edges };
-    let site = Site::build(target, &candidates, (lo, window), reads);
+    let site = Site::build(target, &candidates, (lo, window), reads).map(|s| s.with_rule_window(super::carrier::rule_window(v, rules)));
     match &site {
         Some(s) => debug!(
             "haplotype judge {}:{} {}>{}: {} state graphs ({} bases) from {} reads; site {}-{}",

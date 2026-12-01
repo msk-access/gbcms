@@ -185,6 +185,8 @@ pub struct DecisionTally {
     pub sibling_alt_claimed: u64,
     /// Reads admitted by the soft-clipped bases that carry their allele.
     pub clip_admitted: u64,
+    /// An MNV's reads its bases leave untold, given their mate's call (RJ-36's mate rule).
+    pub mate_told: u64,
 }
 
 impl DecisionTally {
@@ -200,6 +202,7 @@ impl DecisionTally {
         self.sibling_ref_excluded += o.sibling_ref_excluded;
         self.sibling_alt_claimed += o.sibling_alt_claimed;
         self.clip_admitted += o.clip_admitted;
+        self.mate_told += o.mate_told;
     }
 }
 

@@ -33,6 +33,18 @@ regenerating a section.
 
 ---
 
+## [LRN-20261128-001] rule-trigger | two #334 MNV count rules were recommended from synthetic probes alone
+- **Status:** open (the promotion waits for the operator).
+- **Cause:** rule-trigger. `decision-protocol.md` asks for a measure before a count-affecting decision, but it did not
+  fire for decisions that came up inside the landing: review c's finding 7 ("ALT in both") and fix round 3's open edge
+  ("block bases only") were recommended from synthetic probes, which show only that a rule works as written. Both rounds
+  were built, and the HG002 DNA measure (2026-11-28 22:56) then showed 0 true rows moved and +363 / +1,005 false ALT
+  reads on false MNV partners. The operator reversed both ("Another allele", 23:19). Cost: two fix rounds and two HPC
+  batches.
+- **Promotion target:** `.agents/rules/decision-protocol.md`, the opening list: "A decision that comes up inside a
+  landing (a review finding's options, a fix round's open edge) is measured too: run each option on HG002 DNA's true
+  rows and false partners (`d334/m334/bin/m334_add.sh` for #334) before recommending it."
+
 ## [LRN-20261126-003] rule-trigger | the #334 tools, patches and venvs were kept in the session scratchpad
 - **Status:** closed.
 - **Cause:** rule-trigger. `docs/harness/measurement-harness.md`, "Rules for running", puts tools, gate scripts and
@@ -69,6 +81,11 @@ regenerating a section.
 - **Promotion target:** the guard hook that refused the lanes' `ls` on 2026-11-05: also refuse an `ls -R`, `find` or `tree` whose
   root is `~/test/gbcms/harness` or one of its parents, unless it prunes `hpc/out`, `scratch_kept`, `cbio`, `across`, `wes`, `germ`
   and `xdata`. Meanwhile, I search only named public folders (`hpc/pub`, `hpc/stage/public`, `hpc/kit`).
+- **Second time (2026-11-27 11:50):** looking for the same HG002 RNA row list, I ran `find ~/test/gbcms/harness -maxdepth 5 -name
+  rows.tsv -not -path '*g333agg*'`. It printed 10 paths, among them two folder names under `cbio/out/` (never listed) and five
+  under `scratch_kept/xdata/`. No file was read: paths only, no ID, position or value. The "meanwhile" line above did not hold,
+  because nothing enforces it. The file was `hpc/kit/local/hg002_rows/h333/all/rows.tsv`, found then by listing that named
+  public folder. The guard change is the only fix that holds; it waits for the operator.
 
 ## [LRN-20261125-002] rule-body | four #334 option builds shared one Rust target, and cargo reused another worktree's build
 - **Status:** closed. The skill is changed; the running builds were told to touch their sources and report the

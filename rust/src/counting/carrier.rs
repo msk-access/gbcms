@@ -88,9 +88,9 @@ use rust_htslib::bam::record::{Cigar, Record};
 
 use super::observed::{canonical, ObservedAllele};
 use super::rna;
-use super::variant_checks::deleted_anchor_query;
+use super::variant_checks::{check_mnp_at, deleted_anchor_query, MnpResult};
 use super::window::AlleleKind;
-use super::utils::{find_read_pos, median_qual, soft_clips, ClassifyPhase, ClassifyResult};
+use super::utils::{find_read_pos, median_qual, soft_clips, ClassifyPhase, ClassifyResult, RunUntold};
 use crate::normalize::fasta::CachedFasta;
 use crate::shared::bam_utils::{cigar_of, fragment_query_span, lies_outside, Reads};
 use crate::types::Variant;
@@ -359,6 +359,9 @@ const PLACED_CHANGES: usize = 2;
 struct Window {
     /// The allele's whole window.
     allele: Vec<u8>,
+    /// The allele's own bases over the window, before the guard's masks: the runs a mask lies in
+    /// are the allele's, as the masks weigh on the reads alone (RJ-23, RJ-36).
+    own: Vec<u8>,
     /// Bases a read must hold, counted from the window's left end (its right end
     /// when `tail`).
     hold: usize,
@@ -422,6 +425,130 @@ struct Windows {
     /// The bases held before masks left none telling the alleles apart and both
     /// windows read on to one that does (RJ-23); None when they did not.
     masked_hold: Option<usize>,
+    /// The index ranges of each window (REF's, the ALT's) a run grew beyond the event not grown
+    /// through runs (RJ-36): a read must hold them, but their bases are no evidence for placing it
+    /// from the other flank.
+    grown: [Vec<(usize, usize)>; 2],
+    /// The window index of the first base past each grown run (REF's, the ALT's): a read called
+    /// over a grown window must read it confidently (RJ-36).
+    telling: [Vec<usize>; 2],
+    /// The first base past the event's run on each side, with the bases that would run on, each
+    /// whether the guard masks it (RJ-36): a masked base takes any base, so a read showing the
+    /// run's next base there is told from the call by nothing in the window.
+    run_next: Vec<RunNext>,
+    /// The windows are a complex site's (a delins's): a read short of them is depth only, no partial
+    /// evidence either (RJ-36).
+    complex: bool,
+    /// An MNV's alleles over the whole prepared reference ([`MnvReach`]); None for any other event.
+    mnv: Option<Rc<MnvReach>>,
+}
+
+/// An MNV's REF and ALT over the whole prepared reference. Its windows are not grown through a run
+/// beside the block (RJ-4), so a read whose gaps change that run's length reads the run, and the bases
+/// past it, here (RJ-36, RJ-9).
+struct MnvReach {
+    /// REF's and the ALT's bases, masked as the windows are (a mask takes any base).
+    allele: [Vec<u8>; 2],
+    /// REF's and the ALT's own bases, before the masks: the runs a mask lies in are the allele's
+    /// (RJ-23, RJ-36).
+    own: [Vec<u8>; 2],
+    /// The named block, as offsets `[start, end)` into them.
+    block: (usize, usize),
+    /// The genome position of offset 0.
+    start: i64,
+}
+
+/// The first base past the event's run on one side of its windows (RJ-36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunNext {
+    /// Its index in REF's window and in the ALT's.
+    ref_i: usize,
+    alt_i: usize,
+    /// The bases that would run the run on there (found on either allele's own bases), each with
+    /// the base past it that tells it from the allele with that base there.
+    next: Vec<NextBase>,
+    /// Its genome position.
+    genome: i64,
+    /// Whether the guard masks it.
+    guarded: bool,
+    /// Whether it lies right of the event (the run grows rightwards), else left of it.
+    right: bool,
+}
+
+/// A base that would run an event's run on at the first base past it (RJ-36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NextBase {
+    /// The base, and the repeat unit (1 to 6 bases of the allele holding the run) that makes it.
+    pub base: u8,
+    pub unit: Vec<u8>,
+    /// On each allele (REF's, the ALT's), its own bases unmasked: how many bases past the first base
+    /// past the run, going away from the event, the allele with the run one unit longer first differs
+    /// from the allele with this base there, with the allele's own base there. None where they agree
+    /// to the end of the reference.
+    pub tells: [Option<(usize, u8)>; 2],
+}
+
+/// Where a read's own bases show a base at the first position past an event's run to be the called
+/// allele's own, not the same allele with the run one unit longer. `w` is the called allele's own
+/// bases (unmasked), `p` the first position past the run, `right` the side of the event it lies on,
+/// and `unit` the repeat unit. Two sequences are read from `w`: the longer run (one more `unit`
+/// inserted at `p`; everything after, going away from the event, shifts) and the allele with the
+/// read's base at `p` (nothing shifts; `p` itself is not compared). Returns how many bases past `p`,
+/// going away from the event, the two first differ, with the allele's own base there; None where
+/// they agree to the end of `w`.
+fn run_next_telling(w: &[u8], p: usize, right: bool, unit: &[u8]) -> Option<(usize, u8)> {
+    let k = unit.len();
+    if p >= w.len() || k == 0 {
+        return None;
+    }
+    // the base `t` past `p` going away from the event
+    let at = |t: usize| if right { w.get(p + t).copied() } else { p.checked_sub(t).map(|i| w[i]) };
+    // the longer run reads the unit first (going away from the event), then the allele from `p` on
+    let longer = |t: usize| if t < k { Some(if right { unit[t] } else { unit[k - 1 - t] }) } else { at(t - k) };
+    (1..).map_while(|t| Some((t, at(t)?, longer(t)?))).find(|&(_, own, long)| own != long).map(|(t, own, _)| (t, own))
+}
+
+/// The bases that would run a run on at `at` on one allele's bases `s`, each with its repeat unit:
+/// every unit of 1 to [`MAX_UNIT`] bases of A, C, G and T that the 2 whole copies next to `at`
+/// make, toward the event (`right`: `at` is right of the event, the copies end before it), and the
+/// base the unit's next copy would put at `at`.
+fn run_units(s: &[u8], at: usize, right: bool) -> Vec<(u8, Vec<u8>)> {
+    (1..=MAX_UNIT)
+        .filter_map(|k| {
+            let (unit, twice) = if right {
+                (s.get(at.checked_sub(k)?..at)?, s.get(at.checked_sub(2 * k)?..at - k)?)
+            } else {
+                (s.get(at + 1..at + 1 + k)?, s.get(at + 1 + k..at + 1 + 2 * k)?)
+            };
+            (unit == twice && unit.iter().all(|&b| bit(b) != 0)).then(|| (if right { unit[0] } else { unit[k - 1] }, unit.to_vec()))
+        })
+        .collect()
+}
+
+/// The far end of the run that the base at `t` of one allele's bases `s` ends (`right`: the run lies
+/// before `t`, and the far end is its first index) or starts (else: the run lies after `t`, and the far
+/// end is its last index) (RJ-36): the longest stretch of 2 or more whole copies of a unit of 1 to
+/// [`MAX_UNIT`] bases of A, C, G and T next to `t`, that the base at `t` does not continue. None where
+/// no run lies next to `t`.
+pub(crate) fn run_reaching(s: &[u8], t: usize, right: bool) -> Option<usize> {
+    if t >= s.len() {
+        return None;
+    }
+    // the base `u` steps from `t` toward the run
+    let at = |u: usize| if right { t.checked_sub(u).map(|i| s[i]) } else { s.get(t + u).copied() };
+    let far = (1..=MAX_UNIT)
+        .filter_map(|k| {
+            // the base at `t` continues a run of this unit
+            if at(k) == at(0) {
+                return None;
+            }
+            let same = |u: usize| at(u).is_some_and(|x| bit(x) != 0 && at(u + k) == Some(x));
+            // bases 1..u+k-1 from `t` are copies of the unit; 2 copies or more make a run
+            let u = (1..).find(|&u| !same(u)).unwrap_or(1);
+            (u > k).then_some(u - 1 + k)
+        })
+        .max()?;
+    Some(if right { t - far } else { t + far })
 }
 
 impl Windows {
@@ -435,18 +562,20 @@ impl Windows {
         let exon_start = skips.iter().filter(|s| s.1 <= ev_lo).map(|s| s.1).max();
         let exon_end = skips.iter().filter(|s| s.0 >= ev_hi).map(|s| s.0).min();
         let cut = |w: &Window| -> (Window, usize, usize) {
-            let (mut allele, mut left, mut right, mut before, mut after) =
-                (w.allele.clone(), w.left, w.right, w.before, w.after);
+            let (mut allele, mut own, mut left, mut right, mut before, mut after) =
+                (w.allele.clone(), w.own.clone(), w.left, w.right, w.before, w.after);
             let (mut dl, mut dr) = (0, 0);
             if let Some(n1) = exon_start.filter(|&n1| n1 > ev_lo - before as i64) {
                 dl = (n1 - (ev_lo - before as i64)) as usize;
                 allele.drain(..dl);
+                own.drain(..dl.min(own.len()));
                 before -= dl;
                 left = left.map(|_| n1);
             }
             if let Some(n0) = exon_end.filter(|&n0| n0 < ev_hi + after as i64) {
                 dr = (ev_hi + after as i64 - n0) as usize;
                 allele.truncate(allele.len() - dr);
+                own.truncate(own.len().saturating_sub(dr));
                 after -= dr;
                 right = right.map(|_| n0);
             }
@@ -463,17 +592,18 @@ impl Windows {
                 _ => w.outer.clone(),
             };
             let event_at = (w.event_at.0.saturating_sub(dl).min(allele.len()), w.event_at.1.saturating_sub(dl).min(allele.len()));
-            (Window { allele, hold: w.hold, tail: w.tail, left, right, before, after, past, outer, event_at }, dl, dr)
+            (Window { allele, own, hold: w.hold, tail: w.tail, left, right, before, after, past, outer, event_at }, dl, dr)
         };
         let ((mut r, dl, dr), (mut a, adl, adr)) = (cut(&self.pair.0), cut(&self.pair.1));
         let ref_len = r.allele.len() as i64;
+        let alt_len = a.allele.len();
         let hold = r.hold.saturating_sub(if r.tail { dr } else { dl }).min(r.allele.len()).min(a.allele.len());
         r.hold = hold;
         a.hold = hold;
         // the other alleles share their allele's span: cut as it is
         let others = self.others.iter().map(|w| w[adl..w.len() - adr].to_vec()).collect();
         let ref_others = self.ref_others.iter().map(|w| w[dl..w.len() - dr].to_vec()).collect();
-        Windows { pair: (r, a), event: self.event, own: self.own, others, ref_others, ref_unmasked: self.ref_unmasked.iter().map(|&(a, b)| clamp_span((a - dl as i64, b - dl as i64), ref_len)).collect(), masked_hold: None }
+        Windows { pair: (r, a), event: self.event, own: self.own, others, ref_others, ref_unmasked: self.ref_unmasked.iter().map(|&(a, b)| clamp_span((a - dl as i64, b - dl as i64), ref_len)).collect(), masked_hold: None, grown: [shift_ranges(&self.grown[0], dl), shift_ranges(&self.grown[1], adl)], telling: [shift_points(&self.telling[0], dl, ref_len as usize), shift_points(&self.telling[1], adl, alt_len)], run_next: self.run_next.iter().filter_map(|n| Some(RunNext { ref_i: n.ref_i.checked_sub(dl).filter(|&i| (i as i64) < ref_len)?, alt_i: n.alt_i.checked_sub(adl).filter(|&i| i < alt_len)?, ..n.clone() })).collect(), complex: self.complex, mnv: None }
     }
 
     /// The windows read on past their right end by the reference's next bases, both
@@ -485,6 +615,7 @@ impl Windows {
         let on = |w: &[u8]| [w, more].concat();
         let window = |w: &Window| Window {
             allele: on(&w.allele),
+            own: on(&w.own),
             hold: w.hold,
             tail: w.tail,
             left: w.left,
@@ -503,6 +634,11 @@ impl Windows {
             ref_others: self.ref_others.iter().map(|o| on(o)).collect(),
             ref_unmasked: self.ref_unmasked.clone(),
             masked_hold: self.masked_hold,
+            grown: self.grown.clone(),
+            telling: self.telling.clone(),
+            run_next: self.run_next.clone(),
+            complex: self.complex,
+            mnv: self.mnv.clone(),
         })
     }
 
@@ -544,6 +680,7 @@ impl Windows {
         let hold = hold.min(edited_len(r, i)).min(edited_len(a, ia));
         let window = |w: &Window, k: usize| Window {
             allele: edit(&w.allele, k),
+            own: edit(&w.own, k),
             hold,
             tail: w.tail,
             left: w.left,
@@ -567,6 +704,12 @@ impl Windows {
             ref_others: self.ref_others.iter().map(|o| edit(o, i)).collect(),
             ref_unmasked: self.ref_unmasked.iter().map(|&sp| edit_span(sp, i as i64, ins.len() as i64, del as i64, edited_len(r, i) as i64)).collect(),
             masked_hold: None,
+            grown: self.grown.clone(),
+            telling: self.telling.clone(),
+            run_next: self.run_next.clone(),
+            complex: self.complex,
+            // the separate event is on neither allele there
+            mnv: None,
         })
     }
 
@@ -577,6 +720,16 @@ impl Windows {
         let hi = [r.right, a.right].into_iter().flatten().fold(i64::MIN, i64::max);
         (lo, hi)
     }
+}
+
+/// `ranges` moved `by` bases toward the window's start, those bases cut away.
+fn shift_ranges(ranges: &[(usize, usize)], by: usize) -> Vec<(usize, usize)> {
+    ranges.iter().filter(|r| r.1 > by).map(|&(a, b)| (a.saturating_sub(by), b - by)).collect()
+}
+
+/// `points` moved `by` bases toward the window's start, those cut away or past its `len` dropped.
+fn shift_points(points: &[usize], by: usize, len: usize) -> Vec<usize> {
+    points.iter().filter(|&&p| p >= by && p - by < len).map(|&p| p - by).collect()
 }
 
 /// A window read from the read: mismatching bases, masked bases (below min BQ,
@@ -738,12 +891,23 @@ type Readings = (Option<(Reading, Reading, Placement)>, Option<(bool, bool)>);
 
 /// [`classify`], with what the call rests on.
 fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules: &ReadRules) -> Option<Judged> {
-    let layout = Layout::for_variant(variant, rules);
-    let win = windows(variant, &layout)?;
+    let laid = match rules.guard {
+        Some(g) => g.laid(variant, rules),
+        None => Rc::new(Laid::new(variant, rules)),
+    };
+    let layout = &laid.layout;
+    let win = laid.windows.as_ref()?;
     let seq = record.seq().as_bytes();
     if seq.is_empty() || quals.len() < seq.len() {
         // A record stored without its bases (SEQ '*') shows nothing here.
         return Some(ClassifyResult::no_coverage(ClassifyPhase::MaskedCompare).into());
+    }
+    // An MNV's read written with an indel at its block, or with the block not aligned whole (only
+    // such MNV reads come here), that holds the block by its own bases counts by them alone, or is
+    // another allele (or depth only) where its gaps change the length of a run beside the block
+    // ([`mnv_block_judge`]); any other is judged on the windows below.
+    if let Some((r, _)) = mnv_block_judge(record, variant, &seq, quals, min_baseq, rules, win) {
+        return Some(r.into());
     }
     // A pure indel's read whose first base is its anchoring flank base reads from that
     // flank only when it reads that base, the reference's (RJ-3): unread or another
@@ -765,7 +929,7 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
     };
     let span = win.span();
     let guard = rules.guard.and_then(|g| g.get(variant));
-    let own = own_event(record, &seq, quals, min_baseq, variant, &win, guard);
+    let own = own_event(record, &seq, quals, min_baseq, variant, win, guard);
     let skips = rna::splice_junctions_in(record, span);
     // A junction past the windows that their reading on reaches: there the read's bases
     // are the next exon's, not the genome's continuation.
@@ -813,9 +977,9 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
     let identity = SpliceMap::default();
     let mut map = &identity;
     let base = if reach.is_empty() {
-        &win
+        win
     } else if let Some(sw) = rules.reference.and_then(|r| {
-        spliced_windows(variant, &rna::extract_splice_junctions(record), win.event, r, rules.spliced, &layout)
+        spliced_windows(variant, &rna::extract_splice_junctions(record), win.event, r, rules.spliced, layout)
     }) {
         // Spliced inside the windows or past them, within their reading's reach: judged
         // on the reference spliced along its junctions, read on along its own mRNA.
@@ -902,7 +1066,7 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
     // The read's REF and ALT readings, when it holds the pair, and whether they fit
     // (matches REF, matches ALT).
     let read_bases = |w: &Windows, readable: (usize, usize), seq: &[u8]| {
-        let placed = read_pair(record, seq, quals, min_baseq, &w.pair.0, &w.pair.1, map, readable, &fit, left, unanchored.is_some());
+        let placed = read_pair(&w.grown, record, seq, quals, min_baseq, &w.pair.0, &w.pair.1, map, readable, &fit, left, unanchored.is_some());
         let (rw, aw) = &w.pair;
         // An error both readings show alike decides nothing: where they miss exactly the
         // same bases (no confidently read base tells the alleles apart) and the read's own
@@ -1093,9 +1257,9 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
     let built = if spliced || !matches!(own, OwnEvent::Inside | OwnEvent::None) {
         None
     } else if let Some(cg) = rules.guard {
-        Some(cg.whole(variant, || whole_haps(variant, &layout)))
+        Some(cg.whole(variant, || whole_haps(variant, layout)))
     } else {
-        Some(std::sync::Arc::new(whole_haps(variant, &layout)))
+        Some(std::sync::Arc::new(whole_haps(variant, layout)))
     };
     let haps = built.as_deref().and_then(Option::as_ref);
     let unclean = haps.filter(|w| matches!(own, OwnEvent::Inside) || aligned_changes(record, &seq, quals, min_baseq, w) >= 2);
@@ -1239,7 +1403,10 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
     // read that ends inside its tract), and no mFSD class.
     result.uninformative = held.is_none();
     let given_other = matches!(own, OwnEvent::Given { .. }) && held.is_some();
-    if !result.is_ref && !result.is_alt && !result.has_nearby_evidence && (matches!(own, OwnEvent::Inside) || given_other) {
+    // a read short of a complex site's windows is depth only (RJ-36): its own indel inside them is no
+    // partial evidence either
+    let short_of_complex = held.is_none() && win.complex;
+    if !result.is_ref && !result.is_alt && !result.has_nearby_evidence && !short_of_complex && (matches!(own, OwnEvent::Inside) || given_other) {
         // Another indel inside the window, placed there by the read's own bases (RJ-7;
         // a deleted anchor, RJ-15), whether or not the read holds the windows; or one
         // of the ALT's length a read holding them does not spell as the ALT (RJ-21):
@@ -1259,6 +1426,62 @@ fn judge(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules:
             trace!("carrier: junction entering the event, bases fit REF spliced there ({:?}) → depth only", own);
             result = ClassifyResult::neither(ClassifyPhase::MaskedCompare);
             result.uninformative = true;
+        }
+    }
+    // A read called over a window a run grew holds it only where its base at the first position past
+    // each grown run, on the allele it is called, is confident (at or above the minimum base
+    // quality, not N), read where the reading the call rests on reads it, clip bases included:
+    // otherwise depth only (RJ-36).
+    if result.is_ref || result.is_alt {
+        if let Some((r, a)) = reading.as_ref() {
+            let (rd, points) = if result.is_alt { (a, &win.telling[1]) } else { (r, &win.telling[0]) };
+            // A base past a run the read does not reach: each allele holds its own window to its own
+            // base past the run where the run, on the allele the read is called, starts inside the bases
+            // both alleles' windows hold (it lies across their end, where the alleles differ in
+            // length): the read ends inside the run, and fits the allele and it with another run length
+            // alike (RJ-36). A run that starts past those bases leaves a read ending before it showing
+            // bases the other allele lacks: judged on the equal windows (RJ-23).
+            let al = if result.is_alt { &win.pair.1 } else { &win.pair.0 };
+            let last = readable.1.min(seq.len()) as i64 - 1 - rd.start;
+            let held_end = if al.tail { al.allele.len().saturating_sub(al.hold) as i64 } else { al.hold as i64 - 1 };
+            let masked = points.iter().any(|&i| match usize::try_from(rd.start + i as i64).ok().filter(|&q| q >= readable.0 && q < readable.1.min(seq.len())) {
+                Some(q) => quals[q] < min_baseq || !b"ACGT".contains(&seq[q].to_ascii_uppercase()),
+                None => {
+                    let right = i as i64 > last;
+                    run_reaching(&al.own, i, right).is_some_and(|f| if right { f as i64 <= held_end } else { f as i64 >= held_end })
+                }
+            });
+            // where the guard masks the first base past the run, a read showing the run's next
+            // base there is told from the call by nothing at that base alone: it is the call with
+            // the run one unit longer, or the call with the guard's recurring change there. The
+            // base past that one, where the two differ, tells them apart: a read that reads it
+            // confidently and shows the call's own base there is the second, and is judged as
+            // it was; any other read there is depth only.
+            let side = usize::from(result.is_alt);
+            let confident_at = |q: i64| {
+                usize::try_from(rd.start + q).ok().filter(|&q| {
+                    q >= readable.0 && q < readable.1.min(seq.len()) && quals[q] >= min_baseq && b"ACGT".contains(&seq[q].to_ascii_uppercase())
+                })
+            };
+            let runs_on = win.run_next.iter().filter(|n| n.guarded).any(|n| {
+                let i = (if result.is_alt { n.alt_i } else { n.ref_i }) as i64;
+                confident_at(i).is_some_and(|q| {
+                    let shown = seq[q].to_ascii_uppercase();
+                    n.next.iter().filter(|x| x.base == shown).any(|x| {
+                        !x.tells[side].is_some_and(|(t, own)| {
+                            let at = if n.right { i + t as i64 } else { i - t as i64 };
+                            confident_at(at).is_some_and(|q| seq[q].to_ascii_uppercase() == own)
+                        })
+                    })
+                })
+            });
+            if masked || runs_on {
+                trace!("carrier: the base past a grown run is masked, or the run goes on under a guard's mask → depth only");
+                let was_alt = result.is_alt;
+                result = ClassifyResult::neither(ClassifyPhase::MaskedCompare);
+                result.uninformative = true;
+                result.grown_masked = was_alt;
+            }
         }
     }
     result.has_n_base = had_n;
@@ -1586,7 +1809,7 @@ fn spliced_windows(
         // spliced reference: the read holds the exon it comes from there, so its windows
         // read from the left (and on past the event, where bases at the junction are
         // too poor to decide).
-        let own_edge = grown_event(v).is_some_and(|(lo, _)| starts_cut_left(junctions.iter().map(|j| j.1), lo, FLANK as i64));
+        let own_edge = grown_event_for_windows(v).is_some_and(|(lo, _)| starts_cut_left(junctions.iter().map(|j| j.1), lo, FLANK as i64));
         let spliced_layout = Layout {
             masked,
             background,
@@ -1724,7 +1947,7 @@ pub(crate) fn reference_short(start: i64, reference: &str, v: &Variant) -> Optio
         return None;
     }
     let reference = upper(reference);
-    let ev = event(start, &reference, v)?;
+    let ev = event_for_windows(start, &reference, v)?;
     let mut short = (ev.lo < ROOM, ev.hi + ROOM > reference.len());
     if !short.0 && !short.1 {
         // The windows run through bases the shorter allele's flank shares with the
@@ -1763,6 +1986,14 @@ pub(crate) fn reference_short(start: i64, reference: &str, v: &Variant) -> Optio
 pub(crate) fn grown_event(v: &Variant) -> Option<(i64, i64)> {
     let (start, reference) = prepared_reference(v)?;
     let ev = event(start, &reference, v)?;
+    Some((start + ev.lo as i64, start + ev.hi as i64))
+}
+
+/// [`grown_event`] as the rules' windows read it (grown through runs, RJ-36), for the rules path's
+/// RNA exon-edge tests and BAQ span; the judge's callers keep [`grown_event`].
+pub(crate) fn grown_event_for_windows(v: &Variant) -> Option<(i64, i64)> {
+    let (start, reference) = prepared_reference(v)?;
+    let ev = event_for_windows(start, &reference, v)?;
     Some((start + ev.lo as i64, start + ev.hi as i64))
 }
 
@@ -1873,10 +2104,16 @@ struct Event {
     /// ...and that grown through repeats touching it.
     lo: usize,
     hi: usize,
+    /// ...and as [`event`] alone gives it, before the rules' windows grow it through runs.
+    lo0: usize,
+    hi0: usize,
     /// A pure deletion: its own bases are REF's alone (the ALT has none there).
     deletes: bool,
     /// A pure insertion or deletion.
     pure: bool,
+    /// A complex site (a delins; RJ-36): the rules' windows grow through every run touching the
+    /// change on either allele, and hold at every such site.
+    complex: bool,
 }
 
 impl Event {
@@ -1884,6 +2121,46 @@ impl Event {
     fn flank(&self) -> usize {
         if self.pure { PURE_FLANK } else { FLANK }
     }
+}
+
+/// The change `[lo, hi)` of one allele's sequence `s`, grown through every run it overlaps,
+/// or that starts at its first base past it, or ends at its last base before it (RJ-36): a
+/// run is a maximal stretch of 2 or more whole copies of a unit of 1 to [`MAX_UNIT`] bases.
+/// Only the base past a run's far end tells the change from the same change with another run
+/// length, so the windows read on through every such run. An empty change (the allele holds
+/// none of the bases) overlaps nothing, and is touched only by a run that starts or ends at it.
+/// A run is of A, C, G and T: an N (or any other code) is no run base.
+fn run_extent(s: &[u8], lo: usize, hi: usize) -> (usize, usize) {
+    let (mut grown_lo, mut grown_hi) = (lo, hi);
+    for k in 1..=MAX_UNIT.min(s.len().saturating_sub(1)) {
+        // index i is true where s[i] == s[i + k], a base: a stretch of at least k such indices
+        // is a run of 2 or more copies of a k-base unit, covering [a, b + k)
+        let last = s.len() - k;
+        let same = |i: usize| s[i] == s[i + k] && bit(s[i]) != 0;
+        // a run that touches the change holds a true index within k + 1 before it, or inside it
+        let mut i = lo.saturating_sub(k + 1);
+        while i < last && i <= hi {
+            if !same(i) {
+                i += 1;
+                continue;
+            }
+            let mut a = i;
+            while a > 0 && same(a - 1) {
+                a -= 1;
+            }
+            let mut b = i;
+            while b < last && same(b) {
+                b += 1;
+            }
+            let (start, end) = (a, b + k);
+            if b - a >= k && ((lo < hi && start < hi && end > lo) || start == hi || end == lo) {
+                grown_lo = grown_lo.min(start);
+                grown_hi = grown_hi.max(end);
+            }
+            i = b;
+        }
+    }
+    (grown_lo, grown_hi)
 }
 
 /// The event on `reference` (starting at `start`). None with an empty allele or a
@@ -1921,7 +2198,26 @@ fn event(start: i64, reference: &[u8], v: &Variant) -> Option<Event> {
     let hi = [on_ref.then(|| repeat_end(reference, b_hi, unit)), on_hap.then_some(hap_hi)].into_iter().flatten().fold(b_hi, usize::max);
     let own = if pure { (r_lo, r_hi) } else { (b_lo, b_hi) };
     let deletes = pure && d < 0;
-    Some(Event { hap, d, first: l_lo, last: r_hi, core: (b_lo, b_hi), own, lo, hi, deletes, pure })
+    // A delins is a complex site (RJ-36). An MNV is not: a read holding its block counts by the
+    // block's bases alone (RJ-4), so its windows are not grown through a run beside the block.
+    let complex = matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Complex));
+    Some(Event { hap, d, first: l_lo, last: r_hi, core: (b_lo, b_hi), own, lo, hi, lo0: lo, hi0: hi, deletes, pure, complex })
+}
+
+/// The event as the rules' windows read it: for a delins, grown through every run on either allele
+/// that overlaps the change, or starts at its first base past it or ends at its last base before it
+/// (RJ-36), so a read must reach the base past the run to tell the change from the same change with
+/// another run length. Every other event is as [`event`] gives it, and the
+/// judge's site, guard and masks, the BAQ span and the RNA exon-edge test read [`event`] itself.
+fn event_for_windows(start: i64, reference: &[u8], v: &Variant) -> Option<Event> {
+    let mut ev = event(start, reference, v)?;
+    if ev.complex {
+        let h_core = (ev.core.0, ((ev.core.1 as i64 + ev.d).max(ev.core.0 as i64)) as usize);
+        let (r_run, h_run) = (run_extent(reference, ev.core.0, ev.core.1), run_extent(&ev.hap, h_core.0, h_core.1));
+        ev.lo = ev.lo.min(r_run.0).min(h_run.0);
+        ev.hi = ev.hi.max(r_run.1).max((h_run.1 as i64 - ev.d).max(0) as usize);
+    }
+    Some(ev)
 }
 
 /// How a variant's windows are laid out beyond the event itself: which flank they
@@ -1960,16 +2256,43 @@ impl Layout {
                 ref_others: g.ref_others.clone(),
                 ref_found: g.ref_found.clone(),
             });
-        if let (Some(clip), Some((lo, hi))) = (rules.clip_edges, grown_event(v)) {
+        layout.cut_by_exon_edges(v, rules);
+        layout
+    }
+
+    /// An RNA exon edge cutting the left flank of `v`'s windows: read from the right, from where the
+    /// exon starts. Nothing for DNA, or where no edge cuts it.
+    fn cut_by_exon_edges(&mut self, v: &Variant, rules: &ReadRules) {
+        if let (Some(clip), Some((lo, hi))) = (rules.clip_edges, grown_event_for_windows(v)) {
             let flank = FLANK as i64;
             if clip.cut_left(lo, flank) && !clip.cut_right(hi, flank) {
                 trace!("carrier: an exon edge cuts the left flank of {}:{} → windows read from the right", v.chrom, v.pos + 1);
-                layout.from_right = true;
+                self.from_right = true;
                 // an exon start there: the bases before it are intronic
-                layout.cut_left = clip.edges().starts.iter().copied().filter(|&e| e > lo - flank && e <= lo).max();
+                self.cut_left = clip.edges().starts.iter().copied().filter(|&e| e > lo - flank && e <= lo).max();
             }
         }
-        layout
+    }
+}
+
+/// A variant's layout and the windows its reads are judged on. They depend on the variant and
+/// its layout alone, never on a read, so they are built once per variant ([`CarrierGuard::laid`])
+/// and each read is judged on them.
+struct Laid {
+    key: (i64, String, String),
+    layout: Layout,
+    windows: Option<Windows>,
+}
+
+impl Laid {
+    fn new(v: &Variant, rules: &ReadRules) -> Laid {
+        let layout = Layout::for_variant(v, rules);
+        let windows = windows(v, &layout);
+        Laid { key: (v.pos, v.ref_allele.clone(), v.alt_allele.clone()), layout, windows }
+    }
+
+    fn of(&self, v: &Variant) -> bool {
+        self.key.0 == v.pos && self.key.1 == v.ref_allele && self.key.2 == v.alt_allele
     }
 }
 
@@ -1986,16 +2309,377 @@ fn windows(v: &Variant, layout: &Layout) -> Option<Windows> {
     windows_on(v, start, reference, layout)
 }
 
+/// What an MNV's read written with an indel at its block, or with the block not aligned whole, shows
+/// by its own bases, read without its alignment's gaps ([`mnv_block_read`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MnvRead {
+    /// Its gaps leave its length as it is, and its bases spell REF or the ALT over the windows: it
+    /// counts by the block's bases alone (RJ-4, judged by bases, not placement), the windows' first
+    /// base at this read index.
+    Block(i64),
+    /// Its gaps change the length of a run beside the block, and a confident base it reads tells it
+    /// from REF and the ALT as they are: another allele, neither REF nor ALT (RJ-36, RJ-9; decided),
+    /// with its block's own call for a sibling row's REF guard (the windows' first base at this read
+    /// index).
+    OtherRun(i64),
+    /// Its gaps change the length of a run beside the block, but no confident base it reads, to the
+    /// end of its bases in step with the reference (its end, a splice junction, or another gap past
+    /// the run), tells the allele as it is from the same allele with another run length (it ends
+    /// inside the run, or every base that would is masked or below the minimum quality): it fits
+    /// both alike, depth only (RJ-36), with its block's own call for its mate's (the windows' first
+    /// base at this read index).
+    InRun(i64),
+}
+
+/// What an MNV's read written with an indel at its block, or with the block not aligned whole, shows
+/// by its own bases, read without its alignment's gaps (RJ-4, judged by bases, not placement). The
+/// read is placed from the first window base its alignment places (else from the last one) and holds
+/// the whole block inside its aligned bases with each block base REF and ALT share confident.
+///
+/// The read's gaps are those its alignment writes over the block, the runs beside it and the bases
+/// past them. Each must be whole copies of the unit of a run (2 or more copies of a unit of 1 to 6
+/// bases of A, C, G and T) beside the block, on either allele: where the gaps leave the read's length
+/// as it is, a run that starts right past the block or ends right before it in the windows; else a run
+/// that holds the first base past the block on either side, the block's own bases running it on or not.
+///
+/// Where the gaps leave its length as it is, it counts by the block's bases ([`MnvRead::Block`]) when
+/// every base it reads confidently over the windows fits REF, or every one fits the ALT (a block base
+/// where they differ, below the minimum quality, then has no vote in the call, as in a plain MNP read).
+///
+/// Where they make it longer or shorter, it is read on each allele over the block, the runs beside it
+/// and [`FLANK`] bases past each run (the windows are not grown through a run beside an MNV's block,
+/// so the run is read on the allele's whole prepared bases): with a run longer or shorter by the gaps'
+/// net length, it is that allele with another run length, another allele where a confident base it
+/// reads tells it from both alleles as they are ([`MnvRead::OtherRun`]). Where its bases there fit an
+/// allele as it is too, it is read on past them, base by base, to the first base where the allele as
+/// it is and the allele with the run changed differ, neither masked there, and the read holds a
+/// confident base that fits one of them alone (a masked base, or a run of the same base past the
+/// run, may hide the change for a few bases): fitting the changed run, another allele
+/// ([`MnvRead::OtherRun`]); fitting the allele as it is, it counts by the block's bases
+/// ([`MnvRead::Block`]); with no such base to the end of its readable bases, or both ways on two
+/// readings, depth only ([`MnvRead::InRun`]). Each side is read only up to the read's first splice
+/// junction, or insertion or deletion past the bases its gaps are taken from ([`in_step_query`]).
+///
+/// None for any other read: an insertion or deletion that is not such a change (another allele, RJ-7,
+/// or a listed row's), by its length or by the read's bases, is judged on the windows.
+fn mnv_block_read(record: &Record, seq: &[u8], quals: &[u8], min_baseq: u8, win: &Windows, readable: (usize, usize)) -> Option<MnvRead> {
+    let (rw, aw) = (&win.pair.0, &win.pair.1);
+    let n = rw.allele.len();
+    if aw.allele.len() != n || rw.before + rw.after >= n || rw.own.len() != n || aw.own.len() != n {
+        return None;
+    }
+    let reach = win.mnv.as_deref()?;
+    let (b0, b1) = (rw.before, n - rw.after);
+    let (c0, c1) = reach.block;
+    let len = reach.own[0].len();
+    if c1 < c0 || c1 - c0 != b1 - b0 || c1 > len || reach.own[1].len() != len || reach.allele.iter().any(|a| a.len() != len) {
+        return None;
+    }
+    // the runs beside the block on each allele's own bases, on each side (`right`, else left): the
+    // allele, the side, and the run (its unit's length, its first index, its bases past the block)
+    let runs: Vec<(usize, bool, (usize, usize, usize))> = (0..2)
+        .flat_map(|x| [true, false].into_iter().flat_map(move |right| boundary_runs(&reach.own[x], (c0, c1), right).into_iter().map(move |r| (x, right, r))))
+        .collect();
+    // the bases read on each side of the block: the windows' flank, or a run beside it and FLANK
+    // bases past it
+    let side = |right: bool| runs.iter().filter(|r| r.1 == right).map(|r| r.2 .2 + FLANK).max().unwrap_or(0).max(if right { n - b1 } else { b0 });
+    let (left_n, right_n) = (side(false).min(c0), side(true).min(len - c1));
+    // the read's own gaps over them, and how many bases longer they make it (deletion -)
+    let span = (reach.start + (c0 - left_n) as i64, reach.start + (c1 + right_n) as i64);
+    let gaps = own_indels(record, span);
+    let delta: i64 = gaps.iter().map(|g| g.1).sum();
+    // its aligned readable bases, each side up to a splice junction or another gap past them: the
+    // bases past one are not in step with the reference read on
+    let (first, after) = aligned_query_range(record)?;
+    let (from, to) = in_step_query(record, span, (reach.start + c0 as i64, reach.start + c1 as i64));
+    let (lo, hi) = (readable.0.max(first).max(from) as i64, readable.1.min(after).min(seq.len()).min(to) as i64);
+    // the read's confident base at read index `q`, none outside its aligned readable bases
+    let base = |q: i64| {
+        (q >= lo && q < hi).then_some(q as usize).filter(|&q| quals[q] >= min_baseq).map(|q| seq[q].to_ascii_uppercase()).filter(|&b| bit(b) != 0)
+    };
+    let fit = |q: i64, w: u8| base(q).is_none_or(|x| fits(x, w));
+    // `bases` read outward from read index `q` (`step` 1: rightward; -1: leftward)
+    let reads = |q: i64, step: i64, bases: &[u8]| bases.iter().enumerate().all(|(i, &w)| fit(q + step * i as i64, w));
+    // a unit length that divides every gap's length
+    let divides = |k: usize| gaps.iter().all(|g| g.1 % k as i64 == 0);
+    let windows = [rw, aw];
+    let left_of = |w: &[u8]| w[..b0].iter().rev().copied().collect::<Vec<u8>>();
+    // a gap only where a run beside the block, on either allele and either side, has a unit whose
+    // length divides each gap's: any other is judged on the windows
+    let in_scope = if delta == 0 {
+        windows.iter().any(|w| starting_runs(&w.allele[b1..]).chain(starting_runs(&left_of(&w.allele))).any(divides))
+    } else {
+        runs.iter().any(|r| divides(r.2 .0))
+    };
+    if !gaps.is_empty() && !in_scope {
+        return None;
+    }
+    // the block inside the read's aligned bases, each base REF and ALT share there confident: such a
+    // base places the read (a masked one could fit either placement); a base where they differ votes in
+    // the call only where confident, as in a plain MNP read
+    let holds = |t: i64| t + b0 as i64 >= lo && t + b1 as i64 <= hi && (b0..b1).all(|i| rw.allele[i] != aw.allele[i] || base(t + i as i64).is_some());
+    // with the block's first base at read index `tb`, the `j`th base outward from the block on one
+    // side: its index in the alleles (none past the reference's end), and its read index
+    let at = |right: bool, j: usize| if right { Some(c1 + j).filter(|&i| i < len) } else { c0.checked_sub(1 + j) };
+    let q_of = |tb: i64, right: bool, j: usize| if right { tb + (c1 - c0 + j) as i64 } else { tb - 1 - j as i64 };
+    // allele `x`'s block, and its bases on one side as they are
+    let block = |tb: i64, x: usize| (c0..c1).all(|i| fit(tb + (i - c0) as i64, reach.allele[x][i]));
+    let as_is = |tb: i64, x: usize, right: bool| (0..if right { right_n } else { left_n }).all(|j| at(right, j).is_none_or(|i| fit(q_of(tb, right, j), reach.allele[x][i])));
+    // allele `x` with run `(k, a, m)` on one side longer or shorter by the gaps' net length, in whole
+    // copies of its unit, read outward from the block: the run's bases as the allele's own (the
+    // guard's masks are no run base), then FLANK bases past it as the windows mask them
+    let changed = |tb: i64, x: usize, right: bool, (k, a, m): (usize, usize, usize)| {
+        let Ok(l) = usize::try_from(m as i64 + delta) else {
+            return false;
+        };
+        // the run's index outward from the block, as boundary_runs counts it (the left side reversed)
+        let c = if right { c1 } else { len - c0 };
+        let own = |z: usize| if right { reach.own[x][z] } else { reach.own[x][len - 1 - z] };
+        (0..l).all(|j| fit(q_of(tb, right, j), own(a + (c + j - a) % k))) && (0..FLANK).all(|i| at(right, m + i).is_none_or(|ai| fit(q_of(tb, right, l + i), reach.allele[x][ai])))
+    };
+    // allele `p` as it is against allele `x` with run `(k, a, m)` changed, read outward from the
+    // block on the run's side to the first base where the two differ, neither masked there, and the
+    // read holds a confident base that fits one of them alone: Some(true) where it fits the changed
+    // run, Some(false) where it fits the allele as it is; None where its readable bases, or the
+    // prepared bases, end first
+    let tell = |tb: i64, p: usize, (x, right, (k, a, m)): (usize, bool, (usize, usize, usize))| -> Option<bool> {
+        let l = usize::try_from(m as i64 + delta).ok()?;
+        let c = if right { c1 } else { len - c0 };
+        let own = |z: usize| if right { reach.own[x][z] } else { reach.own[x][len - 1 - z] };
+        let mut j = 0usize;
+        loop {
+            let q = q_of(tb, right, j);
+            if q < lo || q >= hi {
+                return None;
+            }
+            let as_it_is = reach.allele[p][at(right, j)?];
+            let with_run = if j < l { own(a + (c + j - a) % k) } else { reach.allele[x][at(right, m + j - l)?] };
+            let single = |h: u8| takes(h).count_ones() == 1;
+            if let Some(b) = base(q).filter(|_| single(as_it_is) && single(with_run) && as_it_is != with_run) {
+                match (fits(b, as_it_is), fits(b, with_run)) {
+                    (true, false) => return Some(false),
+                    (false, true) => return Some(true),
+                    _ => {}
+                }
+            }
+            j += 1;
+        }
+    };
+    // what the read placed with the windows' first base at read index `t` shows
+    let shows = |t: i64| -> Option<MnvRead> {
+        if !holds(t) {
+            return None;
+        }
+        if delta == 0 {
+            // every confident base over the windows fits the allele as it is
+            return windows.iter().any(|w| reads(t, 1, &w.allele)).then_some(MnvRead::Block(t));
+        }
+        let tb = t + b0 as i64;
+        let plain: Vec<usize> = (0..2).filter(|&x| block(tb, x) && as_is(tb, x, true) && as_is(tb, x, false)).collect();
+        let other: Vec<_> = runs.iter().copied().filter(|r| divides(r.2 .0)).filter(|&(x, right, run)| block(tb, x) && as_is(tb, x, !right) && changed(tb, x, right, run)).collect();
+        // no run longer or shorter by the gaps fits its bases: the gaps are no change of a run's
+        // length, another indel, judged on the windows
+        if other.is_empty() {
+            return None;
+        }
+        if plain.is_empty() {
+            return Some(MnvRead::OtherRun(t));
+        }
+        // its bases near the run fit an allele as it is and one with the run changed: read on to
+        // the first base that tells them apart, on each reading (the changed run, the allele as it is)
+        let mut shown = (false, false);
+        for &p in &plain {
+            for &r in &other {
+                match tell(tb, p, r) {
+                    Some(true) => shown.0 = true,
+                    Some(false) => shown.1 = true,
+                    None => {}
+                }
+            }
+        }
+        Some(match shown {
+            (true, false) => MnvRead::OtherRun(t),
+            (false, true) => MnvRead::Block(t),
+            _ => MnvRead::InRun(t),
+        })
+    };
+    let from_left = rw.left.and_then(|g| (0..b0).find_map(|i| find_read_pos(record, g + i as i64).map(|q| q as i64 - i as i64)));
+    let from_right = rw.right.and_then(|g| (0..rw.after).find_map(|i| find_read_pos(record, g - 1 - i as i64).map(|q| q as i64 - (n - 1 - i) as i64)));
+    from_left.and_then(shows).or_else(|| from_right.and_then(shows))
+}
+
+/// The unit lengths of the runs that start `part`: 2 or more whole copies of a unit of 1 to
+/// [`MAX_UNIT`] bases of A, C, G and T.
+fn starting_runs(part: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    (1..=MAX_UNIT.min(part.len() / 2)).filter(move |&k| part[k..2 * k] == part[..k] && part[..k].iter().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')))
+}
+
+/// The runs beside an MNV's block (`[b0, b1)`) on one allele's own bases `w`, on its `right` side
+/// (else its left): each a maximal stretch of 2 or more whole copies of a unit of 1 to [`MAX_UNIT`]
+/// bases of A, C, G and T that holds the first base past the block on that side, the block's own
+/// bases running it on or not. Read outward from the block (on `w` reversed for the left side, where
+/// the first base past the block is index `w.len() - b0`), each is its unit's length, its first index,
+/// and how many of its bases lie past the block.
+fn boundary_runs(w: &[u8], (b0, b1): (usize, usize), right: bool) -> Vec<(usize, usize, usize)> {
+    let (z, c) = if right { (w.to_vec(), b1) } else { (w.iter().rev().copied().collect::<Vec<u8>>(), w.len() - b0) };
+    if c >= z.len() {
+        return Vec::new();
+    }
+    (1..=MAX_UNIT)
+        .filter_map(|k| {
+            // index j continues the run of period k at j + k
+            let same = |j: usize| j + k < z.len() && bit(z[j]) != 0 && z[j] == z[j + k];
+            // a stretch [a, b) of such indices makes a run over [a, b + k), which covers `c` where it
+            // holds an index from c - k to c
+            (c.saturating_sub(k)..=c)
+                .filter(|&j| same(j))
+                .map(|j| {
+                    let mut a = j;
+                    while a > 0 && same(a - 1) {
+                        a -= 1;
+                    }
+                    let mut b = j;
+                    while same(b) {
+                        b += 1;
+                    }
+                    (a, b)
+                })
+                .filter(|&(a, b)| b - a >= k)
+                .map(|(a, b)| (k, a, b + k - c))
+                .max_by_key(|r| r.2)
+        })
+        .collect()
+}
+
+/// The call of an MNV's read that holds the block by its own bases, read without the alignment's gaps
+/// ([`mnv_block_read`]): where its gaps leave its length as it is, it counts by the block's bases
+/// alone, as a plain MNP read does (RJ-4, judged by bases, not placement); where its gaps change
+/// the length of a run beside the block, it is another allele, or depth only where no base it reads
+/// tells it from REF and the ALT (RJ-36, RJ-9; decided). With whether its gaps change the run's length.
+/// None for any other read, and for a spliced one, which the windows judge.
+fn mnv_block_judge(record: &Record, variant: &Variant, seq: &[u8], quals: &[u8], min_baseq: u8, rules: &ReadRules, win: &Windows) -> Option<(ClassifyResult, bool)> {
+    if !matches!(super::window::allele_kind(&variant.ref_allele, &variant.alt_allele), Some(AlleleKind::Mnp)) || !rna::splice_junctions_in(record, win.span()).is_empty() {
+        return None;
+    }
+    let readable = readable_range(record, rules)?;
+    let phase = ClassifyPhase::MaskedCompare;
+    // the block's own call of a read whose gaps change a run's length beside it, by its bases alone
+    let block_of = |t: i64| match mnv_block_call(record, variant, seq, quals, min_baseq, win, t, readable) {
+        Some(r) if r.is_alt => RunUntold::Alt(r.mnp_confirmed),
+        Some(r) if r.is_ref => RunUntold::Ref,
+        _ => RunUntold::NoCall,
+    };
+    Some(match mnv_block_read(record, seq, quals, min_baseq, win, readable)? {
+        MnvRead::Block(t) => {
+            let r = mnv_block_call(record, variant, seq, quals, min_baseq, win, t, readable)?;
+            trace!("carrier: an MNV read whose bases hold its block → judged by the block's bases, as a plain MNP read");
+            (r, false)
+        }
+        MnvRead::OtherRun(t) => {
+            // its block's own call, which a sibling row's REF guard reads
+            let block = block_of(t);
+            trace!("carrier: an MNV read whose gaps change the length of a run beside the block, told by its bases → another allele, partial (block {block:?})");
+            (ClassifyResult { has_nearby_evidence: true, other_run_block: Some(block), ..ClassifyResult::neither(phase) }, true)
+        }
+        MnvRead::InRun(t) => {
+            // its block's own call, which its mate's call may confirm (RJ-36's mate rule)
+            let block = block_of(t);
+            trace!("carrier: an MNV read whose gaps change the length of a run beside the block, told by none of its bases → depth only (block {block:?})");
+            (ClassifyResult { uninformative: true, run_untold: Some(block), ..ClassifyResult::neither(phase) }, true)
+        }
+    })
+}
+
+/// [`mnv_block_judge`] for an MNV's read written with an insertion or deletion off its block: an
+/// aligner may write a run of another length beside the block with the gap a base or more away from
+/// it, and the block's bases where the alignment places them are then another allele's. With whether
+/// its gaps change the length of a run beside the block. None for any other read. The sequence judge
+/// counts a read whose gaps change that length by this call too, so both paths count it alike.
+pub(crate) fn mnv_block_judged(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules: &ReadRules) -> Option<(ClassifyResult, bool)> {
+    if !cigar_of(record).iter().any(|op| matches!(op, Cigar::Ins(_) | Cigar::Del(_))) {
+        return None;
+    }
+    let laid = match rules.guard {
+        Some(g) => g.laid(variant, rules),
+        None => Rc::new(Laid::new(variant, rules)),
+    };
+    let win = laid.windows.as_ref()?;
+    let seq = record.seq().as_bytes();
+    if seq.is_empty() || quals.len() < seq.len() {
+        return None;
+    }
+    mnv_block_judge(record, variant, &seq, quals, min_baseq, rules, win)
+}
+
+/// The call of an MNV's read whose bases hold its block ([`mnv_block_read`]: the windows' first base
+/// at read index `t`): the block's bases alone decide, as a plain MNP read's do ([`check_mnp_at`]),
+/// and a REF or ALT call stands only where the read tells that allele from every other allele of its
+/// length at the locus (RJ-25). None where the read does not hold the block there.
+#[allow(clippy::too_many_arguments)]
+fn mnv_block_call(record: &Record, variant: &Variant, seq: &[u8], quals: &[u8], min_baseq: u8, win: &Windows, t: i64, readable: (usize, usize)) -> Option<ClassifyResult> {
+    let (rw, aw) = &win.pair;
+    let phase = ClassifyPhase::MaskedCompare;
+    Some(match check_mnp_at(record, variant, quals, min_baseq, usize::try_from(t + rw.before as i64).ok()?) {
+        MnpResult::Ref(q, had_n) => {
+            let others = contesting_others(rw, &win.ref_others, &win.ref_unmasked, t, readable);
+            let mut r = if tells_others(seq, quals, min_baseq, rw, &others, t, readable) {
+                ClassifyResult::is_ref(q, phase)
+            } else {
+                trace!("carrier: an MNV read fits REF but reads no base telling it from another allele of its length → neither");
+                ClassifyResult { ref_untold: true, ..ClassifyResult::neither(phase) }
+            };
+            r.has_n_base = had_n;
+            r
+        }
+        MnpResult::Alt(q, had_n, confirmed) => {
+            let mut r = if tells_others(seq, quals, min_baseq, aw, &win.others, t, readable) {
+                let mut r = ClassifyResult::is_alt(q, phase);
+                r.mnp_confirmed = confirmed;
+                r
+            } else {
+                trace!("carrier: an MNV read fits the ALT but reads no base telling it from another allele of its length → neither, partial");
+                ClassifyResult::neither_with_nearby(q, phase)
+            };
+            r.has_n_base = had_n;
+            r
+        }
+        MnpResult::LowQuality(partial, had_n) | MnpResult::ThirdAllele(partial, had_n) => ClassifyResult::neither_with_partial(phase, partial, had_n),
+        MnpResult::Structural => return None,
+    })
+}
+
+/// The flank bases an event's windows hold (left of it, right of it): [`Event::flank`] where the
+/// reference holds [`FLANK`] bases past the event on that side. Where a run the windows grew through
+/// ends one base before the reference does, that base alone, the base past the run (RJ-36), where the
+/// event not grown through runs holds its flank on that side. None where the reference holds neither.
+fn window_flanks(ev: &Event, len: usize) -> Option<(usize, usize)> {
+    let flank = ev.flank();
+    let side = |room: usize, grown: bool, room0: usize| {
+        if room >= FLANK {
+            Some(flank)
+        } else if grown && room >= 1 && room0 >= FLANK {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    Some((side(ev.lo, ev.lo < ev.lo0, ev.lo0)?, side(len - ev.hi, ev.hi > ev.hi0, len - ev.hi0)?))
+}
+
 /// [`windows`] on `reference`, fetched from `start`.
 fn windows_on(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout) -> Option<Windows> {
-    let ev = event(start, &reference, v)?;
-    if ev.lo < FLANK || ev.hi + FLANK > reference.len() {
-        return None; // the reference does not hold the event's flank
-    }
+    windows_laid(v, start, reference, layout, true)
+}
+
+/// [`windows_on`], the event grown through runs where `grow` (RJ-36), else not grown through them.
+fn windows_laid(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout, grow: bool) -> Option<Windows> {
+    let ev = if grow { event_for_windows(start, &reference, v)? } else { event(start, &reference, v)? };
+    // the reference must hold the event's flank (one base past a grown run at its end)
+    let (flank_l, flank_r) = window_flanks(&ev, reference.len())?;
     let d = ev.d;
     let flank = ev.flank();
-    let lo = ev.lo - flank;
-    let hi = ev.hi + flank;
+    let lo = ev.lo - flank_l;
+    let hi = ev.hi + flank_r;
     let alt_hi = (hi as i64 + d) as usize;
     let g = |off: usize| start + off as i64;
     // Windows of one length for both alleles: the shorter allele's whole window,
@@ -2004,7 +2688,11 @@ fn windows_on(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout) -> O
     // difference from the flank nearer it (an event ending a long run is out of a
     // read's reach from the other).
     let short = (hi - lo).min(alt_hi - lo);
-    let long = short > LONG_EVENT;
+    // the long layout is keyed on the event's window not grown through runs: a window only a run
+    // makes long is held whole (a read short of it is depth only), never by the long layout's
+    // shorter hold
+    let short0 = (ev.hi0 - ev.lo0 + 2 * flank).min((ev.hi0 as i64 + ev.d) as usize + flank - (ev.lo0 - flank));
+    let long = short0 > LONG_EVENT;
     let j_left = (ev.first - lo + 2).max(FLANK + 2).min(short);
     let j_right = (hi - ev.last + 2).max(FLANK + 2).min(short);
     let tail = layout.from_right || (long && j_right < j_left);
@@ -2117,8 +2805,9 @@ fn windows_on(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout) -> O
     // and one past the right flank's last, shared by the two alleles.
     // the event, from the first base the input names (a pure indel's anchor)
     let named = usize::try_from(v.pos - start).map_or(ev.lo, |p| p.max(lo));
-    let window = |allele: &[u8], ev_end: usize| Window {
+    let window = |allele: &[u8], own: &[u8], ev_end: usize| Window {
         allele: allele.to_vec(),
+        own: own.to_vec(),
         hold: j,
         tail,
         left: Some(g(lo)),
@@ -2129,8 +2818,167 @@ fn windows_on(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout) -> O
         outer: outer.clone(),
         event_at: (ev.lo.min(named) - lo, ev_end - lo),
     };
-    let pair = (window(ref_win, ev.hi), window(alt_win, (ev.hi as i64 + d) as usize));
-    Some(Windows { pair, event: (g(c_lo), g(c_hi)), own: (g(o_lo), g(o_hi)), others, ref_others, ref_unmasked, masked_hold })
+    let pair = (window(ref_win, &unmasked_reference[lo..hi], ev.hi), window(alt_win, &ev.hap[lo..alt_hi], (ev.hi as i64 + d) as usize));
+    // what a run grew beyond the event not grown through runs, with its flank: leading (before the
+    // event) and trailing (past it; the ALT's shifted by the length change)
+    let lead = (ev.lo - flank_l - lo, ev.lo0 - flank - lo);
+    let trail = (ev.hi0 + flank - lo, ev.hi + flank_r - lo);
+    let ranges = |shift: i64| -> Vec<(usize, usize)> {
+        let t = ((trail.0 as i64 + shift) as usize, (trail.1 as i64 + shift) as usize);
+        [lead, t].into_iter().filter(|r| r.0 < r.1).collect()
+    };
+    let grown = [ranges(0), ranges(d)];
+    // the first base past each grown run: left of the grown event, and right of it (the ALT's shifted)
+    let mut telling = [Vec::new(), Vec::new()];
+    if ev.lo < ev.lo0 && ev.lo > lo {
+        telling[0].push(ev.lo - 1 - lo);
+        telling[1].push(ev.lo - 1 - lo);
+    }
+    if ev.hi > ev.hi0 {
+        telling[0].push(ev.hi - lo);
+        telling[1].push((ev.hi as i64 + d) as usize - lo);
+    }
+    // the first base past the event's run on each side, where the guard masks it (a recurring
+    // change there takes any base): the bases that would run the run on, found on each allele's own
+    // bases (unmasked: a mask is no base of the allele), each told from the allele with that base
+    // there by the base past it where the two first differ, on each allele's own bases (RJ-36)
+    let alleles = [&unmasked_reference[..], &ev.hap[..]];
+    let side = |at: [usize; 2], right: bool| -> RunNext {
+        let guarded = layout.masked.contains(&g(at[0]));
+        let mut next: Vec<NextBase> = Vec::new();
+        // read only where the guard masks the base (the judge's windows, laid with no guard, keep
+        // them all and filter by its own masks)
+        let wanted = guarded || layout.masked.is_empty();
+        for (s, &i) in alleles.iter().zip(&at).filter(|_| wanted) {
+            for (base, unit) in run_units(s, i, right) {
+                // a base either allele holds there is its own, not one that runs the run on
+                if alleles.iter().zip(&at).any(|(s, &i)| s.get(i) == Some(&base)) || next.iter().any(|x| x.base == base && x.unit == unit) {
+                    continue;
+                }
+                let tells = [run_next_telling(alleles[0], at[0], right, &unit), run_next_telling(alleles[1], at[1], right, &unit)];
+                next.push(NextBase { base, unit, tells });
+            }
+        }
+        RunNext { ref_i: at[0] - lo, alt_i: at[1] - lo, next, genome: g(at[0]), guarded, right }
+    };
+    let mut run_next = Vec::new();
+    if ev.lo > lo {
+        run_next.push(side([ev.lo - 1; 2], false));
+    }
+    if ev.hi < hi {
+        run_next.push(side([ev.hi, (ev.hi as i64 + d) as usize], true));
+    }
+    // an MNV's alleles over the whole prepared reference, masked as the windows are
+    let mnv = (d == 0 && matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Mnp))).then(|| {
+        Rc::new(MnvReach { allele: [reference.clone(), hap.clone()], own: [unmasked_reference.clone(), ev.hap.clone()], block: (c_lo, c_hi), start })
+    });
+    Some(Windows { pair, event: (g(c_lo), g(c_hi)), own: (g(o_lo), g(o_hi)), others, ref_others, ref_unmasked, masked_hold, grown, telling, run_next, complex: ev.complex, mnv })
+}
+
+/// The first base past the event's run on one side, as the sequence judge reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunNextRule {
+    /// Its genome position.
+    pub genome: i64,
+    /// Whether it lies right of the event.
+    pub right: bool,
+    /// The bases that would run the run on there, each with the base past it that tells it from
+    /// the allele with that base there, on each allele.
+    pub next: Vec<NextBase>,
+}
+
+/// The rules' window of an event as the sequence judge holds it (RJ-36): REF's window span in the
+/// genome, the bases a read must hold of it, and the first base past each run the window grew
+/// through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleWindow {
+    /// REF's window, genome `[from, to)`: the event grown through runs, with its flank each side.
+    pub from: i64,
+    pub to: i64,
+    /// The bases a read must hold, counted from `from` (back from `to` when `tail`), the same on
+    /// every allele.
+    pub hold: usize,
+    pub tail: bool,
+    /// The genome positions (REF's coordinates) of the first base past each grown run: a call over
+    /// them must read each confidently.
+    pub telling: Vec<i64>,
+    /// The first base past the event's run on each side (genome), with the bases that would run
+    /// the run on there: where the guard masks it, a read showing one is depth only.
+    pub run_next: Vec<RunNextRule>,
+    /// Whether the window is a complex site's (a delins's; RJ-36): every call there holds it, another
+    /// allele's too.
+    pub complex: bool,
+    /// The windows' lengths (REF's, the ALT's).
+    pub lens: (usize, usize),
+    /// RNA: the exon start cutting the left flank. An unspliced read starting at it or within
+    /// [`EDGE_SLACK`] before it holds the window cut there, as a spliced read does.
+    pub cut_left: Option<i64>,
+}
+
+impl RuleWindow {
+    /// The bases the read starting at `read_start` is spared at the window's left end: those
+    /// before the exon start cutting it, when the read starts at or near it.
+    pub fn cut_for(&self, read_start: i64) -> usize {
+        self.cut_left
+            .filter(|&e| read_start >= e - EDGE_SLACK && e > self.from)
+            .map_or(0, |e| ((e - self.from) as usize).min(self.lens.0).min(self.lens.1))
+    }
+}
+
+/// Whether the sequence judge leaves `v` to the rules (RJ-36): a delins whose windows grow through a
+/// run that ends the reference with no base past it, where the event not grown through runs has its
+/// flank. No base there tells the run's length, so neither path judges the row by its windows: both
+/// count it by the previous complex classifier, and say so once.
+pub(crate) fn judge_defers(v: &Variant) -> bool {
+    if !matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Complex))
+        || super::junction::judges(v)
+        || super::window::delins_core(v.pos, &v.ref_allele, &v.alt_allele).is_some()
+    {
+        return false;
+    }
+    let Some((start, reference)) = prepared_reference(v) else {
+        return false;
+    };
+    let laid = Layout::default();
+    windows_laid(v, start, reference.clone(), &laid, false).is_some() && windows_laid(v, start, reference, &laid, true).is_none()
+}
+
+/// The rules' window of `v` as [`windows_on`] lays it with no guard (the judge keeps its own
+/// guard and masks). None for an SNV (no window), or where the reference does not hold the
+/// window.
+pub(crate) fn rule_window(v: &Variant, rules: &ReadRules) -> Option<RuleWindow> {
+    // An SNV has no window, nor an MNV: a read holding its block counts by the block's bases alone, as
+    // a plain MNP read (RJ-4).
+    if !matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Insertion | AlleleKind::Deletion | AlleleKind::Complex)) {
+        return None;
+    }
+    let (start, reference) = prepared_reference(v)?;
+    // an event the judge reads by its own junction windows keeps them: a pure deletion of 50 bases or
+    // more (RJ-24), a delins replacing 50 or more (RJ-24, extended), a long insertion (RJ-23)
+    if super::junction::judges(v)
+        || super::window::delins_core(v.pos, &v.ref_allele, &v.alt_allele).is_some()
+        || (matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Insertion))
+            && v.alt_allele.len() >= v.ref_allele.len() + LONG_EVENT)
+    {
+        return None;
+    }
+    // laid as the rules path lays them for this variant: read from the right where an RNA exon start
+    // cuts the left flank (the judge keeps its own guard and masks)
+    let mut layout = Layout::default();
+    layout.cut_by_exon_edges(v, rules);
+    let w = windows_on(v, start, reference, &layout)?;
+    let (from, to) = (w.pair.0.left?, w.pair.0.right?);
+    Some(RuleWindow {
+        from,
+        to,
+        hold: w.pair.0.hold,
+        tail: w.pair.0.tail,
+        telling: w.telling[0].iter().map(|&i| from + i as i64).collect(),
+        run_next: w.run_next.iter().map(|n| RunNextRule { genome: n.genome, right: n.right, next: n.next.clone() }).collect(),
+        complex: w.complex,
+        lens: (w.pair.0.allele.len(), w.pair.1.allele.len()),
+        cut_left: layout.cut_left,
+    })
 }
 
 /// Bases both windows must run on past the shorter allele's window (`lo`, `hi`,
@@ -2148,8 +2996,10 @@ fn shared_past(reference: &[u8], ev: &Event, (lo, hi, alt_hi): (usize, usize, us
     }
     let short = (hi - lo).min(alt_hi - lo);
     // Index, from the reading flank, one past the shorter allele's event.
-    let alt_ev_hi = (ev.hi as i64 + ev.d) as usize;
-    let end = if tail { (hi - ev.lo).min(alt_hi - ev.lo) } else { (ev.hi - lo).min(alt_ev_hi - lo) };
+    // (from the event not grown through runs: a run's growth adds the run and its flank, not the
+    // shared bases the shorter allele's flank repeats past a grown end, RJ-36)
+    let alt_ev_hi = (ev.hi0 as i64 + ev.d) as usize;
+    let end = if tail { (hi - ev.lo0).min(alt_hi - ev.lo0) } else { (ev.hi0 - lo).min(alt_ev_hi - lo) };
     let bases = |t: usize| -> Option<(u8, u8)> {
         if tail {
             Some((*reference.get(hi.checked_sub(1 + t)?)?, *ev.hap.get(alt_hi.checked_sub(1 + t)?)?))
@@ -2291,6 +3141,38 @@ fn own_indels(record: &Record, (lo, hi): (i64, i64)) -> Vec<(i64, i64)> {
     out
 }
 
+/// The query positions `[from, to)` whose bases a read's alignment places in step with the genome on
+/// each side of a block at genome `[b0, b1)`: up to its first splice junction, or insertion or
+/// deletion outside `[lo, hi)` (the span holding the block whose gaps [`own_indels`] reads), on that
+/// side. The bases past one are shifted against the reference, so a reading that runs on past it
+/// would judge them on the wrong bases.
+fn in_step_query(record: &Record, (lo, hi): (i64, i64), (b0, b1): (i64, i64)) -> (usize, usize) {
+    let (mut rp, mut qp) = (record.pos(), 0usize);
+    let (mut from, mut to) = (0usize, usize::MAX);
+    for op in cigar_of(record).iter() {
+        let (dr, dq, apart) = match op {
+            Cigar::Match(n) | Cigar::Equal(n) | Cigar::Diff(n) => (*n as i64, *n as usize, false),
+            Cigar::SoftClip(n) => (0, *n as usize, false),
+            Cigar::Ins(n) => (0, *n as usize, !(rp > lo && rp < hi)),
+            Cigar::Del(n) => (*n as i64, 0, !(rp < hi && rp + *n as i64 > lo)),
+            Cigar::RefSkip(n) => (*n as i64, 0, true),
+            Cigar::HardClip(_) | Cigar::Pad(_) => (0, 0, false),
+        };
+        if apart {
+            if rp >= b1 {
+                to = qp;
+                break;
+            }
+            if rp + dr <= b0 {
+                from = qp + dq;
+            }
+        }
+        rp += dr;
+        qp += dq;
+    }
+    (from, to)
+}
+
 /// An interval every read the guard's main tally reads meets: one aligned at `left` and
 /// at `right` (`left <= right`; `find_read_pos` finds a position only inside an aligned
 /// op, so inside the read's span `[pos, ref_end)`).
@@ -2332,11 +3214,29 @@ pub(crate) struct CarrierGuard<'a> {
     /// Per variant judged under these rules (the row's, and its co-annotated siblings
     /// judged for their claims), its alleles over the whole-read reach.
     whole: std::cell::RefCell<Vec<std::sync::Arc<Option<WholeHaps>>>>,
+    /// Per variant judged under these rules, its layout and windows.
+    laid: std::cell::RefCell<Vec<Rc<Laid>>>,
 }
 
 impl<'a> CarrierGuard<'a> {
     pub(crate) fn new(find: impl Fn() -> Option<Guard> + 'a) -> Self {
-        Self { found: std::cell::OnceCell::new(), find: Box::new(find), whole: std::cell::RefCell::new(Vec::new()) }
+        Self {
+            found: std::cell::OnceCell::new(),
+            find: Box::new(find),
+            whole: std::cell::RefCell::new(Vec::new()),
+            laid: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The variant's layout and windows under `rules` (whose guard this is), built on its first
+    /// use: one build serves each of its reads.
+    fn laid(&self, v: &Variant, rules: &ReadRules) -> Rc<Laid> {
+        if let Some(l) = self.laid.borrow().iter().find(|l| l.of(v)) {
+            return l.clone();
+        }
+        let l = Rc::new(Laid::new(v, rules));
+        self.laid.borrow_mut().push(l.clone());
+        l
     }
 
     /// The variant's alleles over the whole-read reach, built by `build` on its first
@@ -3054,6 +3954,14 @@ fn guard_built<R: Reads + ?Sized>(
     let pure = matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Insertion | AlleleKind::Deletion));
     let (start, reference) = prepared_reference(v)?;
     let ev = event(start, &reference, v)?;
+    // The rules' windows grow through runs (RJ-36): the scan reaches as far past the event as the
+    // growth and the guard's reach (the guard zone itself is the event's, not grown through runs).
+    let (grow_l, grow_r) = if for_judge {
+        (0, 0)
+    } else {
+        event_for_windows(start, &reference, v).map_or((0, 0), |gw| (ev.lo.saturating_sub(gw.lo), gw.hi.saturating_sub(ev.hi)))
+    };
+    let scan_cap = GUARD_REACH + grow_l.max(grow_r);
     // The scan beside the event starts past the repeat it was grown through (for an
     // MNP too, so a read written with its block shifted is still read, and its reach
     // still meets the windows' flank); inside the repeat, the molecules placed by their
@@ -3061,8 +3969,8 @@ fn guard_built<R: Reads + ?Sized>(
     if ev.lo == 0 || ev.hi >= reference.len() {
         return None;
     }
-    let reach_l = GUARD_REACH.min(ev.lo);
-    let reach_r = GUARD_REACH.min(reference.len() - ev.hi);
+    let reach_l = (GUARD_REACH + grow_l).min(ev.lo);
+    let reach_r = (GUARD_REACH + grow_r).min(reference.len() - ev.hi);
     let alt_core = &ev.hap[ev.lo..(ev.hi as i64 + ev.d) as usize];
     let ref_core = &reference[ev.lo..ev.hi];
     let g = |off: usize| start + off as i64;
@@ -3080,11 +3988,11 @@ fn guard_built<R: Reads + ?Sized>(
     // Per allele (REF 0, ALT 1) and side (left 0, right 1), by distance from the
     // event (index 0 is the flank base beside it): reads reading the base, and reads
     // showing a confident change there.
-    let mut cover = vec![vec![vec![0u32; GUARD_REACH]; 2]; 2];
+    let mut cover = vec![vec![vec![0u32; scan_cap]; 2]; 2];
     let mut scanned = 0u32;
     let mut change = cover.clone();
     // the bases the ALT reads show where they change, per side and distance (A C G T)
-    let mut alt_bases = vec![vec![[0u32; 4]; GUARD_REACH]; 2];
+    let mut alt_bases = vec![vec![[0u32; 4]; scan_cap]; 2];
     // and the bases the REF fragments show where they change
     let mut ref_bases = alt_bases.clone();
     // one tally per fragment: overlapping mates are one molecule's evidence
@@ -3347,7 +4255,7 @@ fn guard_built<R: Reads + ?Sized>(
             // length of that run, an allele at the locus, never background: for a pure
             // indel its discrimination window (the tract with a base each side), for any
             // other event the run it was grown through.
-            let (e_lo, e_hi) = if pure { super::window::discrimination_window(v) } else { (g(ev.lo), g(ev.hi)) };
+            let (e_lo, e_hi) = if pure { super::window::discrimination_window(v) } else { (g(ev.lo - grow_l), g(ev.hi + grow_r)) };
             let beside = |&&(p, n): &&(i64, i64)| {
                 ev.d == 0 || if n > 0 { p <= e_lo || p >= e_hi } else { p - n <= e_lo || p >= e_hi }
             };
@@ -3786,6 +4694,7 @@ pub(crate) enum Placement {
 /// windows built in spliced space are placed through `map`.
 #[allow(clippy::too_many_arguments)]
 fn read_pair(
+    grown: &[Vec<(usize, usize)>; 2],
     record: &Record,
     seq: &[u8],
     quals: &[u8],
@@ -3804,6 +4713,26 @@ fn read_pair(
     } else {
         left.or_else(|| rw.left.and_then(|g| find_read_pos(record, map.to_genome(g))).map(|q| q as i64))
     };
+    // A left anchor a run's growth moved left holds only where nothing of the read's own lies
+    // between it and the anchor of the windows not grown through runs, and the read is anchored
+    // there too: the read's own indel between them (which its own event, when it places one,
+    // accounts for) or a clip base in the new anchor's place leaves it depth only, and a read that
+    // anchor does not anchor (a clip base) is placed from the other flank as before (RJ-36).
+    let mut at_left = at_left;
+    let spliced = cigar_of(record).iter().any(|op| matches!(op, Cigar::RefSkip(_)));
+    if let (false, false, None, Some(&(0, lead)), Some(g_new)) = (spliced, rw.reads_from_right(), left, grown[0].first(), rw.left) {
+        let (g_new, g_dev) = (map.to_genome(g_new), map.to_genome(g_new) + lead as i64);
+        let aligned = |g: i64| {
+            find_read_pos(record, g).zip(aligned_query_range(record)).is_some_and(|(q, (first, after))| q >= first && q < after)
+        };
+        if !own_indels(record, (g_new, g_dev)).is_empty() || (at_left.is_some() && !aligned(g_new) && aligned(g_dev)) {
+            trace!("carrier: the grown left flank lies across the read's own indel or clip → depth only");
+            return None;
+        }
+        if !aligned(g_dev) {
+            at_left = None;
+        }
+    }
     let at_right = rw.right.and_then(|g| find_read_pos(record, map.to_genome(g - 1))).map(|q| q as i64 + 1);
     let tail = rw.reads_from_right();
     let read = |w: &Window, s: i64| read_at(seq, quals, min_baseq, w, s, tail, readable);
@@ -3929,8 +4858,20 @@ fn read_pair(
     // or ends there (left reading), at its own length.
     let anchor = other?;
     let start = |w: &Window| if tail { anchor } else { anchor - w.allele.len() as i64 };
-    let weight = |w: &Window| confident_weight(seq, quals, min_baseq, &w.allele, start(w), readable);
-    let evidence = weight(rw) - weight(aw);
+    // what a run grew is held whole but is no evidence for the placement: a masked telling base
+    // leaves the read depth only, however confident the clip's junk beside it (RJ-36)
+    let weight = |w: &Window, skip: &[(usize, usize)]| {
+        let mut sum = 0.0;
+        let mut from = 0;
+        for &(a, b) in skip.iter().chain(std::iter::once(&(w.allele.len(), w.allele.len()))) {
+            if a > from {
+                sum += confident_weight(seq, quals, min_baseq, &w.allele[from..a.min(w.allele.len())], start(w) + from as i64, readable);
+            }
+            from = from.max(b);
+        }
+        sum
+    };
+    let evidence = weight(rw, &grown[0]) - weight(aw, &grown[1]);
     let Some(alt) = favoured(evidence, 1.0) else {
         trace!("carrier: placed from the other flank, its confident bases favour neither allele ({:.2}) → depth only", evidence);
         return None;
@@ -3971,9 +4912,11 @@ pub(crate) struct WholeHaps {
 /// reference holding the event and its flank.
 fn whole_haps(v: &Variant, layout: &Layout) -> Option<WholeHaps> {
     let (start, plain) = whole_reference(v)?;
-    let ev = event(start, &plain, v)?;
+    let ev = event_for_windows(start, &plain, v)?;
     let flank = ev.flank();
-    let (lo, hi) = (ev.lo.checked_sub(flank)?, ev.hi + flank);
+    // the windows' flank (one base past a grown run at the reference's end: RJ-36)
+    let (fl, fr) = if ev.lo >= flank && ev.hi + flank <= plain.len() { (flank, flank) } else { window_flanks(&ev, plain.len())? };
+    let (lo, hi) = (ev.lo - fl, ev.hi + fr);
     let alt_hi = usize::try_from(hi as i64 + ev.d).ok()?;
     if hi > plain.len() || alt_hi > ev.hap.len() {
         return None;
@@ -4504,7 +5447,7 @@ mod tests {
         // with two flank bases on each side; a read holds as many bases of each as
         // the shorter (REF) window has, from the left flank, both anchored on the
         // same flank bases.
-        let w = windows(&var("GGACTAGTCGTT", 4, "TA", "GCC"), &Layout::default()).unwrap();
+        let w = windows(&var("GGACTAGTACGA", 4, "TA", "GCC"), &Layout::default()).unwrap();
         let (r, a) = only_pair(&w);
         assert_eq!(a.allele, b"ACGCCGT".to_vec());
         assert_eq!(r.allele, b"ACTAGT".to_vec());
@@ -4527,8 +5470,8 @@ mod tests {
         assert_eq!((r.right, a.right), (Some(12), Some(12)));
         // No shared bases (the flank differs at once): the windows stay the event and
         // its two flank bases.
-        let w = windows(&var("GGACTTTACCGACGTCAG", 4, "TTTA", "G"), &Layout::default()).unwrap();
-        assert_eq!(only_pair(&w).1.allele, b"ACGCC".to_vec());
+        let w = windows(&var("GGACTTTACAGACGTCAG", 4, "TTTA", "G"), &Layout::default()).unwrap();
+        assert_eq!(only_pair(&w).1.allele, b"ACGCA".to_vec());
     }
 
     #[test]
@@ -4624,7 +5567,7 @@ mod tests {
         let w = windows(&v, &Layout::default()).unwrap();
         let (r, a) = only_pair(&w);
         let (start, reference) = prepared_reference(&v).unwrap();
-        let ev = event(start, &reference, &v).unwrap();
+        let ev = event_for_windows(start, &reference, &v).unwrap();
         let from_left = ev.first - (ev.lo - FLANK) + 2;
         let from_right = (ev.hi + FLANK) - ev.last + 2;
         assert_eq!((r.tail, a.tail), (from_right < from_left, from_right < from_left));
@@ -4653,7 +5596,7 @@ mod tests {
         // then differs at P: the windows run to FLANK bases past P, so a reference
         // ending one base past P is short on the right, and one holding them is not.
         let (a, del, run) = (30usize, 30usize, 26usize);
-        let mut x = 11u32;
+        let mut x = 38u32;
         let mut ctx: Vec<u8> = (0..a + 1 + del + run + 2)
             .map(|_| {
                 x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -5008,7 +5951,7 @@ mod tests {
         assert_eq!(score(b"AGGT", &q, 20, b"ANGT", (0, 4)).mismatches, 0, "any base beside the event");
         assert!(confident_weight(b"AGGT", &q, 20, b"AYGT", 0, (0, 4)) > 0.0);
         // a read tells the allele from another only by a base fitting the one, not the other
-        let aw = Window { allele: b"AYGT".to_vec(), hold: 4, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
+        let aw = Window { allele: b"AYGT".to_vec(), own: b"ACGT".to_vec(), hold: 4, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
         assert!(tells_others(b"ACGT", &q, 20, &aw, &[b"AGGT".to_vec()], 0, (0, 4)), "a third base is another allele's");
         assert!(!tells_others(b"ATGT", &q, 20, &aw, &[b"AYGT".to_vec()], 0, (0, 4)), "background tells nothing");
     }
@@ -5038,7 +5981,7 @@ mod tests {
 
     #[test]
     fn an_allele_the_read_does_not_reach_does_not_contest_ref() {
-        let rw = Window { allele: b"AACGTAC".to_vec(), hold: 7, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
+        let rw = Window { allele: b"AACGTAC".to_vec(), own: b"AACGTAC".to_vec(), hold: 7, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
         let other = vec![b"AACGTTC".to_vec()]; // differs at window position 5 alone
         assert!(reached_others(&rw, &other, 0, (0, 5)).is_empty(), "the read ends before position 5");
         assert_eq!(reached_others(&rw, &other, 0, (0, 6)).len(), 1, "it reaches position 5");
@@ -5098,7 +6041,7 @@ mod tests {
     fn reach_is_measured_on_the_whole_unmasked_difference_not_the_part_the_window_shows() {
         // S differs from REF at window position 2 (masked: the window shows no difference there)
         // and at 5 (shown). A read that covers 2 and ends before 5 reaches S's difference.
-        let rw = Window { allele: b"AANGTAC".to_vec(), hold: 7, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
+        let rw = Window { allele: b"AANGTAC".to_vec(), own: b"AACGTAC".to_vec(), hold: 7, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
         let s = vec![b"AANGTTC".to_vec()];
         let span = [(2, 6)];
         assert_eq!(contesting_others(&rw, &s, &span, 0, (0, 4)).len(), 1, "covers the masked base, ends before the shown one: contests");
@@ -5170,7 +6113,7 @@ mod tests {
 
     #[test]
     fn a_read_tells_the_alt_from_another_allele_only_by_a_base_it_reads() {
-        let aw = Window { allele: b"AACGT".to_vec(), hold: 5, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
+        let aw = Window { allele: b"AACGT".to_vec(), own: b"AACGT".to_vec(), hold: 5, tail: false, left: None, right: None, before: 0, after: 0, past: Vec::new(), outer: Vec::new(), event_at: (0, 0) };
         let other = vec![b"AACTT".to_vec()];
         let (seq, good) = (b"AACGT", [30u8; 5]);
         assert!(tells_others(seq, &good, 20, &aw, &other, 0, (0, 5)), "the G read");
@@ -5558,6 +6501,78 @@ mod tests {
         assert_eq!(rules.ref_others, judge.ref_others, "the same alleles for the rules' windows");
         assert!(!judge.judge_ref_others.is_empty(), "the judge's guard writes them");
         assert!(rules.judge_others.is_empty() && rules.judge_ref_others.is_empty(), "the rules' guard does not");
+    }
+
+    #[test]
+    fn a_run_is_two_or_more_whole_copies_of_a_unit_that_overlaps_or_touches_the_change() {
+        // a run of 4 T at [2, 6): the change [4, 5) lies in it; one past it, [6, 7), starts at the
+        // run's end; one before it, [1, 2), ends at its start
+        let s = b"GCTTTTAGCG";
+        assert_eq!(run_extent(s, 4, 5), (2, 6), "the change holds a run base");
+        assert_eq!(run_extent(s, 6, 7), (2, 7), "the run ends at the change's first base");
+        assert_eq!(run_extent(s, 1, 2), (1, 6), "the run starts at the change's last base before it");
+        assert_eq!(run_extent(s, 7, 8), (7, 8), "a base past the run's end is beside it");
+        assert_eq!(run_extent(s, 0, 1), (0, 1), "one base before the run's start is beside it");
+        // an empty change overlaps nothing: only a run starting or ending at it touches it
+        assert_eq!(run_extent(s, 4, 4), (4, 4), "a junction inside a run overlaps no base");
+        assert_eq!(run_extent(s, 6, 6), (2, 6), "a junction at the run's end");
+        // a unit of 2 bases, two copies; one copy is no run; a unit of 7 bases is no run
+        assert_eq!(run_extent(b"GGACACTG", 3, 4), (2, 6), "ACAC");
+        assert_eq!(run_extent(b"GGACATG", 3, 4), (3, 4), "ACA: no whole second copy");
+        assert_eq!(run_extent(b"ACGTGCTACGTGCT", 6, 7), (6, 7), "a unit of 7 bases is no run");
+        assert_eq!(run_extent(b"ACGTGCACGTGCATT", 5, 6), (0, 13), "two copies of a unit of 6 bases and the next A");
+    }
+
+    #[test]
+    fn a_complex_event_grows_through_a_run_starting_at_its_first_base_past_it() {
+        // AAAAAC>GGG in front of 12 A (the del+1 allele of a truth one A longer): the ALT
+        // holds GGG and then the 12 A, a run no base of the ALT's own change continues
+        let ctx = format!("GTCAGCTTAGTCGATCAGCT{}{}CGTACTGCATGCAT", "AAAAAC", "A".repeat(12));
+        let v = var(&ctx, 20, "AAAAAC", "GGG");
+        assert_eq!(event(0, ctx.as_bytes(), &v).unwrap().hi, 26, "the event as the judge reads it: not grown");
+        let ev = event_for_windows(0, ctx.as_bytes(), &v).unwrap();
+        assert_eq!((ev.lo, ev.hi), (20, 38), "the event and the whole run of 12 A past it");
+        let w = windows(&v, &Layout::default()).unwrap();
+        let (r, a) = only_pair(&w);
+        let tail = format!("{}CG", "A".repeat(12));
+        assert_eq!(a.allele, format!("CTGGG{tail}").into_bytes(), "the ALT's run and two flank bases");
+        assert_eq!(r.allele, format!("CTAAAAAC{tail}").into_bytes());
+        assert_eq!((r.hold, a.hold), (19, 19));
+    }
+
+    #[test]
+    fn a_grown_window_at_an_exon_start_reads_from_the_right() {
+        // C>TG after 6 A: the run ends at the change's last base before it, so the windows grow
+        // left to 9. An exon start at 8 lies in the grown window's flank, not in the event's.
+        let ctx = format!("GCATCAGTC{}CGTCATGCAGT", "A".repeat(6));
+        let v = var(&ctx, 15, "C", "TG");
+        assert_eq!(grown_event(&v).map(|e| e.0), Some(15), "the event as the judge reads it");
+        assert_eq!(grown_event_for_windows(&v).map(|e| e.0), Some(9), "and as the rules' windows");
+        let edges = ClipEdges::new(|| (vec![8], vec![]));
+        let rules = ReadRules { clip_edges: Some(&edges), ..ReadRules::DNA };
+        assert!(Layout::for_variant(&v, &rules).from_right, "the grown window's flank is cut by the exon start");
+        let edges = ClipEdges::new(|| (vec![3], vec![]));
+        let rules = ReadRules { clip_edges: Some(&edges), ..ReadRules::DNA };
+        assert!(!Layout::for_variant(&v, &rules).from_right, "an exon start beyond it cuts nothing");
+    }
+
+    #[test]
+    fn a_pure_indel_an_snv_and_a_row_with_no_run_are_read_as_before() {
+        // GC>G, the C deleted just before 6 A: a pure indel's windows are RJ-27's, not run-grown
+        let ctx = format!("TCAGCTAGTCGATCAGTCGAGC{}TCGATTAGCATC", "A".repeat(6));
+        let v = var(&ctx, 20, "GC", "G");
+        let (a, b) = (event(0, ctx.as_bytes(), &v).unwrap(), event_for_windows(0, ctx.as_bytes(), &v).unwrap());
+        assert_eq!((a.lo, a.hi), (b.lo, b.hi));
+        // an SNV at a run's end has no window
+        let ctx = format!("GTCAGCTAGTCGATCAGCG{}CTAGCATGCC", "T".repeat(8));
+        let v = var(&ctx, 27, "C", "G");
+        let (a, b) = (event(0, ctx.as_bytes(), &v).unwrap(), event_for_windows(0, ctx.as_bytes(), &v).unwrap());
+        assert_eq!((a.lo, a.hi, b.lo, b.hi), (27, 28, 27, 28));
+        // a complex event in unique sequence: the event is its core
+        let ctx = "GCATCAATGATCGAGCCGTGGAAAAAACGTGAC";
+        let v = var(ctx, 12, "GA", "A");
+        let ev = event_for_windows(0, ctx.as_bytes(), &v).unwrap();
+        assert_eq!((ev.lo, ev.hi), ev.core, "no run touches it");
     }
 
     #[test]

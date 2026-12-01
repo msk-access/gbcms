@@ -4,15 +4,19 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-11-16_
+_Last updated: 2026-12-01_
 
-## Resume here — #334 (2026-11-26 18:42)
+## Resume here — #334 (2026-12-01 09:50)
 
-#334/#333, reads that end inside a run: DECIDED as RJ-36 (`docs/reference/read-judgment.md`): A1 narrowed, at
-every site (operator, 2026-11-26: "A1n", "Every site"; memory `run-length-reads`). Next: land A1n's code from
-worktree `agent-a3f063e0f69b90fd5` (patch `hpc/stage/inputs/builds_patches/o334a1n.patch` in the harness) on a
-feature branch from develop, with the approved test change ((20, 20) to (10, 10)) and an outside review measured
-before any PR. Plan: `docs/harness/plans/334-run-length-reads.md` §7, last entry. Tools:
+#334/#333, reads that end inside a run: DECIDED as RJ-36 (`docs/reference/read-judgment.md`, with the MNV part (4)
+and the mate step; memory `run-length-reads`). Landing: branch `feature/334-run-length-reads`, worktree `334-land`,
+uncommitted; the code and tests equal `d334/patches/a1r_fix5b.patch` (a1q2 and the fixes of review d; the operator,
+2026-12-01: "Ok go with recommendations"). Review d (`d334/review_probes/d/SUMMARY.md`): all four findings fixed,
+probes rerun in `logs_r5/`, 5 new tests. a1r measured on every data type (2026-12-01; plan §7): the judge's counts
+equal a1q2's; patients and FORTE equal; HG002 RNA FN and FP equal, AD never moves; speed CPU 0.97 to 1.04, memory at
+most 1.07. Next: the gate, then "send it" before the commit, the PR into develop and Greptile. Open in the
+register: an MNV row's own call and the REF guard's look differ; the two paths admit a block in an end insertion
+differently. Plan: `docs/harness/plans/334-run-length-reads.md` §7, last entries. Tools:
 `~/test/gbcms/harness/d334/bin/` (measurement-harness.md, "Known effects").
 
 ## Resume here (2026-11-18 21:55, before a machine restart)

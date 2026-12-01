@@ -25,8 +25,11 @@ from gbcms import _rs
 
 READ, P = 100, 400
 PATHS = ["rules", "sequence"]
-# develop's rules counts of X (RD, AD, partial) in the two MNV shapes below, measured on 3b63e6d0
-MNV_DELETION_ON_DEVELOP = (10, 18, 0)
+# the rules counts of X (RD, AD, partial) in the two MNV shapes below. The insertion shape's is
+# develop's, measured on 3b63e6d0. In the deletion shape the 6 reads of S read one G fewer past the
+# run: another allele at X, neither REF nor ALT (RJ-36, RJ-9; decided 2026-11-28), where develop
+# counted them ALT, (10, 18, 0)
+MNV_DELETION = (10, 12, 6)
 MNV_INSERTION_ON_DEVELOP = (10, 6, 18)
 
 
@@ -369,9 +372,10 @@ def _mnv_row(tmp_path, judge, shape):
 @pytest.mark.parametrize("shape", ["mnv + deletion", "mnv + insertion"])
 def test_an_mnv_row_beside_a_listed_length_changing_allele_stays_on_the_rules_path(tmp_path, shape):
     """Only an SNV row is routed to the judge: an MNV row keeps the rules' count whatever is
-    listed at its site, as on develop (beside a listed delins the readers of both count ALT; the
-    sequence judge would call 6 of them partial evidence)."""
-    want = {"mnv + deletion": MNV_DELETION_ON_DEVELOP, "mnv + insertion": MNV_INSERTION_ON_DEVELOP}
+    listed at its site (beside the listed insertion the readers of both count ALT, as on develop,
+    where the sequence judge would call 6 of them partial evidence; beside the listed deletion its
+    readers, one G fewer past the run, are another allele at X in both paths)."""
+    want = {"mnv + deletion": MNV_DELETION, "mnv + insertion": MNV_INSERTION_ON_DEVELOP}
     assert _call(_mnv_row(tmp_path, "rules", shape)) == want[shape]
 
 

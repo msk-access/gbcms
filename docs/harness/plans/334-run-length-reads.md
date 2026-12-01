@@ -673,6 +673,416 @@ Read with the options (written down at the approval, 2026-11-24, before any buil
   paragraph with the four data types); the register's Open bullet for this class is replaced by the class that
   stays open, RJ-23's guard credit for a read that carries another allele beside the event (18:11). Next: land
   A1n's code on a feature branch from develop, with the test change and an outside review measured before any PR.
+- 2026-11-26 22:58: landing (the operator: "Yes, land A1n"). Branch `feature/334-run-length-reads` from develop
+  d2cf05be, worktree `334-land`; A1n's 10 files applied from the A1n worktree, whose 9 code and test files equal the
+  measured patch `o334a1n.patch` byte for byte. The 20 ticket labels in its comments became the rule's ID, RJ-36
+  (comments only). Gate: every rc 0, 3393 passed.
+- 2026-11-26 23:32: the DNA speed check (the operator: "Go ahead with the DNA speed batch"; HPC pf77, jobs 14380887,
+  14380899, gather 14380972, all COMPLETED 0:0; `kit/local/make_pf77.py`, `agg_pf77.py`; `hpc/out/pf77_agg.md`).
+  builds/o334a1n against builds/dv6ff (develop's engine) in the same task, pf73's 8 cells (IMPACT and ACCESS, 1 BAM
+  x 1,000 / 5,000 / 20,000 rows and a 9- or 10-BAM fill-out), both paths, 3 repeats: median CPU ratio rules 0.956 to
+  1.017, judge 0.994 to 1.008; peak memory 0.865 to 1.087; no cell above 1.03 CPU. Against the C++ tool's pf73
+  times (other nodes): the rules path takes 0.18 to 0.28 of its wall time; the judge, as on develop, 0.54 at 1,000
+  rows and 1.03 to 3.92 from 5,000 rows up. With RNA (FORTE 1.08x, HG002 RNA about 1.1x) A1n is timed on every data
+  type it reaches.
+- 2026-11-26 23:40: the outside review (Opus, read only) gave 8 findings; two Opus agents measured each on synthetic
+  BAMs under develop's and A1n's engines, both paths (`d334/review_probes/SUMMARY.md`, probes and logs in `a/` and
+  `b/`). Confirmed gaps where A1n does not yet do what RJ-36 says, none a regression from develop: (1) the judge
+  leaves a read's low-quality end bases out of its alignment, so it misses a masked base past the run ((8, 16)
+  against (8, 10)); (2) the run-next rule reads masked bytes, so Q is always the next base and a doublet flank lets
+  longer-run reads count ALT ((12, 33) against (12, 27), both paths); (4) a run on the ALT alone gets no run-next
+  rule (the same counts); a background change at the run's last base switches the rule off in the rules path only
+  ((18, 33) against (18, 27)); (5) the judge's Other call short of a window is partial evidence, and the rules path
+  gives partial evidence through its nearby-evidence route for reads short of the window with an indel in their
+  CIGAR; N counts as a run base; RJ-36 is off where the contig ends one base past the run. Finding 3 (the guard's
+  indel tally on the grown span) moves no count. Two needed a decision: (6) a read of the longer allele that ends
+  inside the length difference holds the shorter allele's window and is credited (named as a limit at 12:16 item 4
+  under the A1 scope of 2026-11-25); (7) at an MNV beside a run, the plain block's bases written with an indel at
+  the block are depth only in the rules path and ALT in the judge.
+- 2026-11-27 00:00: the operator: "Fix all 7, re-measure all", (6) "Close it in code" (each allele holds its own
+  window to its own base past the run), (7) "By bases: ALT in both" (a read whose bases are the plain block counts
+  as RJ-4's plain read, whatever its CIGAR; invariant 7). The fix round (Opus, in `334-land`; the state before it is
+  `d334/patches/a1n_before_fixround.patch`, sha256 d80d9bfb) adds a test per fix and changes no develop test; then
+  the gate, an outside review of the fix, and the fixed build measured again on every data type (HG002 DNA here;
+  pat334, HG002 RNA and FORTE on HPC) before the register's evidence is updated.
+- 2026-11-27 01:27: fix rounds 1 and 2 (Opus, in `334-land`). Round 1 applied (6) to every read of the longer
+  allele, and 5 develop tests failed; round 2 limits it to a run that starts inside the bases both windows hold, and
+  no develop test fails. Gate: every exit code 0 (`gate/gate334land_fix2.out`). Frozen as A1f
+  (`d334/patches/a1f.patch`, sha256 23f9d72e; HPC builds/o334a1f, job 14455497).
+- 2026-11-27 16:22: A1f measured on every data type (A1n, then A1f). HG002 DNA: del+1 false ALT, rules 826 to 815,
+  sequence 706 to 706; missed oracle-ALT 1,835 / 1,788 to 1,839 / 1,792; rows with no run, 0 changed. HG002 RNA
+  (hg333arms 14456335): FN +18 to +12, FP1 -9 to -10, FP2 -4 to -4. Patients (pat334, rules R_miss): IMPACT tumour
+  somatic +1,212 to +51, ACCESS tumour somatic +622 to +451, IMPACT tumour germline +100 to +90; the judge equals A1n.
+  FORTE (g333agg 14456505): het unchanged, bad count relations 0. Speed (pf78: 14799933, 14800006, gather 14800032,
+  builds/o334a1f against builds/dv6ff in the same task): rules CPU 0.972 to 1.053, two cells above 1.03 (IMPACT and
+  ACCESS, 20,000 rows x 1 BAM: 1.053 and 1.049; A1n 1.004 and 1.017); judge 0.979 to 1.007; peak memory 0.944 to
+  1.094.
+- 2026-11-27 11:50: review c (Opus, read only, probes on synthetic BAMs under both engines and both paths;
+  `d334/review_probes/c/SUMMARY.md`). Gaps where A1f does not yet do what RJ-36 and the decisions of 00:00 say: (2) a
+  guard mask on the run's last bases switches off (6)'s hold, both paths; (5) the judge has no rule window at an MNV,
+  so partial_alt differs between the paths; (6) an MNV read that starts inside the left flank with an indel at the
+  block is depth only in the rules path. Speed: the windows depend only on the variant but are built for every read.
+  Nits: comments that say "develop" for the reference behaviour; a Rust test before `use super::*;`.
+- 2026-11-27 to 2026-11-28 13:35: the operator decided the review's open points. (10) "Fix the text": the judge holds
+  the rules path's windows at every site that has one, pure indels (RJ-27's windows) included. (3) "Named limit": a
+  longer-allele read that ends in a run starting past the shared core still counts, because its bases tell the alleles
+  apart by the core. (D) the judge's DP now equals the rules path's: accepted. A guard hook against `find` from the
+  harness root: "Not now". (7) "ALT in both": an MNV read whose bases are the plain block's counts ALT in both paths,
+  whatever its run length beside the block and wherever its CIGAR puts the gap (RJ-4's plain read; invariant 7).
+  Next: fix round 3 (Opus, in `334-land`; the state before it is `d334/patches/a1f_fix2.patch`), its gate, the review
+  probes again, an outside review, and the re-measure on every data type with a pf79 speed batch.
+- 2026-11-28 14:50: fix round 3 (Opus, in `334-land`; after it `d334/patches/a1f_fix3.patch`, sha256 05fa5d19).
+  Fixed (2), (5), (6) and (7) as decided, each with a new test; every review-c probe now gives the expected counts in
+  both paths. The layout and windows are built once per variant: p_diff (2,400 DNA worlds) and p_rna (1,200) move 0
+  rows and give byte-identical output; the synthetic rules-path time against develop falls from 1.00x-1.41x to
+  0.78x-1.01x. The comment nits are fixed. One test new in this branch changes, as decided:
+  `test_an_mnv_read_with_another_run_length_is_partial_in_both_paths` asserted (12, 15) with partial 6 for 7 or 9 T;
+  it is now `..._read_past_the_run_is_alt_in_both_paths` and asserts (12, 21) with partial 0. Gate: every exit code 0
+  (`gate/gate334land_fix3.out`; pytest 3,481 passed, 11 xfailed; cargo test 577). Open, from the round's probe
+  `d334/fix3/p_mnv5.py` and `p_mnv.py` (c), at GA>CG before 8 T: a CG read with 7 T that ends 1 or 2 bases past its
+  run is depth only in both paths, and ALT from 3 bases on (develop's rules path: ALT for all); a GA read with 7 or 9
+  T read past the run is depth only in the rules path and REF in the judge (develop: partial 6 and REF); a CG read
+  with 7 T whose base past the run is at Q2 is ALT in the rules path and depth only in the judge.
+- 2026-11-28 15:15: the operator: "Go with recommendations". At an MNV beside a run, a read that holds the whole block
+  counts by the block's bases alone (RJ-4's plain read): the ALT block ALT, the REF block REF, whatever its run
+  length, however far it reads past the block, and whatever its CIGAR. A listed row that spells the read's run length
+  still takes it; RJ-36's growth stays for delins. Next: fix round 4 (Opus, in `334-land`; before it
+  `d334/patches/a1f_fix3.patch`); round 3 frozen as builds/o334a1g and measured on every data type while round 4 is
+  built, then round 4 measured the same way.
+- 2026-11-28 15:55: round 3 (builds/o334a1g, job 15354830; extension 7fd83923) measured on HPC (batch of 15:20, every
+  task COMPLETED 0:0). Patients: the whole change from A1f is at MNV rows in the rules path. Oracle-ALT reads counted
+  ALT: IMPACT tumour somatic MNV 114,244 to 115,886 (develop 114,251), ACCESS 58,706 to 58,955 (develop 58,706); REF
+  and sibling reads counted ALT do not move; the judge and the delins rows do not move. At del+1 partners of germline
+  calls the rules path's false ALT reads rise by 8 (IMPACT tumour) and 3 (IMPACT normal) from A1f, still below
+  develop's. HG002 RNA (`d334/score334g.log`): FN, FP1, FP2 and ALT on truth-REF rows equal A1f's; ALT reads on
+  truth-ALT rows +169. FORTE: equal to A1f in every stratum. Speed (pf79: 15355446, 15355489, gather 15355543):
+  rules CPU 0.924 to 1.054, the two 20,000-row cells now 0.924 and 0.969, one cell above 1.03 (IMPACT 5,000 rows x 1
+  BAM: 1.054, repeats 1.046 to 1.075; A1f 1.024, A1n 0.956); judge 0.999 to 1.022; peak memory 0.940 to 1.062.
+- 2026-11-28 16:22: fix round 4 (Opus; `d334/patches/a1f_fix4.patch`, sha256 f0ff823c) stopped at the gate: two
+  develop tests fail, and no expectation changed. `test_an_mnp_read_with_an_insertion_written_after_the_block[6-...]`
+  (GC>TA, no run; 6 reads with a 24 bp flank duplicate after the block, another allele by RJ-7): (20, 6, 6) became
+  (26, 6, 0). `test_a_pure_insertion_anchored_on_the_last_base_of_a_padded_snv_does_not_route_it` (the sibling's TT
+  reads), rules: (10, 10, 0) became (20, 10, 0). Cause: the new MNV rule took every read with an indel at the block,
+  not only a change of the run's length. Fix (round 4b, in scope of the decision of 15:15, no new decision): the
+  rule takes a read only when each gap in the windows' span is whole copies of the unit of the run beside the block;
+  every other read keeps develop's judgment.
+- 2026-11-28 17:43: fix round 4b (Opus; `d334/patches/a1f_fix4b.patch`, sha256 cb8e73bd). Gate: every exit code 0
+  (`gate/gate334land_fix4b.out`; pytest 3,519 passed, 11 xfailed); both develop tests of 16:22 pass unchanged. Beyond
+  the brief, the check_mnp route also judges an MNV read whose gap lies off the block by its own bases (an aligned ALT
+  keeps its call; an aligned REF changes only to ALT). Synthetic sweeps: SNV, pure-indel and unequal-delins rows move
+  0; the 7 rows whose DP fell from round 3 are all at develop's DP (round 3 had counted a read that develop does not).
+  Staged as builds/o334a1h (job 15380962; extension 33b3b9dd) and run with the batch of 22:50 and pf80.
+- 2026-11-28 22:56: HG002 DNA, measured here (`d334/m334/report.md`; builds a1g = round 3, `.so` e37a5bc3, and
+  a1h = round 4b, c539a003; count relations hold on all 12,244 rows). Against A1f, the true rows do not move: the 418
+  true calls and the 1,402 true delins rows move 0 in both paths, and the base partners move 0. Only false alleles
+  move, all equal-length: at the del+1 partners, round 4b's rules path +363 ALT reads on 24 rows and the judge +1,005
+  on 26 rows (round 3: judge +985); on the 3,466 wrong alleles, rules +665 on 37 rows and judge +1,003 on 26. False ALT
+  reads at the del+1 partners, develop / A1f / round 3 / round 4b: rules 1,032 / 815 / 821 / 1,178, judge 1,189 / 706 /
+  1,721 / 1,742; of them sibling reads, rules 495 / 319 / 323 / 672, judge 291 / 266 / 1,173 / 1,194. Worked example,
+  2:120704164: the truth is ATG>ATTT (4 T), the del+1 partner ATGT>ATTT (an MNV, 3 T); 71 reads carry the truth. A1f
+  gives the partner (0, 0) with 71 partial; rounds 3 and 4b give it 71 ALT, because the reads show T T at the block
+  and a run one T longer. So "ALT in both" (review c, finding 7) and "block bases only" (15:15) count reads of another
+  run length ALT for a false MNV row and gain no true read on HG002. This goes back to the operator before any fix.
+- 2026-11-28 23:18: round 4b (builds/o334a1h) measured on HPC (batch of 22:50, every task COMPLETED 0:0;
+  `d334/cmp_pat334_a1h.log`, `d334/score334h.log`, `d334/cmp_g333agg_a1h.log`, `hpc/out/pf80_agg.md`). Patients, from
+  A1f: oracle-ALT reads counted ALT at true calls, rules path, IMPACT tumour somatic +10 and ACCESS tumour +26 (round
+  3: +1,642 and +249; round 4b's scope returns those reads to develop's judgment); false ALT reads at del+1 partners,
+  rules path, IMPACT tumour germline +15, IMPACT normal +5, IMPACT tumour somatic +1, all still below develop's; the
+  judge does not move. HG002 RNA: FN -1, FP1 and FP2 equal, ALT on truth-REF rows equal, ALT reads on truth-ALT rows
+  +20 (round 3: +169); the wrong-allele set does not move. FORTE: every aggregate file byte-identical to A1f's. Speed
+  (pf80: 15432869, 15432917, gather 15432981): rules CPU 0.916 to 1.067, one cell above 1.03 (IMPACT 1,000 rows x 1
+  BAM: 1.067, repeats 1.103, 1.001, 1.078; A1f 1.001, round 3 1.013), round 3's flagged cell now 1.004; peak memory
+  ACCESS 1,000 x 1 1.112 (A1f 1.020); judge 0.976 to 1.005.
+- 2026-11-28 23:19: the operator: "Another allele". At an MNV beside a run, a read whose gaps change the run's length
+  (whole copies of the run's unit) is another allele in both paths, as RJ-36 (1) and RJ-9 say for a read that reaches
+  past the run with another length: neither REF nor ALT, whatever its CIGAR. This replaces "ALT in both" (review c,
+  finding 7) and "block bases only" (15:15) for such reads. A read whose bases spell the ALT or REF haplotype exactly
+  still counts by its bases, whatever its CIGAR; plain reads (no indel) keep RJ-4's block rule; a listed row that
+  spells the read's run length still takes it. Next: fix round 5 (Opus, in `334-land`; before it
+  `d334/patches/a1f_fix4b.patch`), its gate and HG002 DNA here, then the re-measure on every data type with pf81.
+- 2026-11-29 00:32: fix round 5 (Opus; `d334/patches/a1f_fix5.patch`, sha256 f39d65cb; `.so` 816e2415) stopped at the
+  gate on one develop test, as the brief says; no expectation changed. Gate (`gate/gate334land_fix5.out`): every step
+  0 but pytest 1 (3,522 passed, 1 failed, 11 xfailed). The test:
+  `test_ref_reach_contract.py::test_an_mnv_row_beside_a_listed_length_changing_allele_stays_on_the_rules_path[mnv +
+  deletion]`, `MNV_DELETION_ON_DEVELOP = (10, 18, 0)`. Its world: X, the MNV CC>AA before GGGGC; S, a listed delins
+  CCGGGGC>AAGGGC (X with one G fewer); 6 S reads, gap past the block, read past the run. Develop counts those 6 reads ALT
+  for X and for S; round 5 counts them another allele at X, (10, 12, 6), in both paths, and S keeps them (10, 6, 12).
+  Branch tests changed as decided (9, old against new in the agent's report) and 2 new tests of the worked example's
+  shape. Not run because of the stop: the sweeps, the speed run, HG002 DNA. Named effect: a true ALT read that starts
+  inside a run before the block, written with a gap of one run unit, fits both the ALT and the ALT with the run changed,
+  so it is depth only (RJ-36); A1f counted it ALT. Goes to the operator.
+- 2026-11-30 10:20: the operator: "we cna change the test", and asked whether these reads should go through phase 3.
+  Test changed: `MNV_DELETION_ON_DEVELOP = (10, 18, 0)` is now `MNV_DELETION = (10, 12, 6)`, with its comment and the
+  docstring. Phase 3: MNV rows carry no reference context and never reach it (`variant_checks.rs`, "MNPs carry no
+  context by design"). It picks the closer of the haplotypes it is given (REF, the ALT, listed siblings), so it cannot
+  see an unlisted allele with another run length. For a read past the run it gives the ALT, as round 4b did (+363 rules,
+  +1,005 judge false ALT on HG002 DNA). HG002 DNA here (`d334/m334/a1i`, round 5, `.so` 816e2415; `a1j`, a variant
+  where an `InRun` read counts by its block bases as a plain read, `d334/src_a1j`, `.so` 905e6da4): round 5 against A1f
+  moves no true row in either path; at the del1 partners ALT +5 rules, -13 judge; 2:120704166 GT>TT is A1f's (rules 0, 1,
+  70; judge 0, 0, 71). `InRun` reads: 59 at the del1 partners (20 rows), none at true rows (no true MNV row in this
+  set). The variant against round 5: del1 ALT +51 rules; the judge, which then uses its own haplotype verdict, +9 ALT
+  and +49 partial; gwrong +18 rules, +7 and +50 judge; true rows unmoved. In world K
+  (`test_an_mnv_read_whose_gaps_change_a_run_it_ends_inside_is_depth_only`) the variant gives rules (12, 21, 6) and
+  judge (12, 15, 12) against round 5's (12, 10, 6): 11 reads with the ALT's exact bases, written with an insertion,
+  are depth only in round 5. Not measured: true MNV calls (the patients, ABRA2), where world K's loss would show.
+  Gate after the test change (`gate/gate334land_fix5b.out`): every step 0, pytest 3,523 passed, 11 xfailed.
+- 2026-11-30 10:59: the operator: "Stage round 5". Build o334a1i (`d334/patches/a1f_fix5b.patch`, sha256 0c7709c0:
+  round 5's patch and the test change; extension 91aa15a8) and its batch on HPC: patients, HG002 RNA, FORTE, and pf81
+  (develop against o334a1i, pf73's 8 cells, both paths, 3 repeats). Job IDs in the ledger. The bar for the patients:
+  oracle-ALT reads counted ALT at true calls not below A1f's, MNV calls above all (the depth-only class).
+- 2026-11-30 11:34: the o334a1i batch and pf81 measured (every task COMPLETED; `d334/cmp_class_a1i.log`,
+  `d334/score334i.log`, `hpc/out/pf81_agg.md`). Patients, against A1f, oracle-ALT reads counted ALT at true MNV calls:
+  judge IMPACT tumour somatic -19, ACCESS tumour somatic -98 (ACCESS XS1 standard BAMs -88, the run beside the change 2
+  to 4 bases; `J_miss` +98); rules +5 and +26, as round 4b. Develop and round 4b lose none on the judge. False ALT at
+  del+1 partners: rules IMPACT normal germline -2, judge IMPACT tumour somatic -1 (round 4b's +15 and +5 are gone).
+  Delins calls unmoved. HG002 RNA: FN, FP1, FP2 and ALT on truth-REF rows equal to A1f's; ALT reads on truth-ALT rows
+  -63 (cis rows -61). FORTE: every aggregate file byte-identical to A1f's. Speed (pf81: 15686703, 15686752, gather
+  15686768): rules CPU 0.941 to 0.999, judge 0.985 to 1.010, peak memory at most 1.027, no flag. So round 5 removes
+  round 4b's false ALT and its speed flags, but the judge path loses 117 true ALT reads at MNV calls where the rules
+  path counts them: the paths disagree there. Not yet known: which reads and why (the rules path and the judge call
+  the same MNV read rule; the windows each builds may differ: `carrier.rs` drops the MNV reach in cut windows). Goes to
+  the operator.
+- 2026-11-30 11:55: the operator: "Trace them". A new kit job reads only the oracle tables and traces of o334a1i and
+  o334a1f, no BAM (`hpc/kit/pat334_mnvdiag.py` and `.sbatch`, job 15694601; aggregates in
+  `hpc/out/pat334_o334a1i/mnvdiag/`). The 11:34 entry is wrong: the paths do not disagree on these reads. 118
+  oracle-ALT reads at true MNV calls (ACCESS XS1 standard 88, all but 6 in the b2_4 band) that A1f's judge counted ALT:
+  in o334a1i both paths call them not ALT, and A1f's rules path already called them uninformative (the exact-carrier
+  rule: an MNP read with an indel at the block). The judge's haplotypes call all 118 Alt (7 of them also Depth or
+  Other in a second fit).
+  Round 5's MNV override then makes 79 depth only (`InRun`: the read spells the ALT as it is and also the ALT with the
+  run changed) and 39 another allele (`OtherRun`: a confident base reads another run length; the oracle has no
+  haplotype for an unlisted run length, so it labels them ALT). So this is world K's loss on ABRA2 data, as the 10:20
+  entry said it would be. All patient true MNV calls (oracle-ALT reads 186,120): rules ALT 175,592 to 175,623, judge
+  184,091 to 183,974; reads of every other label move by 6 or fewer. 42 oracle-ALT reads that both builds' rules count
+  ALT and neither judge does: an older split, not round 5's. The open choice is the `InRun` read (79 here): depth only
+  (round 5: both paths alike, but the CIGAR decides between two reads with the same bases) or by its block bases as a
+  plain read (a1j: the same bases give the same call; HG002 DNA del1 partners +51 rules, +9 judge ALT; patients not
+  measured). Goes to the operator.
+- 2026-11-30 14:15: the operator: "Stage a1j, measure". a1j is round 5 plus one line in `carrier.rs`: an `InRun` read
+  counts by its block bases, as a plain read (`d334/patches/a1j_fix5b.patch` c496d7b7; build o334a1j, extension
+  98d3e2b0; jobs 15711542 and 15712432 to 15712717; `d334/cmp_class_a1j.log`, `d334/score334j.log`,
+  `hpc/out/pf82_agg.md`). Against round 5:
+  - Patients, true MNV calls: oracle-ALT reads counted ALT +79 rules (IMPACT +17, ACCESS +62), +78 judge; no read of
+    another label gains ALT there. False partners: del+1 +7 rules and +1 judge (oracle label either), base +1 in both
+    paths (label ALT).
+  - HG002 DNA (local, `d334/m334`): call and base sets unmoved. Del+1 partners: rules 820 to 871 false ALT reads (32
+    of them labelled SIB: BWA scores them 5 to 8 points better on the true allele, the oracle's DP 1 point better on
+    the partner's ALT), rows with ALT 2+ 106 to 110; judge 693 to 702 (its haplotypes call 33 of the SIB reads
+    partial), rows 74 to 75.
+  - HG002 RNA (rules path): FN, FP1, FP2 and ALT reads on truth-REF rows equal; ALT reads on truth-ALT MNP rows +36
+    (round 5 lost 63 there against A1f).
+  - FORTE: every aggregate file byte-identical but `times.tsv`.
+  - Speed (pf82): CPU ratio 0.906 to 1.006, no CPU flag. Peak memory, ACCESS 5,000 x 9, judge: 1.140 against develop
+    (per repeat 1.11, 1.11, 1.14; round 5 0.977 on the same cell). No cause in the code: both builds run the haplotype
+    fit on every read, and a1j only drops the override for `InRun` reads.
+  - Tests (the branch's suite against the a1j build): 10 counting tests change, all in `test_run_window_judge.py`:
+    world K (ALT 10 to 21 rules; 10 to 15 ALT and 6 to 12 partial judge) and the 8 cases of the off-block world
+    (ALT 10 to 15 in each). In both worlds the reads that change come from another run length by construction.
+  So the evidence is mixed. For a1j: truth-ALT MNP rows of HG002 RNA gain 36 ALT reads with no false ALT. Against it:
+  the worlds and the HG002 DNA del+1 partners, where the new ALT reads come from another allele. On patients the
+  oracle cannot judge these reads: it has no haplotype for an unlisted run length, so a read whose bases fit the ALT
+  and the ALT with another run length alike is labelled ALT (the 11:55 entry's "spells the ALT exactly" leaves this
+  out). Not yet known: whether bases past what `mnv_block_read` reads (the run and `FLANK` bases past it) tell the 32
+  HG002 SIB reads from the partner's ALT; if they do, reading them would keep a1j's gains without its false ALT.
+  Goes to the operator.
+- 2026-11-30 14:16: the operator: "Trace the 32 reads". Local, public HG002 (`d334/m334/a1i` and `a1j` traces and
+  per-read tables; the slice BAM by `samtools view`; scripts in the session scratchpad `trace32bin/`). At every
+  checked row the partner is the true allele with its run one unit shorter or longer, and the true allele is the
+  read's: 23 of the 32 reads, at 9 of the 14 rows, read by eye, all show it. Round 5 calls each one `InRun` ("told by
+  none of its bases", depth only), but each holds a confident base past the run that tells the run's length: the
+  check is short. `mnv_block_read` reads the run and only `FLANK` (2) bases past it, and those two tell nothing here:
+  - masked by the guard: 5:160043108 ACT>ATT (15 reads; true allele AC>ATT, A + 10 T, partner A + 9 T, then AAA): the
+    guard masks the run's first base past it, 160043118 ("1 recurring changes beside the event masked"), and the next
+    base is A on both alleles (the AAA shifted by one). The read's bases tell at the run's end + AAA + T, from 7 to
+    106 bases into the reads (CIGARs 113M1I12M to 17M1I108M);
+  - below the base-quality floor (20): 4:115748914 ATTTAT>ATTTTT (the last T and the first A past the run Q14, Q15;
+    the AAC past it tells at Q27 and Q37), 14:93953904, 9:130486384, 16:75498252, 19:36496121, 4:114117472,
+    4:46263862, 9:8347090: the bases past the run end in a low-quality tail, and the first confident base where the
+    two alleles differ is 3 to 5 bases out.
+  So the `InRun` class holds reads that are `OtherRun` by their own bases: under round 5 they are depth only (no harm
+  to ALT, but the decided "another allele" is lost); under a1j they count ALT at the wrong row (the 32 false ALT). The
+  14 reads labelled either are not yet read. The class fix: read past each run to the first base where the allele as
+  it is and the allele with the run changed differ and the read holds a confident base there that no mask covers
+  (as `RunNext` already tells a masked run edge for the windows), not a fixed `FLANK`; `InRun` is then a read with no
+  such base before its end. Count-affecting (reads move from depth only to another allele); not built, not
+  measured. Goes to the operator.
+- 2026-11-30 14:40: the operator: "Build fix, measure". Built in the worktree (`carrier.rs`, `mnv_block_read`): where
+  a read's bases near the run fit an allele as it is and an allele with the run changed, a new step (`tell`) reads
+  on from the block, base by base, to the first base where the two differ, neither masked there, and the read holds a
+  confident base that fits one alone: the changed run gives `OtherRun`, the allele as it is gives `Block` (counts by
+  the block's bases), no such base before the read's or the prepared bases' end (or both answers on two readings)
+  gives `InRun`. Two builds against d2cf05be: a1k (`d334/patches/a1k_fix5b.patch` 680ee362; o334a1k, extension
+  6c5f6d92) and a1l, a1k with `InRun` counted by its block bases as in a1j (`a1l_fix5b.patch` 54299612; o334a1l,
+  843c8c89). Local: clippy clean, cargo test 577 pass, the 6 counting test files pass on a1k (290), unchanged. New
+  test, two worlds (run after and before the block; 16 cases): reads of another run length whose bases from the run's
+  end to 2 past the ALT's run are below the minimum quality; read on, the first confident base tells them (another
+  allele), and a read that ends or starts at those bases is depth only. a1k passes all 16; a1j fails 13, a1l fails
+  the 8 untold cases (it counts them ALT). Measuring both: patients, HG002 RNA, FORTE, speed (pf83) on HPC, HG002 DNA
+  here.
+  Correction to the 14:15 entry: "In both worlds the reads that change come from another run length by construction"
+  is wrong. The 10 tests a1j changes hold `ALT_K` reads (true ALT by construction) that end or start inside a run: in
+  world K, 6 ALT reads ending 4 C into the run and 5 ALT reads starting at the GC run before the block; in the
+  off-block world, those 5. a1l changes the same 10 (its counts equal a1j's there). So the worlds give each side one
+  case: reads that no base tells are true ALT there, and another run length in the new test.
+- 2026-11-30 16:04: a1k and a1l measured, a defect found and fixed, the fix measured (a1m, a1p).
+  - a1k against round 5 (a1i): no ALT change on patients (the oracle's ALT columns), FORTE (every aggregate file the
+    same), or HG002 DNA call and base; at the HG002 DNA del+1 partners and gwrong rows, about 40 reads per path move
+    from depth only to partial. HG002 RNA: true ALT +0, no false ALT. a1l: as a1j on patients (+79 rules, +78 sequence
+    ALT reads at true MNV calls, which the oracle cannot judge; false del+1 partners +7 and +1, base partners +1 and
+    +1); HG002 RNA true ALT +8 (a1j
+    +36); HG002 DNA del+1 false ALT +18 rules and +7 sequence (a1j +51 and +9). Speed (pf83, dv6ff = 1): CPU 0.91 to
+    1.01 in all 16 cells of each; one peak-memory flag (a1k, ACCESS 20,000 x 1 rules, 1.118; a1l 1.040 there).
+  - The defect: the scan read on across a splice junction or another insertion or deletion past the run, where the
+    read's bases are no longer in step with the reference read on. Fixed in `mnv_block_read` with `in_step_query`:
+    each side is read only up to the read's first splice junction, or insertion or deletion outside the bases its gaps
+    are taken from. New test (`test_an_mnv_read_is_read_on_only_to_its_next_gap_past_the_run`, both paths): a read of
+    another run length with a second deletion past the run; a1k counts its bases past that deletion as the ALT's
+    (12, 21, 0), the bound gives (12, 15, 0). Builds: a1m = a1k + the bound (`a1m_fix5b.patch` 31d5edfb; o334a1m,
+    extension 7850a975) and a1p = a1l + the bound (`a1p_fix5b.patch` 65746822; o334a1p, 6f0b3355).
+  - a1m equals a1k, and a1p equals a1l, on every measured row: patients (`pat334_oracle.tsv` byte for byte), FORTE,
+    HG002 RNA, HG002 DNA. The bound changes no measured count; only the new test reaches it. Local: cargo test 577
+    pass; full pytest on the a1m worktree build 3541 pass, 11 xfail; ruff and CI black clean. Speed (pf84, dv6ff = 1):
+    CPU 0.97 to 1.02 except the 1,000 x 1 rules cells (a1m 1.047 and 1.048, a1p 1.034; their repeats 0.98 to 1.09,
+    runs of 10 to 13 s), peak memory 0.84 to 1.04: pf83's memory flag does not come back.
+  - Traced on HG002 RNA (`runs/trace334m`, o334a1i against o334a1m, 28 rows): a1k and a1m change 10 RNA rows, 46
+    reads from REF to partial, among them SNV rows inside two MNVs that HG002 truth gives hom ALT (19:4961779 AA>TT,
+    20:36528445 GA>AC). The SNV rows change through the multi-allelic REF guard (`sibling_claims_ref`): for each REF
+    read it judges the MNV again, and its look now reads past the run and finds the block's ALT bases (the guard
+    drops a REF call 112 times for AA>TT and 216 for GA>AC; round 5 0 and 54). These reads carry the ALT block by
+    their own bases, written a base off, so their aligned base at the SNV reads REF. At a hom ALT site they are not
+    REF: REF falls (19:4961780 A>T 35 to 26, 20:36528445 G>A 31 to 24), and ALT fragments rise where the dropped REF
+    mate was the fragment's other read (20:36528445 G>A 97 to 102, 20:36528446 A>C 95 to 99). ALT reads do not
+    change.
+  - Not fixed: the MNV rows themselves still count these reads partial, not ALT (19:4961779 AA>TT 451 ALT, 87
+    partial in a1i, a1k and a1m). Their own call never reaches the block judge for these reads, while the guard's
+    look, which lays the MNV out without the MNV's own guard, does. Probable cause (not traced): a splice junction or
+    a guard mask inside the MNV's own windows. Older than RJ-36: in round 5 the two looks already differ (partial
+    against another run length) but agree that the read is not ALT. Goes to the operator.
+- 2026-11-30 18:38: the operator: "discuss, no pattern that can help us remove the false positives from a1p?", then
+  "Build a1q, measure". a1q = a1m plus the mate rule. A read the bounded scan leaves untold (`InRun`) takes its
+  mate's call at the same row, by the read's pair and read number:
+  - the mate is another allele (partial): partial;
+  - the mate's call is the read's own block call (both ALT, or both REF): that call;
+  - the mate is depth only, absent, not over the row, or calls the other allele: depth only, as in a1m.
+  "Both REF: REF" extends the earlier table, which said "mate untold, absent, or REF: depth only" for an ALT block.
+  The block call is the rules' call on the read's own bases (`mnv_block_call`, with RJ-25's telling base) in both
+  paths, so both paths count such a read alike. Code: `InRun(t)` carries the read index; `ClassifyResult.run_untold`
+  carries the block call (`RunUntold`); the engine holds each untold read until the row's reads are counted, then
+  counts it from its mate's call (DP and the fragment already hold it; the fragment already takes the mate's call).
+  An MNV row only; amplicon mode keys R1 and R2 apart, so no read finds its mate there. Logs: `mate_told` in the
+  decisions line.
+  - Tests: new `test_an_mnv_read_whose_bases_tell_neither_run_length_takes_its_mates_call` (36 cases: 9 mate cases,
+    gap at or 2 bases off the block, both paths; on the a1m build the 16 cases the rule changes fail, the 20 others
+    pass) and `test_an_untold_mnv_reads_last_read_call_line_is_its_count` (6 cases). No existing test changes. cargo
+    test 577 pass; full pytest 3583 pass, 11 xfail; clippy, ruff, CI black clean.
+  - Builds: a1q (`a1q_fix5b.patch` c29dc4e1; o334a1q, extension d5727e1b) and a1q2 (`a1q2_fix5b.patch` 53749516;
+    o334a1q2, 10da32d5). a1q2 = a1q, and the mate step writes the read's `read call` line again with its final call
+    (`rule=mate_call`). The patient oracle keeps each read's last `read call` line; a1q's own line did not parse as
+    one, so a1q's patient table equalled a1m's byte for byte. a1q2's counts equal a1q's (HG002 DNA, every row).
+  - Against a1m (a1p beside it):
+
+    | Data | a1p | a1q |
+    |:--|:--|:--|
+    | Patients, ALT reads at true MNV calls the oracle labels ALT (rules, sequence) | +79, +78 | +37, +45 |
+    | Patients, ALT reads at false partners (del+1 and base) | +8, +2 | 0, 0 |
+    | HG002 DNA, false del+1 rows: ALT reads | +18, +7 | 0, +1 |
+    | HG002 DNA, false del+1 rows: partial reads | +0, +11 | +7, +9 |
+    | HG002 RNA, true ALT (20:36528445 GA>AC hom ALT) | +8 over 2 MNV rows, SNV REF -1 on 4 rows | +4 on 1 row |
+    | FORTE (9 aggregate files) | equal | equal |
+
+    Patients: a1q keeps 4 of a1p's 17 IMPACT and 33 of its 62 ACCESS rules gains (sequence 6 of 16, 39 of 62). The
+    oracle cannot prove these true (no haplotype for an unlisted run length, as above); a1q's rest on the mate's own
+    call. HG002 DNA: the one sequence-path ALT read (16:113883 GCTGCC>GCCCTG) takes its mate's ALT call, which the
+    haplotype judge already made in a1m (the rules path calls that mate depth only); the oracle labels both reads
+    `either` (they fit the row's ALT and the true allele alike). Per-read, false del+1 rows, rules path: a1p turns 3
+    SIB-labelled reads ALT; a1q turns them partial.
+  - Speed (pf85, dv6ff = 1; builds A, m, q in each task): a1q CPU 0.970 to 1.024 in all 16 cells; one peak-memory
+    flag, ACCESS 5,000 x 1 judge, a1q 1.153 with a1m 1.164 in the same tasks (a1m 0.84 to 1.04 in pf84).
+  - The operator chooses among a1m, a1p and a1q. Then the outside review, the docs, the CHANGELOG and the gate.
+- 2026-11-30 21:47: the operator: "Land a1q". The worktree's code and tests equal `a1q2_fix5b.patch` byte for byte
+  (its extension built after the last source edit). Next: the outside review (Opus, read only, probes on synthetic BAMs
+  under develop's and the worktree's engines, both paths; `d334/review_probes/d/`), RJ-36's text and evidence, the
+  CHANGELOG, the gate, then "send it". Develop against the landed build (a1q2; a1q on HG002 RNA and FORTE, whose
+  counts equal a1q2's), for the register (rules / judge):
+  - Patients (`hpc/out/pat334/` against `pat334_o334a1q2/`, sums over roles, statuses and BAM kinds): false ALT
+    reads at del+1 partners IMPACT 182 / 758 to 146 / 131, ACCESS 64 / 583 to 49 / 133; at base partners IMPACT 3,077
+    / 3,106 to 3,077 / 3,104, ACCESS 3,169 / 3,501 to 3,163 / 3,455; oracle-ALT reads missed at true calls IMPACT
+    10,125 / 1,459 to 10,319 / 3,571 of 148,101, ACCESS 4,281 / 1,045 to 4,675 / 2,890 of 86,017; of them at true MNV
+    calls IMPACT 8,214 / 1,457 to 8,212 / 1,470, ACCESS 2,307 / 572 to 2,248 / 631; "either" reads credited at true
+    calls IMPACT 1,156 / 2,598 to 1,146 / 1,213, ACCESS 1,065 / 1,843 to 1,018 / 1,141.
+  - HG002 DNA (`d334/m334/report.md`): false ALT reads at del+1 partners 1,032 / 1,189 to 820 / 694, at base partners
+    726 / 1,483 to 672 / 1,204; oracle-ALT reads missed at true calls 1,402 / 27 to 1,839 / 1,792; "either" credited
+    797 / 2,368 to 711 / 733.
+  - HG002 RNA (`d334/score334q.log`; the a1q MAFs copied into `d334/rna_tree/*/A1q`): FN 1,510 to 1,522 (INS +8, DEL
+    +3, DELINS +1), FP1 -10, FP2 -4, ALT reads on truth-REF rows -270, on truth-ALT rows -1,672 (MNP -54, SNV -2).
+  - FORTE: every aggregate file equals A1f's (a1g to a1q in turn): wrong rows, ALT reads at depth 10+ 25,733 to
+    25,551, rows with ALT 1+ 7,312 to 7,286; het rows unchanged.
+- 2026-11-30 22:09: review d (Opus, read only; probes on synthetic BAMs under develop's engine (venvs/335-docs) and
+  the worktree's (venvs/334-land), both paths; `d334/review_probes/d/`, its report in `SUMMARY.md` there). World: the
+  tests' MNV world, GA>CG before 8 T; untold reads hold the block and one T more and end 6 T into the run. Counts (RD,
+  AD, partial):
+  1. Rules path, the MNV row with its component SNVs listed: the sibling guards claim an untold read before the mate
+     rule sees it (`engine.rs`: `sibling_claimed` sets `partial` before the `run_untold` branch; `sibling_claims_ref`
+     also runs for uninformative reads). With an ALT mate the rules path gives (12, 21, 6), the sequence path the
+     decided (12, 27, 0); develop (12, 27, 0) in both. A gap against "both paths alike"; its partial for reads with
+     no mate dates from round 5.
+  2. Rules path, the component SNV row (G>C): the REF guard claims a read only when the MNV calls it ALT or a grown
+     run's masked base left it depth only (`sibling_claims_ref`), not when the MNV calls it another allele (`OtherRun`)
+     or untold with an ALT block. So a read written with the block shifted, whose own base at the SNV is C, counts REF
+     by its aligned G: told reads (12, 15, 6) on develop to (18, 15, 0); untold reads with ALT mates (12, 21, 6) to
+     (18, 21, 0). A regression from develop and invariant 7 (REF by placement). The sequence path does not move.
+  3. RNA, per-transcript counts: `count_per_transcript` has no mate rule, so a transcript misses the mate-told reads:
+     ALT case row AD 27, T1 21 (develop 27); REF case row RD 24, T1 15 (develop 24). A regression from develop.
+  4. RNA with `--enforce-strandedness`: antisense untold reads leave the loop before the mate rule, so
+     `antisense_depth` / `antisense_strand_alt_count` are 33 / 21 where the run without enforcement and develop give
+     39 / 27.
+  5. Smaller: a mate-told pair's fragment takes the mate's strand (ADF forward/reverse and FSB differ from the pair
+     counted directly; within "the fragment is unchanged"); not measured, sequence path: `decide.rs` copies the
+     haplotype verdict's off-anchor admission onto `InRun`/`OtherRun` reads, and mate-told ALT reads carry no shared
+     spelled bits.
+  Sound: the four count relations and any_alt = AD + partial on about 400 counts; binning invariance (5 geometries
+  and a decoy row); input order and 4 threads (0 differences); a pair written twice, a conflicting second read 2,
+  both mates untold; the decided 9 x 2 mate matrix in both paths with no sibling listed; amplicon mode; UMI; every
+  read-level field of a mate-told read equals that of a plain read of the same span and mate (strand, distances,
+  mFSD, RNA sense and splice); fragments unchanged; promotion to ALT only where the read's own bases call the ALT
+  block; speed linear to 48,000 pairs (rules 204 ms against develop's 193 ms, sequence 6.75 s against 6.97 s);
+  `_rs.pyi` unchanged. Goes to the operator.
+- 2026-12-01 06:44: the operator, on review d: "Ok go with recommendations": fix all four; 3 and 4 as one class
+  fix, one final call per read that every output reads; re-measure every data type; a synthetic test for the
+  off-anchor admission, fixed only if it shows a wrong count. Build a1r (`a1r_fix5b.patch` 43efafc9, against
+  d2cf05be):
+  - 1 and 2, the rules path's guards: a `row_call` gives each read its call at a row. The guards weigh an untold read
+    as its block's call (REF or ALT; a block with no call stays depth only), and the REF guard also claims a read the
+    MNV reads by an ALT block, in its run (`run_untold`) or with another run length (`other_run_block`, new).
+  - 3 and 4, one call per read: the main loop stores each untold read's final call (`MateCalls`, keyed by the pair,
+    read 1 or 2 and the block call); the per-transcript counts and the junction test (ASJD) read it; an antisense
+    read left out by `--enforce-strandedness` takes its mate's call in the antisense tallies and counts nowhere else.
+  - Probes, rerun (`review_probes/d/logs_r5/`): 1, rules equals sequence equals the decided table in all 18 cases;
+    2, the SNV row equals develop's ((12, 15, 6); with ALT mates (12, 21, 6)); 3, T1 27,12,39 and 15,24,39 (develop's);
+    4, 39 / 27 and 39 / 15 with enforcement (develop's); ASJD, spliced untold reads vote as plain reads do, and not
+    where the mate calls the other allele. The off-anchor probe: a block inside a trailing insertion is admitted on the
+    sequence path and not on the rules path, as on develop (an Open item in the register); no fix.
+  - Tests: 5 new in `tests/test_run_window_judge.py` (44 cases); the review's logs on a1q2 show each shape at the
+    wrong value. Gate: ruff, black, mypy, clippy, cargo test (577), pytest (3,614 passed, 11 xfailed).
+  - HG002 DNA (`d334/m334/a1r`, extension 002d5708): the sequence path equals a1q2 in every data row of all five
+    MAFs (the tree's call, base and del1 sets and the gwrong and gdelins row sets); the oracle table equals a1q2's
+    byte for byte. The rules path equals a1q2 in the tree and in gdelins; in gwrong 6 of 3,466 false-allele rows
+    move, partial only (+1, +2, +5, +1, +8, +2), each a delins row beside a listed MNV whose ALT block the reads carry:
+    the REF guard gives those reads to the MNV again, as develop did (e.g. 18:12040283 TC>CAT partial develop 24, a1q2
+    15, a1r 23). RD, AD and DP do not move; no count-relation failure in 12,244 rows.
+  - HPC batch o334a1r and pf86 (submitted 09:02, all 1,249 tasks COMPLETED by 09:38; ledger 09:44):
+    - Patients: `pat334_o334a1r/oracle/combined/pat334_oracle.tsv` equals a1q2's byte for byte (462b2ad6).
+    - FORTE: all 10 aggregate files equal a1q's (times.tsv aside).
+    - HG002 RNA (`d334/score334r.log`, the MAFs in `d334/rna_tree/*/A1r`): FN, FP1, FP2 and ALT reads equal a1q's
+      (FN 1,522; develop 1,510). 32 rows move against a1q, AD never: at the SNV rows inside 8 MNVs RD falls to the MNV
+      row's own RD (20:36528445 G>A 24 to 1, the GA>AC row's RD 1; 6:42691795 C>T 6 to 1; 12:121185082 C>A 5 to 1),
+      those reads becoming partial; antisense depth falls with them; 20:36528445 GA>AC's transcript counts 103 to 107,
+      the row's AD; 19:4961779 AA>TT partial 87 to 86. VAF (`d334/bin/rna_vaf334_a1r.log`): hom rows beside a run
+      RD -50, mean |VAF - 1| 0.0321 (as a1q; snv-run 0.0104 to 0.0103); het rows beside a run RD -22, 0.1614 (as a1q).
+    - Speed (`hpc/out/pf86_agg.md`; m = a1q2, q = a1r, A = develop): a1r CPU 0.969 to 1.035 in all 16 cells, one
+      flag (IMPACT 5,000 x 1 rules 1.035; a1q2 1.046 in the same tasks; repeat 3 on one slower node 1.10 for both); peak
+      memory at most 1.066 (a1q2 1.125 at ACCESS 5,000 x 9 judge in the same tasks).
+  - Next: RJ-36's evidence and the CHANGELOG hold these numbers; the gate, then "send it".
 
 ## 8. Cost log
 
@@ -705,3 +1115,18 @@ Read with the options (written down at the approval, 2026-11-24, before any buil
 | 2026-11-26 | 0 | 0, 0 | 1 (trace334: 4 tasks) | 0 |
 | 2026-11-26 | 0 | 0, 0 | 0 | 197,252 (Sonnet, the MNV arm on A1 narrowed) |
 | 2026-11-26 | 0 | 0, 0 | 0 | 176,819 (Sonnet, the SNV arm on A1 narrowed) |
+| 2026-11-26 | 0 | 0, 0 | 1 (pf77: 24 tasks and a gather) | 0 |
+| 2026-11-26 | 1 | 0, 0 | 0 | 660,204 (Opus, the review of A1n's diff: 113,687; Opus, its two probe rounds: 239,016 and 307,501) |
+| 2026-11-27 | 1 | 0, 0 | 0 | 699,360 (Opus: the two fix rounds and review c, 153,218, 355,567 and 190,575) |
+| 2026-11-27 | 0 | 0, 0 | 1 (o334a1f: 1 build; 471 arms, 471 oracle, 1 combine, 30 HG002 RNA, 250 FORTE, 1 aggregate: 1,225 tasks) | 0 |
+| 2026-11-27 | 0 | 0, 0 | 1 (pf78: 24 tasks and a gather) | 0 |
+| 2026-11-28 | 0 | 0, 0 | 0 | 204,550 (Opus, fix round 3) |
+| 2026-11-28 | 0 | 0, 0 | 1 (o334a1g: 1 build; 471 arms, 471 oracle, 1 combine, 30 HG002 RNA, 250 FORTE, 1 aggregate: 1,225 tasks) | 0 |
+| 2026-11-28 | 0 | 0, 0 | 1 (pf79: 24 tasks and a gather) | 0 |
+| 2026-11-28 | 0 | 0, 0 | 0 | 184,240 (Opus, fix round 4) |
+| 2026-11-30 | 0 | 0, 0 | 1 (o334a1q: 1 build; 471 arms, 471 oracle, 1 combine, 30 HG002 RNA, 250 FORTE, 1 aggregate: 1,225 tasks) | 0 |
+| 2026-11-30 | 0 | 0, 0 | 1 (pf85: 24 tasks and a gather) | 0 |
+| 2026-11-30 | 0 | 0, 0 | 1 (o334a1q2: 1 build; 471 arms, 471 oracle, 1 combine: 944 tasks) | 0 |
+| 2026-11-30 | 1 | 0, 0 | 0 | 352,521 (Opus, review d) |
+| 2026-12-01 | 0 | 0, 0 | 1 (o334a1r: 1 build; 471 arms, 471 oracle, 1 combine, 30 HG002 RNA, 250 FORTE, 1 aggregate: 1,225 tasks) | 0 |
+| 2026-12-01 | 0 | 0, 0 | 1 (pf86: 24 tasks and a gather) | 0 |

@@ -52,6 +52,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes 0.97 to 1.08 times its earlier wall time (CPU 0.97 to 1.05). Plan:
   `docs/harness/plans/435-context-read-test.md`.
 
+### Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)
+
+- **A complex event's windows grow through a run beside it, on both paths.** A delins or MNV row's
+  windows reach one base past each run (a unit of 1 to 6 bases in 2 or more copies, so a doublet
+  counts) on either allele that overlaps the change or touches it. A read that ends inside the
+  run, or holds no confident base past it, shows the change but not the run's length: its bases
+  fit the ALT and the same run one unit longer or shorter alike, so it is depth only. A read that
+  reaches past the run with another length is another allele. Each allele holds its own window,
+  so a read of the longer allele that ends inside the length difference is depth only. Pure
+  indels keep RJ-27's tract window; SNVs and RJ-4's plain MNP reads grow no window. The fetch and
+  the guard's reach grow with the windows, so bin geometry still changes no count.
+- **The sequence judge holds the rules path's windows at every site that has one**, also where no
+  run lies, pure indels included: the two paths agree on which reads are depth only, and the
+  judge's DP equals the rules path's.
+- **An MNV beside a run.** A read whose gaps are whole copies of the run's unit changes the run's
+  length: it is another allele in both paths, whatever its CIGAR, unless its bases spell REF or the
+  ALT exactly. Where its bases near the run fit both lengths, the read is read on to the first
+  base where they differ, which must be confident, unmasked, and before any splice or other gap of
+  its own. A read that no base tells takes its mate's call at the row: a mate of another allele
+  makes it partial evidence, a mate whose call equals the read's own block call gives it that
+  call, and any other mate leaves it depth only. DP and the fragment counts do not change. The
+  run's decisions log line counts these reads (`mate_told`).
+- **One final call per read, in every output.** The per-transcript counts, the junction test
+  (ASJD), the antisense tallies with `--enforce-strandedness`, and the trace's last `read call`
+  line read the same call as the row's counts. On the rules path the multi-allelic guards weigh
+  a read no base tells as its block's call, so a listed SNV inside the MNV does not make it
+  partial before its mate is read; at those SNV rows a read whose block the MNV reads as its ALT
+  is never REF by its placement.
+- **Measured, develop against this build (rules / judge).** HG002 DNA: false ALT reads at the
+  del+1 partners 1,032 / 1,189 to 820 / 694, at the base partners 726 / 1,483 to 672 / 1,204;
+  oracle-ALT reads not credited at true calls 1,402 / 27 to 1,839 / 1,792, reads that end inside
+  the run, whose bases cannot show its length. Patients (IMPACT and ACCESS): false ALT reads at
+  the del+1 partners 182 / 758 to 146 / 131 and 64 / 583 to 49 / 133. HG002 RNA: FN 1,510 to
+  1,522, truth-REF rows with ALT 1+ / 2+ −10 / −4. FORTE: ALT reads at depth 10+ on wrong-allele
+  rows 25,733 to 25,551. Speed on the production cells: CPU 0.97 to 1.04 of develop's, peak memory
+  at most 1.07. The one-call fix moves no AD: at SNV rows inside an MNV, reads carrying its ALT
+  block are no longer REF (HG002 RNA: true hom-ALT SNV rows beside a run lose 50 REF reads).
+- **Two existing tests change, as decided.**
+  `test_reads_ending_inside_a_delins_count_alike_on_either_allele`: (RD, AD) (20, 20) to (10, 10)
+  under the judge, as the rules path already counted. `test_an_mnv_row_beside_a_listed_length_changing_allele_stays_on_the_rules_path[mnv + deletion]`:
+  (RD, AD, partial) (10, 18, 0) to (10, 12, 6); the 6 reads of the listed delins, whose run is one
+  base shorter, are another allele at the MNV row and stay ALT for the delins row. Rule: RJ-36 in
+  `docs/reference/read-judgment.md`; plan: `docs/harness/plans/334-run-length-reads.md`.
+
 ### Changed — speed: whole-program optimisation, libdeflate and the log cap (#335)
 
 - The release build is optimised as one program (`lto = "fat"`, `codegen-units = 1`), and htslib
