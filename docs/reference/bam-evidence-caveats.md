@@ -230,7 +230,7 @@ caveat in gbcms's output.
       rule, where the two windows were read from different anchors);
     - a truncated copy counts `partial_alt`, not ALT. An identity band for truncated
       inserts (the truncation rule's 90% identity and non-low-complexity gates) was
-      measured and not adopted for the exact-carrier rule (operator, 2026-10-16): it
+      measured and not adopted for the exact-carrier rule (decided 2026-10-16): it
       added 158 ALT reads on HG002 long insertions with truth concordance unchanged;
       on the panel it added 13 ALT calls the bases oracle agrees with, against 111 it
       does not. The band stays only where the rule cannot judge (no prepared

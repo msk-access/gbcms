@@ -180,7 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)
 
-- Decided, no count change (operator 2026-11-11). RJ-33: the allele comes from the read's own
+- Decided, no count change (decided 2026-11-11). RJ-33: the allele comes from the read's own
   bases against every candidate sequence; the CIGAR only says where to look and never decides a
   call or breaks a tie; the aligner's own doubt (MAPQ, XS at or above AS, where it computed them)
   can only take a read out of REF and ALT. The read-judgment page now says where gbcms's own
@@ -204,10 +204,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own:
   - 9 rows: the row is a part of a complex event that the input also lists. One molecule gives one
     allele (RJ-25), so the complex row keeps the reads; the part reads AD 0 with status
-    `MULTI_ALLELIC` (operator, 2026-11-09: kept).
+    `MULTI_ALLELIC` (decided 2026-11-09: kept).
   - 5 rows: every ALT read carries the listed deletion and an unlisted change beside it that no REF
     read carries. The reads carry another allele, named in `OBSERVED_ALLELE`, so the given deletion
-    reads AD 0 (D4, RJ-25; operator, 2026-11-09: kept).
+    reads AD 0 (D4, RJ-25; decided 2026-11-09: kept).
   - 1 row: a 279 bp deletion with a change past its junction (a named limit of the junction judge,
     RJ-24). 1 row: the reads carry two or more extra changes (another allele).
   - 3 rows: see "Known issues".
@@ -217,7 +217,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A pure deletion with a listed change on the first base past its end, carried in cis (#417).
 - The exact carriers of a 17 bp tandem duplication: partial on the rules path (#417).
 - A delins with a listed SNV at its first base: neither row gets the reads (#425).
-- `--read-judge sequence` counts all three. The rules path is not changed for them (operator,
+- `--read-judge sequence` counts all three. The rules path is not changed for them (decided
   2026-11-10): the sequence judge is the path to keep, and it becomes the default in 6.8.0 (#331).
 
 ### Fixed — harness: the cBioPortal guard reads each output stream (Greptile on #426)
@@ -243,7 +243,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pinned decided behaviour, no count change: reads carrying another allele are in a transcript's DP and in no transcript AD/RD or ASJD partition; antisense reads carrying another allele appear in no column under enforcement, and count as partial evidence with `--no-strandedness` or with no GTF; an edit inside an insertion's bases is decided by the reads, and an editing database cannot reach it.
 - Decided and pinned (RJ-32): a read with no junction fits every transcript it overlaps, so it counts in the DP and RD of each overlapping spliced transcript, and once in the row's counts. A single-exon transcript gets no per-transcript entry. No count changes.
 
-### Changed — a listed allele at the site is always another allele, and a read counts REF where it tells REF from the alleles it reaches (RJ-25, RJ-24; operator 2026-11-02)
+### Changed — a listed allele at the site is always another allele, and a read counts REF where it tells REF from the alleles it reaches (RJ-25, RJ-24; decided 2026-11-02)
 
 - **No floor for a listed allele, on both paths.** A listed allele whose span meets the ALT's site
   is another allele there whether or not any read shows it (the input is taken as correct, as
@@ -286,7 +286,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   diagnostics (UNEXPLAINED_READS, MNV_SHARED, INDEL_SHARED) can appear on routed rows.
   Named limit (#418, as on develop): the rules path's REF side weighs only listed alleles that differ
   inside X's window (RJ-25 (5)(a)).
-- **Two corrections against the text above (rq1, operator 2026-11-03).** (a) The candidate test
+- **Two corrections against the text above (rq1, decided 2026-11-03).** (a) The candidate test
   reads the window the event's own windows hold: one flank base each side of a pure indel, two of
   any other event. It read two for a pure indel too, so a listed delins that is X plus a
   substitution at the second flank base became a candidate whose window equals X's: no read could
@@ -383,7 +383,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - At a deletion of 50 bp or more beside a tandem run of its unit (its deleted copy differing
   from the run's, so the junction windows stop at that base), another unit count reads like
   the given deletion until the run's copies end. Where such an allele is present at the site
-  (listed in the input, always: rule X, operator 2026-10-31, the input is taken as correct;
+  (listed in the input, always: rule X, decided 2026-10-31, the input is taken as correct;
   or, unlisted, spelled in full by its own bases on 3 or more fragments and 5% of those
   telling the ALT from it, RJ-25's floor; a fragment spells it only where its bases fit it,
   and fit REF worse, over 24 bases past where it and the ALT differ; only reads the aligner
@@ -399,7 +399,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits it as well). The count that holds a row's ALT calls is named in `gbcms_diagnostic`,
   `OBSERVED_ALLELE` or `COEXISTING_ALLELE` at the deletion's anchor (`BaseCounts.unit_count_allele`).
 - A listed other unit count is a candidate allele always, on both paths, whether or not a read
-  shows it (rule X, operator 2026-10-31): the given count's reads that end before the first
+  shows it (rule X, decided 2026-10-31): the given count's reads that end before the first
   difference stay partial evidence at a listed count no molecule carries. That is the cost of
   taking the input as correct, and the spike-in arm counts it (bar 7). A variant that decided
   a listed count absent when the deciding fragments show none of it was built, measured and
@@ -413,7 +413,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (no new column). A listed count there is held (below). Prep holds the reference a read reaches
   past twice a long deletion's length (`whole_ref`), and the input's indel rows inside it
   (`listed_indels`). RJ-24 amended 2026-10-30.
-- The rule closed on one principle, on both paths (operator, 2026-10-31, option A throughout;
+- The rule closed on one principle, on both paths (decided 2026-10-31, option A throughout;
   RJ-24 and RJ-25 amended): a read is ALT only where its own confident bases carry the given
   ALT and tell it from every candidate (REF, every listed allele, each found allele that
   passes the presence test). The final review of rule X found four places where the branch
@@ -445,7 +445,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the rules path; under the sequence judge 101 reads on 25 rows (18 distinct) move. One
     tolerance, RJ-27's (`carrier::one_error_forgiven`), for the carrier rule and the junction
     judge's telling; no count changes.
-  - Round 2 of the close (operator, 2026-10-31), two more places closed on the same principle:
+  - Round 2 of the close (decided 2026-10-31), two more places closed on the same principle:
     a read placed from the right flank (its junction bases in a left soft clip) that spells an
     unlisted other unit count is partial evidence like one placed from the left, not depth only
     (only the aligner's own doubt, RJ-29, makes it depth only); and the sequence judge's
@@ -463,7 +463,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     where the rules path calls it partial; and on the rules path the carriers of the deletion
     that also carry an unlisted 1-bp insertion are all held, where the judge places the insertion
     as a separate event and counts ALT those that reach the run's end (RJ-24).
-  - The review of the pull request (2026-11-02, operator: fix all three, each red first). A listed
+  - The review of the pull request (2026-11-02: fix all three, each red first). A listed
     deletion at the breakpoint whose REF runs past the reference held (a 600-bp deletion beside a
     60-bp one before twelve copies of its unit) was dropped on the rules path, so the given count's
     short carriers stayed ALT; its bases cannot be read, so it is now held as a candidate no read can
@@ -556,7 +556,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference's where REF's molecules show they lack it was measured with a third option and is not
   adopted (it credits a read on other fragments' evidence, REJ-20261023-001); that option is
   removed. The rules path is unchanged; RNA does not take the sequence judge.
-- Decided 2026-10-31 (operator): the masks laid on both windows by offset are accepted and laid
+- Decided 2026-10-31: the masks laid on both windows by offset are accepted and laid
   on every candidate haplotype, so a listed allele of the ALT's length that differs from it at a
   masked offset is told from it by no base there (the ALT's carriers and a read with a third base
   at that offset are partial evidence of either, never ALT); the `cis` option is removed; the
@@ -1029,7 +1029,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Such a read is now placed whole on this row's ALT and each sibling's: the sibling
   claims it where it fits with as few confident mismatches or fewer (a tie is neither
   row's AD, partial evidence at both); a read placed on no allele keeps the aligned
-  tests; other calls keep the guard as it was (operator, 2026-10-22).
+  tests; other calls keep the guard as it was (decided 2026-10-22).
 - Measured against #294's final build:
   - Synthetic same-site 40-bp VNTR compound hets, BWA-placed: AD 0/0 to each row's
     count alone (41/48).
@@ -1074,7 +1074,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     whose REF and ALT readings miss exactly the same bases is read on with those bases
     unread, not counted for whichever allele tolerates the error at the length the
     aligner wrote.
-  - **One error forgiven past the windows (operator, 2026-10-21).** Read on past the
+  - **One error forgiven past the windows (decided 2026-10-21).** Read on past the
     windows, one confident error the other allele's reading does not share is forgiven
     where that reading misses three or more, the read writes that allele's length, and
     the error is a one-off (recurring on two fragments and 5% of those fitting the
@@ -1087,7 +1087,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     allele whose windows it reads exactly, with at most one mismatch elsewhere, is its
     call where every other allele misses by more. A read fitting the longer allele only
     from inside its event is depth only.
-  - **A call decided past the windows must hold wherever the read could lie (operator,
+  - **A call decided past the windows must hold wherever the read could lie (decided
     2026-10-22).** Past the windows a read is read where the aligner wrote it; in a repeat
     the other allele may hold the same bases a copy over. The call stands only where the
     other allele, the whole read placed ungapped anywhere on it, misses more confident
@@ -1151,7 +1151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel, ACCESS and normals, WES, the gate set, any HG002 arm (develop and the #294
   builds) or the FORTE RNA slices (develop, with and without the GTF), so no count there
   changes.
-- An N at the deleted base of a REF-length read leans REF by its length (operator,
+- An N at the deleted base of a REF-length read leans REF by its length (decided
   2026-10-22): the regression test that held it near-neutral scored a flankless run with
   the old orientation; with flanks the PairHMM gave the same REF lean before this fix.
 
@@ -1175,7 +1175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bases exactly, none is masked and the reads count as another allele. Before this, a
   same-length deletion 2–3 bp right of the given one, or another unit count of a VNTR
   whose units differ at one base, could count ALT.
-- **A change another input row lists is that row's allele (operator, 2026-10-19).** Prep
+- **A change another input row lists is that row's allele (decided 2026-10-19).** Prep
   records on each deletion of 50 bp or more the input's other substitution rows inside
   the reference it holds (`Variant.listed_neighbours`). A carrier change one of them
   lists is masked as a neighbour, never read as another breakpoint, and not named. With
@@ -1213,7 +1213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - If the read holds the longer allele's window from there and reaches past it, it
     counts as that allele.
   - If it starts inside the event, it is depth only, never the shorter allele.
-- **Why spanning carriers only (operator, 2026-10-16).** Counting carriers that start
+- **Why spanning carriers only (decided 2026-10-16).** Counting carriers that start
   inside the insert would give the longer allele read starts the shorter one cannot
   have. On HG002's long insertions that pushed inserts of 50 bp or more to a median VAF
   of 0.61–0.86.
@@ -1251,7 +1251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both alleles, or neither alike, are read on past them; a fit resting on too few bases
   is confirmed there (a read whose further bases fit the allele shifted by another
   length is another allele).
-- **Decisions (operator, 2026-10-15/16).** One flank base (D1); a truncated copy of a
+- **Decisions (decided 2026-10-15/16).** One flank base (D1); a truncated copy of a
   long insert is another allele (D2: the CIGAR path's identity band was measured and
   not adopted); the ALT written far off with an SNV in its flank is ALT (D3); a
   substitution all carriers share inside the event is another allele (D4); a deletion
@@ -1332,7 +1332,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and delins row of the 6.6.0 gate panel (742 and 180 rows over 235 runs, sliced
   locally): 39 MNP rows (RD -203, AD -49) and 13 delins (RD +230, AD -7) change, each
   explained by its reads.
-- **REF alike, and components (operator, 2026-10-14).** A read that fits REF counts REF
+- **REF alike, and components (decided 2026-10-14).** A read that fits REF counts REF
   only when it tells REF from every other allele of REF's length at the locus (the
   germline haplotype beside a merged MNP, a germline change inside a delins's deleted
   bases): otherwise neither. A co-annotated sibling is another allele only where the
@@ -1353,7 +1353,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a WES row). Such a change, carried by the REF molecules, is now background,
   masked in both windows where it sits on each allele, so REF reads and carriers
   carrying it keep their call. One on the ALT molecules alone stays unmasked. The
-  same at the bases an MNP keeps inside its core (operator, 2026-10-14): a germline
+  same at the bases an MNP keeps inside its core (decided 2026-10-14): a germline
   het there in trans made the germline haplotype's REF reads neither (RD halved, VAF
   0.20 -> 0.33 in a synthetic case), and in cis carriers written with an indel at the
   block were neither while plain ones counted. No real row changes.
@@ -1382,7 +1382,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Read census.** Told the locus's other alleles, it judges a read fitting the ALT
   and another allele as neither (`FITS_OTHER`).
 - **Tests.** Two `--rescue-mnp` tests' unrescued counts move from (REF 20, ALT 1,
-  partial 9) to (20, 0, 10), with the operator's OK: their masked stray reads only
+  partial 9) to (20, 0, 10), with approval: their masked stray reads only
   the base it shares with the first-change allele nine fragments spell. A new test
   keeps a stray ALT read beside the rescue.
 
@@ -1825,8 +1825,8 @@ is unchanged for well-formed GTFs.
 
 ### Changed — mFSD statistics (#153, #154)
 
-Measured first on ACCESS plasma labeled by the patient's buffy coat (operator
-decisions 2026-09-25, refined 2026-10-05): mFSD is graded, plasma-only evidence,
+Measured first on ACCESS plasma labeled by the patient's buffy coat (decisions
+2026-09-25, refined 2026-10-05): mFSD is graded, plasma-only evidence,
 never an origin call; the CH-vs-tumor prediction belongs to a separate model that
 reads `<sample>.fsd.parquet`. Only `--mfsd` output changes.
 - **The fragment-size LLR is the mean per fragment (#153).** `mfsd_alt_llr` and
@@ -1866,7 +1866,7 @@ reads `<sample>.fsd.parquet`. Only `--mfsd` output changes.
 
 ### Changed — merge, outputs and observability (#194, #221, #223, #224, #129, #148, #130, #131, #156, #220, #225)
 
-Measured first (operator decisions 2026-09-30 for #194, 2026-10-05 for the rest);
+Measured first (decisions 2026-09-30 for #194, 2026-10-05 for the rest);
 community practice surveyed (bcftools, Picard/htsjdk, GATK, samtools/htslib,
 maftools, genotype_variants, Snakemake, Nextflow, bam-readcount, LoFreq, fgbio,
 DeepVariant, Strelka2). Where no tool sets a standard, gbcms now does more.
@@ -1975,7 +1975,7 @@ DeepVariant, Strelka2). Where no tool sets a standard, gbcms now does more.
 
 ### Changed — input and representation (#122, #123, #124, #125, #126, #147, #208, #149, #218)
 
-Measured on the MSK sign-out dump (1,133,044 rows; operator decisions 2026-09-25
+Measured on the MSK sign-out dump (1,133,044 rows; decisions 2026-09-25
 and 2026-10-05).
 - **Non-sequence MAF alleles are FAIL rows (#123).** An allele that is not a base
   sequence (an IUPAC code such as `R`, `.`, a stray character from a hand edit)
@@ -2032,7 +2032,7 @@ and 2026-10-05).
 
 ### Changed — RNA: strand at intronic loci, splices are not coverage, clips and junctions (#185, #198, #186, #173, #213)
 
-Five RNA rules (operator, 2026-10-04), each measured on FORTE against the
+Five RNA rules (decided 2026-10-04), each measured on FORTE against the
 previous build: the truth cohort (94 signed-out rows), the T9 exon-edge indel
 probes (978) and the C1 splice probes (7,224 delins at exon edges and mid-exon,
 where no read carries the ALT).

@@ -278,7 +278,7 @@ A DEBUG line names each variant form where it is skipped.
       signed-out multi-base and indel variants, the span-based distance differs from the POS-based
       one for 41%, 6.1% flip in or out of the 5bp window (98 of them MNPs), and on the FORTE truth
       cohort 26 of the 94 rows are multi-base or indels, the distance differs for 8 and the window
-      flips for 1. Operator decision, 2026-09-25: span distance for both.
+      flips for 1. Decided 2026-09-25: span distance for both.
     - **Standards.** No single spec. Ensembl VEP applies its splice windows by overlap (any changed
       base counts); ANNOVAR measures from the nearest end of the span and flags spans that cross
       the boundary; SpliceAI uses POS only. There is no standard for BAQ near junctions: htslib

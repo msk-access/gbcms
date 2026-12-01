@@ -113,6 +113,13 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   operator should never need to ask.
 - **Web search through Firecrawl** (2026-11-28: "Use Firecrawl to search the web when needed"). When a web search is
   needed, use Firecrawl first. If its tools are not loaded in the session, say so and use WebSearch.
+- **No operator words on the website** (2026-12-01; the operator asked why decisions were in the public docs, then
+  chose the light scrub, PR #450). Pages the site builds (`docs/` except `harness/`, `proposals/`, `includes/`; and
+  `CHANGELOG.md`) record a decision as "decided <date>" with its ticket, never "(operator, date)" or a chat quote.
+  **Why:** the site is public and reads as product documentation. **How to apply:** before a docs commit, search the
+  site pages for "operator" (the CIGAR term aside); the rule's home is `.agents/rules/decision-protocol.md`. Where
+  the agent notes themselves (`.agents/`, `docs/harness/`, `CONTINUITY.md`) may quote the operator waits for the
+  operator's word.
 
 ## Local first while CI minutes are short (operator, 2026-11-17)
 "we are running currently out of github actioins minutes assigned to us and we should do most of it local untill we

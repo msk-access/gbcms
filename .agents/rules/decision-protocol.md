@@ -11,6 +11,10 @@ read judgment is made"; this rule holds the rest. The operator decides; a decisi
 entry (`docs/reference/read-judgment.md`) before code. A failing test is a decision point, never
 edited away (AGENTS.md).
 
+The register is a page of the public website, as is every page under `docs/` except `harness/`,
+`proposals/` and `includes/`, and `CHANGELOG.md`, which the site shows. On these pages a decision
+reads "decided <date>" with its ticket: no operator tag and no chat quote (2026-12-01).
+
 ## 1. Read the rule before you state it
 
 Before you say what a decided rule says, read its whole row in `docs/reference/read-judgment.md`

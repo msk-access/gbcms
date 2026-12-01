@@ -259,7 +259,7 @@ Under `--read-judge sequence`:
   development, not options: leave them unset.
 
 The design, the rule and every measurement round are in
-[the sequence judge proposal](../proposals/sequence-judge.md).
+the sequence judge proposal (`docs/proposals/sequence-judge.md` in the repository).
 
 ## Examples
 

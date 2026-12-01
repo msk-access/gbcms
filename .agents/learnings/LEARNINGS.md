@@ -33,6 +33,19 @@ regenerating a section.
 
 ---
 
+## [LRN-20261201-002] rule-body | operator tags and chat quotes were written into public website pages
+- **Status:** promoted (2026-12-01).
+- **Cause:** rule-body. The decision protocol sends every count decision to the register
+  (`docs/reference/read-judgment.md`), a page of the public website, and said nothing on how a decision is
+  attributed there. The agent notes' habit ("operator, date: quote") carried into the register, the reference pages
+  and the changelog: 92 operator tags and 18 chat quotes on the site. The operator asked why decisions were in the
+  public docs and chose the light scrub (PR #450).
+- **Promotion target:** `.agents/rules/decision-protocol.md` (website pages record "decided <date>" with the ticket,
+  no operator tag, no chat quote): DONE. Memory: `working-agreements.md` ("No operator words on the website") and
+  its `MEMORY.md` index line: DONE. Open: whether the agent notes (`.agents/`, `docs/harness/`, `CONTINUITY.md`)
+  keep quoting the operator waits for the operator.
+- **Related:** [[working-agreements]].
+
 ## [LRN-20261201-001] rule-body | the speed floor was stated as a hard gate on the judge's default
 - **Status:** promoted (2026-12-01; the operator gave the bound: "yes, level ratio, max 1.5x"; "we should always
   aim for fast but if not possible the max is 1.5 for more than that we need to discuss"; "again accuracy is the key").

@@ -249,7 +249,7 @@ flowchart TD
 
 The RNA default keeps reads STAR placed at two to four loci (MAPQ 3 or 1), each
 counted once, at its primary alignment (secondary alignments are filtered). This
-is deliberate (operator, 2026-10-03), because junction reads tie between a gene
+is deliberate (decided 2026-10-03), because junction reads tie between a gene
 and its processed pseudogene: a spliced read from the parent gene aligns equally
 well, unspliced, to the intronless retrocopy.
 
