@@ -6,18 +6,19 @@
 
 _Last updated: 2026-12-01_
 
-## Resume here — #334 (2026-12-01 09:50)
+## Resume here — #334 merged (2026-12-01 12:40)
 
-#334/#333, reads that end inside a run: DECIDED as RJ-36 (`docs/reference/read-judgment.md`, with the MNV part (4)
-and the mate step; memory `run-length-reads`). Landing: branch `feature/334-run-length-reads`, worktree `334-land`,
-uncommitted; the code and tests equal `d334/patches/a1r_fix5b.patch` (a1q2 and the fixes of review d; the operator,
-2026-12-01: "Ok go with recommendations"). Review d (`d334/review_probes/d/SUMMARY.md`): all four findings fixed,
-probes rerun in `logs_r5/`, 5 new tests. a1r measured on every data type (2026-12-01; plan §7): the judge's counts
-equal a1q2's; patients and FORTE equal; HG002 RNA FN and FP equal, AD never moves; speed CPU 0.97 to 1.04, memory at
-most 1.07. Next: the gate, then "send it" before the commit, the PR into develop and Greptile. Open in the
-register: an MNV row's own call and the REF guard's look differ; the two paths admit a block in an end insertion
-differently. Plan: `docs/harness/plans/334-run-length-reads.md` §7, last entries. Tools:
-`~/test/gbcms/harness/d334/bin/` (measurement-harness.md, "Known effects").
+RJ-36 (#334/#333, reads that end inside a run) is in develop: PR #447, merge commit c5aacd9e. It holds 3fabd4ee
+(the rule) and 4b83e3ad (Greptile's one finding: an MNV read with another run length keeps its block's N flag, so
+`n_count` and mFSD's N class keep it). Merged at the operator's word ("Merge now") with one check not run: the macOS
+arm64 Python 3.14 wheel test (GitHub had no macOS runner; the re-run was queued). Every other check passed.
+Issue #334 (J3, acceptance at the default) stays open, so the `d334/` builds stay (retirement checklist). Open in
+the register (`docs/reference/read-judgment.md`): an MNV row's own call and the REF guard's look differ; the two
+paths admit a block in an end insertion differently. Speed floor amended (operator, 2026-12-01: "if we have higher
+accuracy then we can compromise on speed, but it should not increase linearly"; memory `speed-floor`): the reading
+(the ratio to the C++ tool stays level as rows, BAMs and depth grow) and the bound's number wait for the operator.
+Next: "Next — 6.8.0" below: #335 speed (M4, S3b, S3c, S5, then pf77/pf78 with the operator's yes), #333 the RNA
+judge (plan `docs/harness/plans/333-rna-judge.md` §7), #334 acceptance, #331 the default flip, the release.
 
 ## Resume here (2026-11-18 21:55, before a machine restart)
 

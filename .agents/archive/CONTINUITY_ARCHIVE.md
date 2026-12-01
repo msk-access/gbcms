@@ -4,6 +4,19 @@
 > the current state ("Now" and "Next"). Newest first. Each section keeps its original wording and
 > date; names and figures in it may be stale. When a "Now" section is finished, move it here.
 
+## Resume here — #334 (2026-12-01 09:50; finished: PR #447 merged 2026-12-01 12:38)
+
+#334/#333, reads that end inside a run: DECIDED as RJ-36 (`docs/reference/read-judgment.md`, with the MNV part (4)
+and the mate step; memory `run-length-reads`). Landing: branch `feature/334-run-length-reads`, worktree `334-land`,
+uncommitted; the code and tests equal `d334/patches/a1r_fix5b.patch` (a1q2 and the fixes of review d; the operator,
+2026-12-01: "Ok go with recommendations"). Review d (`d334/review_probes/d/SUMMARY.md`): all four findings fixed,
+probes rerun in `logs_r5/`, 5 new tests. a1r measured on every data type (2026-12-01; plan §7): the judge's counts
+equal a1q2's; patients and FORTE equal; HG002 RNA FN and FP equal, AD never moves; speed CPU 0.97 to 1.04, memory at
+most 1.07. Next: the gate, then "send it" before the commit, the PR into develop and Greptile. Open in the
+register: an MNV row's own call and the REF guard's look differ; the two paths admit a block in an end insertion
+differently. Plan: `docs/harness/plans/334-run-length-reads.md` §7, last entries. Tools:
+`~/test/gbcms/harness/d334/bin/` (measurement-harness.md, "Known effects").
+
 ## Before — 6.7.0, an interim release: the gate and the release (2026-11-06 to 2026-11-10)
 
 **Decision (operator, 2026-11-06):** "it does not make sense to do speed if we are still making

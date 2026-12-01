@@ -1,6 +1,6 @@
 ---
 name: speed-floor
-description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups."
+description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Where the judge is more accurate it may be slower (2026-12-01), but the slowdown must not grow with the input."
 metadata:
   type: project
 ---
@@ -27,6 +27,15 @@ with 1.5 to 2x increase"). Report peak memory beside each timed cell, against th
 work began. Up to 2 times the baseline's peak is accepted when time falls and every output is
 identical; name any cell above 1.5 times; above 2 times, bring it to the operator.
 
+**Accuracy may cost time, within a bound** (operator, 2026-12-01: "if we have higher accuracy then we
+can compromise on speed, but it should not increase linearly"). The floor still holds for a path that
+gives the same counts. Where the judge is measurably more accurate, it may be slower than the C++
+tool, but its slowdown must not grow with the input: the ratio to the C++ tool stays about level as
+rows, BAMs and depth rise. This reading and the bound's number wait for the operator's word. Today
+the ratio climbs (with S1: under 1 only at 1,000 rows x 1 BAM, 1.14 at IMPACT 5,000 x 1, 2.2 to 5.0 at
+deep ACCESS and the 9- and 10-BAM cells), which this does not accept: speed work goes first to the
+cost that grows with depth and BAM count.
+
 **How to apply:**
 - Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
   on the same BAMs, variant list, reference, filters, counts and threads. Use production sizes, not
@@ -42,7 +51,8 @@ identical; name any cell above 1.5 times; above 2 times, bring it to the operato
   (operator, 2026-10-31).
 - Measured 2026-10-30 (develop fe34f443): the rules path meets the floor in all 8 cases (1.4–2.4×
   faster; ACCESS 1 BAM × 20,000 rows about equal); the sequence judge does not from 5,000 rows up
-  (1.3–5.2× slower). The judge meets the floor before it becomes the default (6.8.0, #331; #335).
+  (1.3–5.2× slower). The judge meets the floor before it becomes the default (6.8.0, #331; #335), or, where it is
+  more accurate, a slowdown that stays level as the input grows (2026-12-01).
 - Measured 2026-11-06 for the 6.7.0 release (pf72, develop f7293618, rules path only): met in all
   8 cases, rules wall over C++ 0.39–0.94; ACCESS 1 BAM × 20,000 rows still the closest (0.94).
 - Report times with the rows (variants) and reads per data set, so a ratio such as "2× slower" has
