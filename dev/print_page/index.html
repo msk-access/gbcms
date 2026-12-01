@@ -14908,8 +14908,8 @@ it shows in review instead of slipping in with an unrelated fix.</p>
 <tr>
 <td style="text-align: left;">RJ-36</td>
 <td style="text-align: left;">A read that ends inside a run beside or inside the change shows the change but not the run's length: its bases fit the ALT and the same run one unit longer or shorter alike, so they cannot tell the row's allele from another length of the run.</td>
-<td style="text-align: left;"><strong>Both paths (A1 narrowed).</strong> (1) <em>Windows.</em> A complex event's windows (a delins or an MNV) grow through every run on either allele that overlaps the change, starts at its first base past it, or ends at its last base before it (RJ-23's "its event, grown through repeats"), to one base past the run's far end. A run is a unit of 1 to 6 bases in 2 or more copies, so a doublet counts. A side with no run keeps its flank as decided. A read holds that base only with a confident base there (at or above <code>--min-baseq</code>, not N, not masked by the guard); a read short of it, or with no confident base there, is depth only (HG002 DNA: 204 reads with that base below Q20 or N), and a later confident base does not stand in for it. A read that reaches it with another length is another allele (RJ-9). Pure indels keep RJ-27; SNVs (C10 #157), padded rows with one changed base, and RJ-4's plain <abbr title="Multi-Nucleotide Polymorphism - Multiple adjacent base substitutions">MNP</abbr> reads (no indel at the block, judged on the block alone) grow no window. Only the windows grow, with the fetch and the rules path's guard reach that must hold them (invariant 1); the guard zone and the long-layout switch stay on the event. (2) <em>A run beside the guard's mask.</em> A read that shows, at the first base past the event's run where the guard masks it, a confident base that goes on with the run is depth only, unless its confident base at Q (the first base where one more unit of the run and the guard's change at the masked base differ) shows the change. RJ-23's guard credit otherwise stands. (3) <em>Every site</em> (operator, 2026-11-26). The judge holds the rules path's windows at every complex site, also where no run lies, so a read short of a window is depth only in both paths ("Informative reads only"); long insertions, 50+ bp deletions and delins cores keep RJ-23 and RJ-24. So the reads that end three bases into a 24&gt;6 delins in <code>test_reads_ending_inside_a_delins_count_alike_on_either_allele</code> are depth only: (<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>) (20, 20) to (10, 10), as the rules path already counts them. RNA: the sequence judge refuses RNA mode, so RNA takes the rules half. Named limits: imperfect repeats; a run longer than any read leaves every read depth only; a confident end base that the alignment leaves out still misses the window; ALT bases behind a soft clip. Not taken (measured, plan §7): B, a read that beats REF and fits the ALT counts ALT (its bases carry the change, not the run's length; patients: +40 false ALT reads at ACCESS del+1 partners); the SNV arm (amends C10; HG002 RNA FN +68 past A1n; 3.6x to 4.7x develop's CPU); the MNV arm (amends RJ-4; oracle-ALT reads lost at IMPACT tumour MNV calls, 3,335 rules and 8,778 judge); A1 as built (overrode RJ-23 beside runs, the open class below); A2, the run's other lengths as candidates (memory above 2x for no time, so it fails the speed floor).</td>
-<td style="text-align: left;">#334 DNA, #333 RNA; operator 2026-11-25 ("Narrow, SNVs as an arm"), 2026-11-26 ("Ok lets go with A1 narrowed", "A1n", "Every site"); plan <code>docs/harness/plans/334-run-length-reads.md</code> §3 and §7; evidence below</td>
+<td style="text-align: left;"><strong>Both paths (A1 narrowed).</strong> (1) <em>Windows.</em> A complex event's windows (a delins or an MNV) grow through every run on either allele that overlaps the change, starts at its first base past it, or ends at its last base before it (RJ-23's "its event, grown through repeats"), to one base past the run's far end. A run is a unit of 1 to 6 bases in 2 or more copies, so a doublet counts. A side with no run keeps its flank as decided. A read holds that base only with a confident base there (at or above <code>--min-baseq</code>, not N, not masked by the guard); a read short of it, or with no confident base there, is depth only (HG002 DNA: 204 reads with that base below Q20 or N), and a later confident base does not stand in for it. A read that reaches it with another length is another allele (RJ-9). Each allele holds its own window to its own base past the run, so a read of the longer allele that ends inside the length difference is depth only (operator 2026-11-27, "Close it in code"). Pure indels keep RJ-27; SNVs (C10 #157), padded rows with one changed base, and RJ-4's plain <abbr title="Multi-Nucleotide Polymorphism - Multiple adjacent base substitutions">MNP</abbr> reads (no indel at the block, judged on the block alone) grow no window. Only the windows grow, with the fetch and the rules path's guard reach that must hold them (invariant 1); the guard zone and the long-layout switch stay on the event. (2) <em>A run beside the guard's mask.</em> A read that shows, at the first base past the event's run where the guard masks it, a confident base that goes on with the run is depth only, unless its confident base at Q (the first base where one more unit of the run and the guard's change at the masked base differ) shows the change. RJ-23's guard credit otherwise stands. (3) <em>Every site</em> (operator, 2026-11-26; 2026-11-28, "Fix the text"). The judge holds the rules path's windows at every site that has one, also where no run lies, pure indels (RJ-27's windows) included, so a read short of a window is depth only in both paths ("Informative reads only") and the judge's <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> equals the rules path's; long insertions, 50+ bp deletions and delins cores keep RJ-23 and RJ-24. So the reads that end three bases into a 24&gt;6 delins in <code>test_reads_ending_inside_a_delins_count_alike_on_either_allele</code> are depth only: (<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>) (20, 20) to (10, 10), as the rules path already counts them. (4) <em>An MNV beside a run</em> (operator 2026-11-28, "Another allele"; 2026-11-30, "Build fix, measure", "Land a1q"). A read that holds the whole block with no indel keeps RJ-4's block rule. A read whose gaps are whole copies of the run's unit changes the run's length: it is another allele (partial evidence) in both paths, whatever its <abbr title="Compact Idiosyncratic Gapped Alignment Report - BAM alignment operation string">CIGAR</abbr>, unless its bases spell the REF or ALT haplotype exactly or a listed row spells its run length. Where its bases near the run fit the allele as it is and the allele with the run changed alike, it is read on from the block to the first base where the two differ, where it must hold a confident base that no guard mask covers, with no splice junction or other gap of its own before that base: the changed run makes it another allele, the allele as it is counts it by the block's bases (RJ-4). A read that no base tells before its end is depth only by its own bases and takes its mate's call at the row: a mate of another allele makes it partial; a mate whose call equals the read's own block call (both ALT or both REF) gives it that call; a mate that is depth only, absent, not over the row, or calls the other allele leaves it depth only. The block call is the rules' call on the read's own bases (with RJ-25's telling base) in both paths, so both count such a read alike; <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> and the fragment counts do not change (the fragment already takes the mate's call). On the rules path the multi-allelic guards (RJ-5) weigh such a read as its block's call, so a listed SNV inside the MNV does not make it partial before its mate is read; at those SNV rows the REF guard gives the MNV every read whose block the MNV reads as its ALT, in its run or with another run length, so no such read counts REF there by its placement (review d, 2026-12-01, "Ok go with recommendations"). Each read has one final call and every output reads it: the row's counts, the per-transcript counts, the junction test (ASJD), the antisense tallies with strandedness enforced, and the trace's last <code>read call</code> line (<code>rule=mate_call</code>). In amplicon mode R1 and R2 are counted apart, so no read finds its mate. The run's log counts these reads (<code>mate_told</code>). RNA: the sequence judge refuses RNA mode, so RNA takes the rules half. Named limits: a read of the longer allele that ends in a run starting past the bases both windows share still counts, because those shared bases tell the alleles apart (2026-11-28, "Named limit"); imperfect repeats; a run longer than any read leaves every read depth only; a confident end base that the alignment leaves out still misses the window; ALT bases behind a soft clip. Not taken (measured, plan §7): B, a read that beats REF and fits the ALT counts ALT (its bases carry the change, not the run's length; patients: +40 false ALT reads at ACCESS del+1 partners); the SNV arm (amends C10; HG002 RNA FN +68 past A1n; 3.6x to 4.7x develop's CPU); the MNV arm (amends RJ-4; oracle-ALT reads lost at IMPACT tumour MNV calls, 3,335 rules and 8,778 judge); A1 as built (overrode RJ-23 beside runs, the open class below); A2, the run's other lengths as candidates (memory above 2x for no time, so it fails the speed floor); for (4), an MNV read counted by its block bases whatever its run length ("ALT in both", "block bases only": HG002 DNA del+1 partners +363 rules and +1,005 judge false ALT reads, no true row gained), a read no base tells counted by its block bases (patients +8 / +2 false ALT reads at the partners, HG002 DNA del+1 partners +18 / +7), or left depth only with no mate step (37 / 45 patient ALT reads at true MNV calls whose mates call ALT stay depth only).</td>
+<td style="text-align: left;">#334 DNA, #333 RNA; operator 2026-11-25 ("Narrow, SNVs as an arm"), 2026-11-26 ("Ok lets go with A1 narrowed", "A1n", "Every site"), 2026-11-27 ("Fix all 7, re-measure all"), 2026-11-28 ("Another allele"), 2026-11-30 ("Land a1q"), 2026-12-01 ("Ok go with recommendations"); plan <code>docs/harness/plans/334-run-length-reads.md</code> §3 and §7; evidence below</td>
 </tr>
 </tbody>
 </table>
@@ -14930,27 +14930,58 @@ it shows in review instead of slipping in with an unrelated fix.</p>
   rows: 8:145151666 ALT 187, 16:18865325 67, 16:28903765 19; on the base partners, 272 such reads in each path).
   A1 as built cut these reads by overriding RJ-23 where the changed base goes on with a run; RJ-36 leaves RJ-23 as
   decided. Not decided: when a recurring change beside the event is the molecule's own allele, not background.</li>
+<li><strong>An MNV row's own call and the REF guard's look at the same read can differ</strong> (found in #334, plan
+  <code>docs/harness/plans/334-run-length-reads.md</code> §7, 2026-11-30 16:04). At 19:4961779 AA&gt;TT, which HG002 truth gives
+  hom ALT on RNA, the row counts 87 reads partial that carry the ALT block by their own bases, written a base off,
+  while the multi-allelic REF guard's look at the same reads finds the ALT block and drops their REF call at the
+  SNV rows inside the MNV. The row's own call never reaches the block judge for these reads; the guard's look lays
+  the MNV out without the row's own guard. Probable cause, not traced: a splice junction or a guard mask inside the
+  row's own windows. Older than RJ-36: before RJ-36 (4) the two looks already disagreed on the call (partial
+  against another run length) but agreed that the read is not ALT. Not decided.</li>
+<li><strong>The two paths admit an MNV read whose block lies in an insertion at the read's end differently</strong> (found in
+  #334's review d, 2026-12-01; plan <code>docs/harness/plans/334-run-length-reads.md</code> §7). The sequence path admits a read
+  whose block and run sit in a trailing insertion (the haplotype verdict's off-anchor admission, which the run-length
+  call keeps), so the read is in its <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> and its mate's call can count it; the rules path does not reach the read
+  (synthetic: 6 such reads, <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> 27 rules, 33 sequence; with ALT mates <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr> 21 rules, 27 sequence). Older than RJ-36:
+  develop admits the same reads on the same paths. Not decided: whether a block written inside an insertion at the
+  read's end is the read's evidence.</li>
 </ul>
-<p>Evidence behind RJ-36 (2026-11-25/26), #334 and #333. Every run, build and trace is in plan
-<code>docs/harness/plans/334-run-length-reads.md</code> §7; aggregates only, develop against A1 narrowed, no count-relation
-failure in any run.
-- HG002 DNA (rules / judge): false ALT reads at the del+1 partners 1,032 / 1,189 to 826 / 706, at the base
-  partners 726 / 1,483 to 671 / 1,204; "either" reads credited at true calls 797 / 2,368 to 711 / 733.
-  Oracle-ALT reads missed at true calls 1,402 / 27 to 1,835 / 1,788: the oracle labels a read ALT by its call
-  and its partners, so a read that ends inside the run is oracle-ALT though its bases cannot show the run's
-  length (the trace of 2026-11-25 23:36). Rows with no run: 0 of 9 change.
-- HG002 RNA (the rules half; 523,342 rows): FN +18 (INS +10, DEL +6, DELINS +2); truth-REF rows with ALT 1+ / 2+
-  −9 / −4; ALT reads on truth-REF rows −212, on truth-ALT rows −1,723; 0 of 450 rows with no run change. Het
-  rows beside a run, mean |<abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr> − 0.5| with the decided <abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>/(<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>+<abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>): 0.1613 to 0.1614; hom rows 0.0324 to
-  0.0321.
-- Patients (IMPACT and ACCESS, tumour and matched normal, the patient oracle; rules / judge): false ALT reads at
-  the del+1 partners IMPACT 182 / 758 to 148 / 132, ACCESS 64 / 583 to 49 / 135; oracle-ALT reads missed at true
-  calls IMPACT 10,125 / 1,459 to 11,513 / 3,558 of 148,101, ACCESS 4,281 / 1,045 to 4,905 / 2,831 of 86,017.
+<p>Evidence behind RJ-36 (2026-11-25 to 2026-12-01), #334 and #333. Every run, build and trace is in plan
+<code>docs/harness/plans/334-run-length-reads.md</code> §7; aggregates only, develop against the landed build (A1 narrowed with
+the fix rounds, (4) and review d's fixes), no count-relation failure in any run. Rules / judge:
+- HG002 DNA: false ALT reads at the del+1 partners 1,032 / 1,189 to 820 / 694, at the base partners 726 / 1,483
+  to 672 / 1,204; "either" reads credited at true calls 797 / 2,368 to 711 / 733. Oracle-ALT reads missed at true
+  calls 1,402 / 27 to 1,839 / 1,792: the oracle labels a read ALT by its call and its partners, so a read that ends
+  inside the run is oracle-ALT though its bases cannot show the run's length (the trace of 2026-11-25 23:36).
+  Rows with no run: 0 of 9 change (A1 narrowed). Worked example for (4), 2:120704164: the truth is ATG&gt;ATTT (4 T),
+  its del+1 partner ATGT&gt;ATTT (an MNV, 3 T); the 71 reads of the truth show T T at the block and a run one T
+  longer, so they are another allele for the partner, not ALT. Review d's fixes leave the judge's counts as they
+  were in every row; on the rules path 6 of 3,466 false-allele rows gain partial reads (+19 in all) back toward
+  develop, where the REF guard gives reads carrying a listed MNV's ALT block to the MNV again.
+- HG002 RNA (the rules half; 523,342 rows): FN 1,510 to 1,522 (INS +8, DEL +3, DELINS +1); truth-REF rows with
+  ALT 1+ / 2+ −10 / −4; ALT reads on truth-REF rows −270, on truth-ALT rows −1,672 (<abbr title="Multi-Nucleotide Polymorphism - Multiple adjacent base substitutions">MNP</abbr> −54). Het rows beside a
+  run, mean |<abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr> − 0.5| with the decided <abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>/(<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>+<abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>): 0.1613 to 0.1614; hom rows 0.0324 to 0.0321 (A1
+  narrowed).
+- Patients (IMPACT and ACCESS, tumour and matched normal, the patient oracle): false ALT reads at the del+1
+  partners IMPACT 182 / 758 to 146 / 131, ACCESS 64 / 583 to 49 / 133; oracle-ALT reads missed at true calls
+  IMPACT 10,125 / 1,459 to 10,319 / 3,571 of 148,101, ACCESS 4,281 / 1,045 to 4,675 / 2,890 of 86,017; of them at
+  true MNV calls IMPACT 8,214 / 1,457 to 8,212 / 1,470, ACCESS 2,307 / 572 to 2,248 / 631. (4)'s mate step adds
+  37 / 45 ALT reads at true MNV calls and none at a false partner.
 - FORTE (43 patients, the rules half): het carriers' FN 1,762, unchanged; at rows that expect ALT 0, ALT reads
-  at depth 10+ 25,733 to 25,546 and rows with ALT 1+ 7,312 to 7,288. CPU 1.08x develop's.
+  at depth 10+ 25,733 to 25,551 and rows with ALT 1+ 7,312 to 7,286. CPU 1.08x develop's (A1 narrowed).
+- Speed (the production cells: IMPACT and ACCESS, 1,000 to 20,000 rows on 1 <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> and a fill-out of 9 or 10 BAMs,
+  both paths, 3 repeats, develop's engine in the same task): CPU 0.97 to 1.04 of develop's, above 1.03 in one cell
+  (IMPACT 5,000 rows x 1 <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr>, rules, 1.035; the build before review d's fixes 1.046 in the same tasks, one repeat
+  1.10 for both on one node); peak memory at most 1.07.
 - Known effect, traced (2026-11-26 12:36): where a co-annotated complex row's call on a read changes, an SNV row
   whose REF window holds that row's change gains or loses the read as REF through the multi-allelic REF guard
-  (<code>sibling_claims_ref</code>); the SNV's <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr> never moves (HG002 RNA: 24 reads, 6 SNV rows).</p>
+  (<code>sibling_claims_ref</code>); the SNV's <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr> never moves (HG002 RNA: 24 reads, 6 SNV rows). With (4) the guard also reads
+  past the run: at SNV rows inside two MNVs that HG002 truth gives hom ALT on RNA (19:4961779 AA&gt;TT, 20:36528445
+  GA&gt;AC) it finds the ALT block on reads written a base off and drops their REF call (19:4961780 A&gt;T <abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr> 35 to 26).
+  Since review d it also gives the MNV a read whose ALT block the MNV reads in its run or with another run length, so
+  an SNV row inside an MNV counts no such read REF (20:36528445 G&gt;A <abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr> 34 to 1, the MNV row's own <abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>; HG002 RNA:
+  <abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr> falls at the SNV rows inside 8 MNVs, and true hom-ALT SNV rows beside a run lose 50 REF reads); ALT reads do
+  not change.</p>
 <p>Evidence behind RJ-4 (2026-09-25 to 09-28), #141. The decision is
 <a href="https://github.com/msk-access/gbcms/issues/141#issuecomment-5839231028">the #141 comment of 2026-09-25</a>;
 the rounds are in the archived plan, <code>.agents/archive/CYCLE_6.6.0_PLAN.md</code> § C1. The ticket began as a
@@ -20753,6 +20784,50 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
   the production speed cells (IMPACT and ACCESS, 1 <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> and a fill-out, whole nodes), the judge
   takes 0.97 to 1.08 times its earlier wall time (CPU 0.97 to 1.05). Plan:
   <code>docs/harness/plans/435-context-read-test.md</code>.</li>
+</ul>
+<h3 id="development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333">Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)<a class="headerlink" href="#development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>A complex event's windows grow through a run beside it, on both paths.</strong> A delins or MNV row's
+  windows reach one base past each run (a unit of 1 to 6 bases in 2 or more copies, so a doublet
+  counts) on either allele that overlaps the change or touches it. A read that ends inside the
+  run, or holds no confident base past it, shows the change but not the run's length: its bases
+  fit the ALT and the same run one unit longer or shorter alike, so it is depth only. A read that
+  reaches past the run with another length is another allele. Each allele holds its own window,
+  so a read of the longer allele that ends inside the length difference is depth only. Pure
+  indels keep RJ-27's tract window; SNVs and RJ-4's plain <abbr title="Multi-Nucleotide Polymorphism - Multiple adjacent base substitutions">MNP</abbr> reads grow no window. The fetch and
+  the guard's reach grow with the windows, so bin geometry still changes no count.</li>
+<li><strong>The sequence judge holds the rules path's windows at every site that has one</strong>, also where no
+  run lies, pure indels included: the two paths agree on which reads are depth only, and the
+  judge's <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> equals the rules path's.</li>
+<li><strong>An MNV beside a run.</strong> A read whose gaps are whole copies of the run's unit changes the run's
+  length: it is another allele in both paths, whatever its <abbr title="Compact Idiosyncratic Gapped Alignment Report - BAM alignment operation string">CIGAR</abbr>, unless its bases spell REF or the
+  ALT exactly. Where its bases near the run fit both lengths, the read is read on to the first
+  base where they differ, which must be confident, unmasked, and before any splice or other gap of
+  its own. A read that no base tells takes its mate's call at the row: a mate of another allele
+  makes it partial evidence, a mate whose call equals the read's own block call gives it that
+  call, and any other mate leaves it depth only. <abbr title="Total Depth - All mapped reads overlapping the variant position">DP</abbr> and the fragment counts do not change. The
+  run's decisions log line counts these reads (<code>mate_told</code>).</li>
+<li><strong>One final call per read, in every output.</strong> The per-transcript counts, the junction test
+  (ASJD), the antisense tallies with <code>--enforce-strandedness</code>, and the trace's last <code>read call</code>
+  line read the same call as the row's counts. On the rules path the multi-allelic guards weigh
+  a read no base tells as its block's call, so a listed SNV inside the MNV does not make it
+  partial before its mate is read; at those SNV rows a read whose block the MNV reads as its ALT
+  is never REF by its placement.</li>
+<li><strong>Measured, develop against this build (rules / judge).</strong> HG002 DNA: false ALT reads at the
+  del+1 partners 1,032 / 1,189 to 820 / 694, at the base partners 726 / 1,483 to 672 / 1,204;
+  oracle-ALT reads not credited at true calls 1,402 / 27 to 1,839 / 1,792, reads that end inside
+  the run, whose bases cannot show its length. Patients (IMPACT and ACCESS): false ALT reads at
+  the del+1 partners 182 / 758 to 146 / 131 and 64 / 583 to 49 / 133. HG002 RNA: FN 1,510 to
+  1,522, truth-REF rows with ALT 1+ / 2+ −10 / −4. FORTE: ALT reads at depth 10+ on wrong-allele
+  rows 25,733 to 25,551. Speed on the production cells: CPU 0.97 to 1.04 of develop's, peak memory
+  at most 1.07. The one-call fix moves no <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>: at SNV rows inside an MNV, reads carrying its ALT
+  block are no longer REF (HG002 RNA: true hom-ALT SNV rows beside a run lose 50 REF reads).</li>
+<li><strong>Two existing tests change, as decided.</strong>
+  <code>test_reads_ending_inside_a_delins_count_alike_on_either_allele</code>: (<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>) (20, 20) to (10, 10)
+  under the judge, as the rules path already counted. <code>test_an_mnv_row_beside_a_listed_length_changing_allele_stays_on_the_rules_path[mnv + deletion]</code>:
+  (<abbr title="Reference Depth - Reads supporting the reference allele">RD</abbr>, <abbr title="Alternate Depth - Reads supporting the alternate allele">AD</abbr>, partial) (10, 18, 0) to (10, 12, 6); the 6 reads of the listed delins, whose run is one
+  base shorter, are another allele at the MNV row and stay ALT for the delins row. Rule: RJ-36 in
+  <code>docs/reference/read-judgment.md</code>; plan: <code>docs/harness/plans/334-run-length-reads.md</code>.</li>
 </ul>
 <h3 id="development-changelog-changed-speed-whole-program-optimisation-libdeflate-and-the-log-cap-335">Changed — speed: whole-program optimisation, libdeflate and the log cap (#335)<a class="headerlink" href="#development-changelog-changed-speed-whole-program-optimisation-libdeflate-and-the-log-cap-335" title="Permanent link">¶</a></h3>
 <ul>
