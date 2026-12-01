@@ -34,16 +34,17 @@ regenerating a section.
 ---
 
 ## [LRN-20261201-001] rule-body | the speed floor was stated as a hard gate on the judge's default
-- **Status:** open (the bound's number and the reading wait for the operator).
+- **Status:** promoted (2026-12-01; the operator gave the bound: "yes, level ratio, max 1.5x"; "we should always
+  aim for fast but if not possible the max is 1.5 for more than that we need to discuss"; "again accuracy is the key").
 - **Cause:** rule-body. The `speed-floor` memory said the judge "meets the floor before it becomes the default", so a
   summary of the 6.8.0 work named speed as the blocker of the default. The operator, 2026-12-01: "if we have higher
   accuracy then we can compromise on speed, but it should not increase linearly". The rule had no term for a
   slower, more accurate path, and no test of how the slowdown scales.
 - **Promotion target:** `.agents/memory/speed-floor.md` ("Accuracy may cost time, within a bound", the description
   and the default line), `.agents/memory/MEMORY.md` (the index line) and `docs/harness/plans/420-cycle-order.md`
-  (§1.4 and Stage 3's "Done when"): DONE, uncommitted in the `334-land` worktree for the docs commit after #447.
-  Open: the bound's number, and whether "not linearly" means the ratio to the C++ tool stays level as rows, BAMs and
-  depth rise (the reading written down).
+  (§1.4 and Stage 3's "Done when"): DONE (PR #448). The bound, DONE in the same files: the ratio to the C++ tool
+  stays level as rows, BAMs and depth rise, and no cell of the kit is above 1.5x; the aim stays faster than the C++
+  tool; above 1.5x, the operator decides, and accuracy is never given up to get under it.
 - **Related:** [[speed-floor]], [[universal-haplotype-judge]].
 
 ## [LRN-20261128-001] rule-trigger | two #334 MNV count rules were recommended from synthetic probes alone

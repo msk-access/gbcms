@@ -425,7 +425,8 @@ Read with the options (written down at the approval, 2026-11-24, before any buil
   under the build lock: 1.9x (7.31 s against 4.01 s) and 2.1x (3.16 against 1.50) develop's wall time, 2.2x and
   2.4x its memory. The time sits in the graph programme itself, so more states cost more time. Memory rises above
   2x and buys no time, so A2 fails the speed floor; as set at the operator's "Fix once, re-time", it is dropped
-  from the measurement. Its build ($SP/a2j_v2_full.patch) and HG002 runs (d334/runs/a2j*) are kept.
+  from the measurement. Its build ($SP/a2j_v2_full.patch) and HG002 runs (d334/runs/a2j*) are kept. (2026-12-01:
+  the scratch patch is gone; A2's code is kept as d334/patches/wt_334-a2j.patch, from its worktree, on 6ffde565.)
 - 2026-11-25 18:11: A1's telling-base fix (Sonnet) changes the design, so it stops for the operator (§5). The
   five wrong check cases now give (12, 27). The brief's premise did not hold: there the event already holds its
   run, so no telling base exists for the guard to mask. The fix adds a rule instead: at the first base past the

@@ -1,6 +1,6 @@
 ---
 name: speed-floor
-description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Where the judge is more accurate it may be slower (2026-12-01), but the slowdown must not grow with the input."
+description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Aim for fast always; only where the judge is more accurate and cannot meet the floor may it be slower (2026-12-01): a level ratio to the C++ tool, at most 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy."
 metadata:
   type: project
 ---
@@ -28,13 +28,22 @@ work began. Up to 2 times the baseline's peak is accepted when time falls and ev
 identical; name any cell above 1.5 times; above 2 times, bring it to the operator.
 
 **Accuracy may cost time, within a bound** (operator, 2026-12-01: "if we have higher accuracy then we
-can compromise on speed, but it should not increase linearly"). The floor still holds for a path that
-gives the same counts. Where the judge is measurably more accurate, it may be slower than the C++
-tool, but its slowdown must not grow with the input: the ratio to the C++ tool stays about level as
-rows, BAMs and depth rise. This reading and the bound's number wait for the operator's word. Today
-the ratio climbs (with S1: under 1 only at 1,000 rows x 1 BAM, 1.14 at IMPACT 5,000 x 1, 2.2 to 5.0 at
-deep ACCESS and the 9- and 10-BAM cells), which this does not accept: speed work goes first to the
-cost that grows with depth and BAM count.
+can compromise on speed, but it should not increase linearly"; the bound, same day: "yes, level ratio,
+max 1.5x"; and: "we should always aim for fast but if not possible the max is 1.5 for more than that we
+need to discuss"). The aim is always the floor: faster than the C++ tool. A path that gives the same
+counts must meet it. Only where the judge is measurably more accurate and the floor cannot be reached,
+it may be slower, within two limits:
+1. **Level:** its ratio to the C++ tool (median wall time, the floor's benchmark below) does not climb
+   as rows, BAMs and depth rise, from the kit's small cells to its large ones.
+2. **At most 1.5x:** no cell of the kit is above 1.5 times the C++ tool's wall time. A cell above 1.5x
+   goes to the operator to discuss.
+Accuracy stays the key (operator, 2026-12-01: "again accuracy is the key"): a cell above 1.5x is never
+solved by giving up accuracy. The more accurate rule stays; the work looks for exact speed-ups, and the
+operator decides on the cell.
+Today the ratio climbs (with S1: under 1 only at 1,000 rows x 1 BAM, 1.14 at IMPACT 5,000 x 1, 2.2 to 5.0
+at deep ACCESS and the 9- and 10-BAM cells) and breaks both limits: speed work goes first to the cost
+that grows with depth and BAM count, aiming for every cell under 1; at the least, every cell at most 1.5
+with a level ratio.
 
 **How to apply:**
 - Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
@@ -52,7 +61,8 @@ cost that grows with depth and BAM count.
 - Measured 2026-10-30 (develop fe34f443): the rules path meets the floor in all 8 cases (1.4–2.4×
   faster; ACCESS 1 BAM × 20,000 rows about equal); the sequence judge does not from 5,000 rows up
   (1.3–5.2× slower). The judge meets the floor before it becomes the default (6.8.0, #331; #335), or, where it is
-  more accurate, a slowdown that stays level as the input grows (2026-12-01).
+  more accurate and the floor cannot be reached, a level ratio of at most 1.5x in every cell; above
+  1.5x, the operator decides (2026-12-01).
 - Measured 2026-11-06 for the 6.7.0 release (pf72, develop f7293618, rules path only): met in all
   8 cases, rules wall over C++ 0.39–0.94; ACCESS 1 BAM × 20,000 rows still the closest (0.94).
 - Report times with the rows (variants) and reads per data set, so a ratio such as "2× slower" has
