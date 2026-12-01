@@ -13,7 +13,10 @@ edited away (AGENTS.md).
 
 The register is a page of the public website, as is every page under `docs/` except `harness/`,
 `proposals/` and `includes/`, and `CHANGELOG.md`, which the site shows. On these pages a decision
-reads "decided <date>" with its ticket: no operator tag and no chat quote (2026-12-01).
+reads "decided <date>" with its ticket: no operator tag and no chat quote (2026-12-01). The agent notes
+(`.agents/`, `docs/harness/`, `CONTINUITY.md`) record a decision the same way: the rule in plain, exact
+words (its numbers, limits and scope) with "decided <date>", and no verbatim quote. Where a rule's reading
+is unclear, ask the operator; never settle it from remembered wording (decided 2026-12-01).
 
 ## 1. Read the rule before you state it
 

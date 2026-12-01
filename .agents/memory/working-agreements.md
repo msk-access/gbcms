@@ -113,13 +113,16 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   operator should never need to ask.
 - **Web search through Firecrawl** (2026-11-28: "Use Firecrawl to search the web when needed"). When a web search is
   needed, use Firecrawl first. If its tools are not loaded in the session, say so and use WebSearch.
-- **No operator words on the website** (2026-12-01; the operator asked why decisions were in the public docs, then
-  chose the light scrub, PR #450). Pages the site builds (`docs/` except `harness/`, `proposals/`, `includes/`; and
-  `CHANGELOG.md`) record a decision as "decided <date>" with its ticket, never "(operator, date)" or a chat quote.
-  **Why:** the site is public and reads as product documentation. **How to apply:** before a docs commit, search the
-  site pages for "operator" (the CIGAR term aside); the rule's home is `.agents/rules/decision-protocol.md`. Where
-  the agent notes themselves (`.agents/`, `docs/harness/`, `CONTINUITY.md`) may quote the operator waits for the
-  operator's word.
+- **Decisions are written as plain rules, not quotes** (decided 2026-12-01; the operator asked why decisions were in
+  the public docs, chose the light scrub, PR #450, then plain rules with no quotes for the agent notes too). Pages the
+  site builds (`docs/` except `harness/`, `proposals/`, `includes/`; and `CHANGELOG.md`) record a decision as
+  "decided <date>" with its ticket, never "(operator, date)" or a chat quote. The agent notes (`.agents/`,
+  `docs/harness/`, `CONTINUITY.md`) state the rule in plain, exact words (numbers, limits, scope) with "decided
+  <date>", no verbatim quote; older notes keep their quotes until rewritten. **Why:** the repo and the site are
+  public, and the rule text, not the wording behind it, is what an agent follows. **How to apply:** write the rule
+  exactly; where its reading is unclear, ask the operator, never settle it from remembered wording; before a docs
+  commit, search the site pages for "operator" (the CIGAR term aside). The rule's home is
+  `.agents/rules/decision-protocol.md`.
 
 ## Local first while CI minutes are short (operator, 2026-11-17)
 "we are running currently out of github actioins minutes assigned to us and we should do most of it local untill we
