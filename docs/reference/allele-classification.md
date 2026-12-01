@@ -426,7 +426,7 @@ way), so a CIGAR-only rule read VAF 0.000 at 287 of 300 heterozygous deletions.
   bases or more up to twice the given, and the listed rows; a reference N tells nothing),
   never by a run detector. An insertion at the breakpoint (a tandem copy of the bases
   before it) is not looked for: a REF read inside the copy fits it as well as REF. A listed
-  one is always a candidate (rule X, operator 2026-10-31: the input is taken as correct, so
+  one is always a candidate (rule X, decided 2026-10-31: the input is taken as correct, so
   no read need show the count, and a listed count is held wherever it first differs, past every
   read's reach too: the reads that cannot reach the difference are partial evidence); one nobody
   listed counts only where it is present at the

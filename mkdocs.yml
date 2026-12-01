@@ -182,11 +182,13 @@ copyright: |
   Built with <a href="https://antigravity.google/">Antigravity</a> | 
   <a href="https://github.com/msk-access/gbcms/blob/main/LICENSE">AGPL-3.0</a>
 
-# Snippet sources (read by pymdownx.snippets) and the agent-harness notes (docs/harness/,
-# local layout and agent setup): neither is a page of the site.
+# Snippet sources (read by pymdownx.snippets), the agent-harness notes (docs/harness/,
+# local layout and agent setup) and the design proposals (docs/proposals/, working records
+# kept in the repository): none is a page of the site.
 exclude_docs: |
   includes/
   harness/
+  proposals/
 
 # A link to a missing heading anchor warns (and fails --strict builds).
 validation:
