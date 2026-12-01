@@ -15,8 +15,12 @@ arm64 Python 3.14 wheel test (GitHub had no macOS runner; the re-run was queued)
 Issue #334 (J3, acceptance at the default) stays open, so the `d334/` builds stay (retirement checklist). Open in
 the register (`docs/reference/read-judgment.md`): an MNV row's own call and the REF guard's look differ; the two
 paths admit a block in an end insertion differently. Speed floor amended (operator, 2026-12-01: "if we have higher
-accuracy then we can compromise on speed, but it should not increase linearly"; memory `speed-floor`): the reading
-(the ratio to the C++ tool stays level as rows, BAMs and depth grow) and the bound's number wait for the operator.
+accuracy then we can compromise on speed, but it should not increase linearly"; memory `speed-floor`). The bound,
+decided the same day ("yes, level ratio, max 1.5x"; "we should always aim for fast but if not possible the max is
+1.5 for more than that we need to discuss"; "again accuracy is the key"): aim for faster than the C++ tool; only
+where the judge is more accurate and cannot reach that, its ratio stays level as rows, BAMs and depth grow, at most
+1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. Today's cells reach 2.2 to 5.0.
+The #334 trial worktrees are retired: patches and an index in `d334/patches/` (`WORKTREES_RETIRED.md`).
 Next: "Next — 6.8.0" below: #335 speed (M4, S3b, S3c, S5, then pf77/pf78 with the operator's yes), #333 the RNA
 judge (plan `docs/harness/plans/333-rna-judge.md` §7), #334 acceptance, #331 the default flip, the release.
 
