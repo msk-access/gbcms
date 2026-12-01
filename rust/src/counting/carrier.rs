@@ -2563,11 +2563,17 @@ fn mnv_block_judge(record: &Record, variant: &Variant, seq: &[u8], quals: &[u8],
     }
     let readable = readable_range(record, rules)?;
     let phase = ClassifyPhase::MaskedCompare;
-    // the block's own call of a read whose gaps change a run's length beside it, by its bases alone
-    let block_of = |t: i64| match mnv_block_call(record, variant, seq, quals, min_baseq, win, t, readable) {
-        Some(r) if r.is_alt => RunUntold::Alt(r.mnp_confirmed),
-        Some(r) if r.is_ref => RunUntold::Ref,
-        _ => RunUntold::NoCall,
+    // the block's own call of a read whose gaps change a run's length beside it, by its bases alone,
+    // with whether it reads an N where the alleles differ (n_count and mFSD's N class keep it)
+    let block_of = |t: i64| {
+        let r = mnv_block_call(record, variant, seq, quals, min_baseq, win, t, readable);
+        let has_n = r.as_ref().is_some_and(|r| r.has_n_base);
+        let block = match r {
+            Some(r) if r.is_alt => RunUntold::Alt(r.mnp_confirmed),
+            Some(r) if r.is_ref => RunUntold::Ref,
+            _ => RunUntold::NoCall,
+        };
+        (block, has_n)
     };
     Some(match mnv_block_read(record, seq, quals, min_baseq, win, readable)? {
         MnvRead::Block(t) => {
@@ -2577,15 +2583,15 @@ fn mnv_block_judge(record: &Record, variant: &Variant, seq: &[u8], quals: &[u8],
         }
         MnvRead::OtherRun(t) => {
             // its block's own call, which a sibling row's REF guard reads
-            let block = block_of(t);
+            let (block, has_n_base) = block_of(t);
             trace!("carrier: an MNV read whose gaps change the length of a run beside the block, told by its bases → another allele, partial (block {block:?})");
-            (ClassifyResult { has_nearby_evidence: true, other_run_block: Some(block), ..ClassifyResult::neither(phase) }, true)
+            (ClassifyResult { has_nearby_evidence: true, other_run_block: Some(block), has_n_base, ..ClassifyResult::neither(phase) }, true)
         }
         MnvRead::InRun(t) => {
             // its block's own call, which its mate's call may confirm (RJ-36's mate rule)
-            let block = block_of(t);
+            let (block, has_n_base) = block_of(t);
             trace!("carrier: an MNV read whose gaps change the length of a run beside the block, told by none of its bases → depth only (block {block:?})");
-            (ClassifyResult { uninformative: true, run_untold: Some(block), ..ClassifyResult::neither(phase) }, true)
+            (ClassifyResult { uninformative: true, run_untold: Some(block), has_n_base, ..ClassifyResult::neither(phase) }, true)
         }
     })
 }

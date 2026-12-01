@@ -1083,6 +1083,11 @@ Read with the options (written down at the approval, 2026-11-24, before any buil
       flag (IMPACT 5,000 x 1 rules 1.035; a1q2 1.046 in the same tasks; repeat 3 on one slower node 1.10 for both); peak
       memory at most 1.066 (a1q2 1.125 at ACCESS 5,000 x 9 judge in the same tasks).
   - Next: RJ-36's evidence and the CHANGELOG hold these numbers; the gate, then "send it".
+- 2026-12-01 10:40: PR #447 (commit 3fabd4ee). Greptile (4/5) found one real gap: on the rules path an MNV read
+  whose gaps change the run's length (another allele, or depth only) lost the N flag of its block, so it left
+  `n_count` and mFSD's N class (the sequence judge sets the flag itself). Fixed: both results keep the block call's
+  N flag. Test: `test_an_mnv_read_with_another_run_length_and_an_n_in_its_block_keeps_its_n` (rules `n_count` 0 to 6,
+  as the sequence path). RD, AD, DP and partial do not move, so no re-measure.
 
 ## 8. Cost log
 

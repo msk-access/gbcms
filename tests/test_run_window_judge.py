@@ -1190,3 +1190,29 @@ def test_an_untold_mnv_read_votes_its_mates_call_in_the_junction_test(
     gtf = _gtf(tmp_path, [(0, s + 37), (len(REF_M), len(w.ref))])
     c = _rna_counted(w, gtf_path=gtf)
     assert (c.asjd_n_ref_total, c.asjd_n_alt_total) == totals
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("past", [True, False])
+def test_an_mnv_read_with_another_run_length_and_an_n_in_its_block_keeps_its_n(
+    tmp_path, path, past
+):
+    # reads with C and an N at the MNV's block and one T more, written with the insertion in the
+    # run: read past the run they are another allele, ending 6 T into it they are depth only
+    # (RJ-36). Either way the N at a base where the alleles differ counts in n_count, as it does
+    # for any other read of the row
+    w = _mnv_world(tmp_path)
+    if past:
+        s = POS_M - 30
+        seq = (LEFT_M + "CN" + "T" * 9 + RIGHT_M)[s : s + 70]
+        for k in range(6):
+            w.reads.append(make_read(f"other_{k}", seq, s, ((0, 32), (1, 1), (0, 37))))
+    else:
+        _add_untold(w, "CN", None)
+    (c,) = _counted(w, path, [(POS_M, "GA", "CG")])
+    assert (c.rd, c.ad, c.partial_alt) == (12, 15, 6 if past else 0)
+    assert c.n_count == 6
+    assert c.dp >= c.rd + c.ad
+    assert c.dpf >= c.rdf + c.adf
+    assert c.rd == c.rd_fwd + c.rd_rev
+    assert c.ad == c.ad_fwd + c.ad_rev
