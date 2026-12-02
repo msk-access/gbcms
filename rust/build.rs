@@ -49,4 +49,22 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=GBCMS_BUILD_COMMIT={commit}");
+    test_rpath();
+}
+
+/// A test binary links libpython (the crate does not enable pyo3's `extension-module`
+/// feature). A Python whose library has an `@rpath` install name (conda, uv) or lives in no
+/// system folder would not load it at run time, so the test binaries get an rpath to the
+/// Python's library folder. maturin's build of the extension sets
+/// `PYO3_BUILD_EXTENSION_MODULE`, and then this adds nothing, so the wheel's library carries
+/// no such path.
+fn test_rpath() {
+    println!("cargo:rerun-if-env-changed=PYO3_BUILD_EXTENSION_MODULE");
+    if std::env::var_os("PYO3_BUILD_EXTENSION_MODULE").is_some() {
+        return;
+    }
+    let config = pyo3_build_config::get();
+    if let (true, Some(dir)) = (config.shared(), config.lib_dir()) {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+    }
 }

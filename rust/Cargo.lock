@@ -689,6 +689,7 @@ dependencies = [
  "log",
  "parquet",
  "pyo3",
+ "pyo3-build-config",
  "pyo3-log",
  "rayon",
  "rust-htslib",
