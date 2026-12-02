@@ -31,7 +31,7 @@
             body[data-md-color-scheme="slate"] .gslide-title { color: var(--md-default-fg-color); }
             body[data-md-color-scheme="slate"] .gslide-desc { color: var(--md-default-fg-color); }
         </style><meta name="panzoom-theme" content="material">
-<meta name="panzoom-data" content='{"selectors": [".d2", ".mermaid"], "initial_zoom_level": 1.0}'> </head>
+<meta name="panzoom-data" content='{"selectors": [".mermaid", ".d2"], "initial_zoom_level": 1.0}'> </head>
 <body data-md-color-accent="custom" data-md-color-primary="custom" data-md-color-scheme="default" dir="ltr">
 <input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox">
 <input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox">
@@ -813,6 +813,16 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">¶</a></h3>
 <ul>
+<li>Under the sequence judge, a copy of a read that differs from it only in an input the call reads
+  (base qualities, <abbr title="Mapping Quality - Confidence score for read alignment">MAPQ</abbr>, the AS, XS, NM or YO tags, TLEN, the mate's contig) gets its own call
+  (RJ-37, #335). The judge kept each record's call per row under a key of its name, flags,
+  position, <abbr title="Compact Idiosyncratic Gapped Alignment Report - BAM alignment operation string">CIGAR</abbr> and bases, so such a copy took the first copy's call while the thread's cache
+  budget had room, and its own call when the budget was full: a count could depend on memory. That
+  map is gone, and every cache left is pure, so the budget changes time and memory only. No such
+  copy is in the local regression sets or in 19 production DNA BAMs; exact copies (HG002) count as
+  before. Every regression arm counts as before (0 differences in every field and log), in the same time and memory. <code>--trace</code> writes the per-read judge lines once per exact copy, and the
+  <code>GBCMS_JUDGE_CACHE_TRACE</code> line no longer counts the map's entries. Plan:
+  <code>docs/harness/plans/335-source-fixes.md</code>.</li>
 <li>The sequence judge's fit rule (RJ-29) no longer reads a realigner's placeholder tags as the
   aligner's doubt. ABRA2 never writes AS or XS, so a read it places after <abbr title="Burrows-Wheeler Aligner - Standard short-read DNA aligner (mem/aln)">BWA</abbr> left it unmapped keeps
   <abbr title="Burrows-Wheeler Aligner - Standard short-read DNA aligner (mem/aln)">BWA</abbr>'s unmapped placeholder <code>AS:i:0 XS:i:0</code> and met XS &gt;= AS as 0 &gt;= 0. Such a read (ABRA2's <code>YO</code>
@@ -5559,7 +5569,6 @@ Built with <a href="https://antigravity.google/">Antigravity</a> |
 </div>
 <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.sections", "navigation.expand", "navigation.top", "navigation.indexes", "navigation.path", "toc.follow", "content.code.copy", "content.code.annotate", "search.suggest", "search.highlight"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "stable", "provider": "mike"}}</script>
 <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-<script src="../../js/print-site.js"></script>
 <script src="../../js/timeago.min.js"></script>
 <script src="../../js/timeago_mkdocs_material.js"></script>
 <script src="../../javascripts/mathjax.js"></script>
