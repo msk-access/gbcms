@@ -24,13 +24,13 @@ jobs:
       fail-fast: false
       matrix:
         # The ends of the supported range (3.10 with every runtime dependency at its
-        # declared floor, so the floors stay true; 3.14), the Docker image's 3.11, and
-        # macOS. The monthly latest-deps workflow runs every version.
+        # declared floor, so the floors stay true; 3.14) and the Docker image's 3.11.
+        # The macOS leg is the `test-macos` job below. The monthly latest-deps workflow
+        # runs every version.
         include:
           - {os: ubuntu-latest, python-version: '3.10', floors: true}
           - {os: ubuntu-latest, python-version: '3.11'}
           - {os: ubuntu-latest, python-version: '3.14'}
-          - {os: macos-latest, python-version: '3.12'}
 
     steps:
       - name: Checkout code
@@ -42,7 +42,6 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install system dependencies (Ubuntu)
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -65,11 +64,6 @@ jobs:
             git \
             autoconf \
             samtools
-
-      - name: Install system dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install htslib samtools autoconf automake
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -109,7 +103,7 @@ jobs:
           pytest --cov=gbcms --cov-report=xml --cov-report=term-missing -v
 
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        if: matrix.python-version == '3.11'
         uses: codecov/codecov-action@v4
         # A Codecov outage must not fail the tests' job: fail_ci_if_error covers
         # upload errors, but the action can crash before it applies (a TLS
@@ -120,6 +114,52 @@ jobs:
           flags: unittests
           name: codecov-umbrella
           fail_ci_if_error: false
+
+  test-macos:
+    name: test (macos-latest, 3.12)
+    # Development happens on Apple silicon, and the macOS wheel is a release artifact,
+    # so this leg runs on a pull request into main (a release or hotfix) and by hand. The
+    # hosted macOS runners have failed to start with no fault in the code, so a
+    # pull request into develop does not wait on them.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies (macOS)
+        run: |
+          brew install htslib samtools autoconf automake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+
+      - name: Install package and test basic functionality
+        run: |
+          # Install maturin to build the unified Python+Rust package
+          uv pip install --system maturin
+
+          # Build wheel and install (works without virtualenv)
+          maturin build --release --out dist
+          uv pip install --system --group test
+          uv pip install --system dist/*.whl
+          python -m pip check
+          python -m pip list --format=freeze | grep -i -E '^(pysam|typer|click|rich|pydantic|polars)=='
+          gbcms --help
+
+      - name: Run tests with coverage
+        run: |
+          pytest --cov=gbcms --cov-report=xml --cov-report=term-missing -v
 
   lint:
     runs-on: ubuntu-latest
@@ -181,23 +221,39 @@ jobs:
 
   rust-test:
     name: Rust unit tests (cargo test)
-    # Runs on macOS deliberately: this pyo3 `extension-module` crate links `cargo test`
-    # binaries the way the shipped extension does, and on Linux the test binary can't
-    # resolve the Python symbols (no libpython host at link time), so the ~210 Rust
-    # `#[cfg(test)]` unit tests run here. The ARM runner also exercises the Neon COITree
-    # backend the annotation index uses. (Linux compilation is covered by the maturin builds
-    # in the `test`/`docker-test` jobs; the binning-invariance checks are Python-level —
-    # helpers.count_checked and tests/test_binning_invariance.py — and run under pytest in
-    # the `test` job, beside the bin-builder property test here.)
-    runs-on: macos-latest
+    # Linux: the extension crate does not enable pyo3's `extension-module` feature (maturin
+    # sets PYO3_BUILD_EXTENSION_MODULE for the shipped wheel instead), so the test binary
+    # links libpython like any program. setup-python provides a shared libpython; the test
+    # binary finds it through the rpath rust/build.rs adds, and LD_LIBRARY_PATH names the
+    # same folder as a second way. (The binning-invariance checks are
+    # Python-level (helpers.count_checked and tests/test_binning_invariance.py) and run
+    # under pytest in the `test` job, beside the bin-builder property test here.)
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Install htslib (rust-htslib build dependency)
+      - name: Set up Python (the libpython the test binary links)
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies (rust-htslib build dependencies)
         run: |
-          brew install htslib autoconf automake
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            zlib1g-dev \
+            libbz2-dev \
+            liblzma-dev \
+            libcurl4-openssl-dev \
+            libssl-dev \
+            clang \
+            libclang-dev \
+            cmake \
+            autoconf \
+            automake
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -207,11 +263,14 @@ jobs:
         with:
           workspaces: rust
 
-      # The ~210 Rust unit tests (mFSD stats, GTF line grammar, thread-budget guard,
-      # alignment/CIGAR, WFA, contig normalization, bin geometry, …) — logic not reached
+      # The Rust unit tests (mFSD stats, GTF line grammar, thread-budget guard,
+      # alignment/CIGAR, WFA, contig normalization, bin geometry, ...) -- logic not reached
       # through the Python FFI tests.
       - name: Cargo test (Rust unit tests)
+        env:
+          PYO3_PYTHON: python
         run: |
+          export LD_LIBRARY_PATH="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'):${LD_LIBRARY_PATH:-}"
           cd rust && cargo test
 
   docker-test:

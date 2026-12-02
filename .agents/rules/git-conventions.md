@@ -74,6 +74,12 @@ An issue's comments are its working record; the repo is what agents read.
   tracking issue with every ticket under it. `gh issue create --parent N` for a new issue;
   `gh issue edit N --parent P` or `--add-sub-issue` for an existing one (gh 2.9x or newer).
 
+## CI
+
+PR CI runs on Linux. The macOS jobs run on PRs into `main` and by hand (decided 2026-12-02). Run the
+Wheels workflow by hand on a PR that changes the engine's maths or the order of its floating-point
+steps, before the merge: it checks that the Mac and Linux write the same bytes.
+
 ## Merging
 
 The repository disallows GitHub auto-merge. Merge only when the operator asks (2026-10-26: "Use gh

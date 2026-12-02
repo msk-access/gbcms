@@ -11,7 +11,10 @@ crate-type = ["cdylib"]
 [dependencies]
 # abi3-py310: the extension uses only the stable ABI (PEP 384, Python 3.10 and newer), so
 # one wheel per platform serves every CPython from 3.10 on (pyproject.toml requires-python).
-pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
+# No `extension-module` feature (PyO3 deprecated it): maturin 1.9.4 and newer set
+# PYO3_BUILD_EXTENSION_MODULE when it builds the extension, so the wheel's library does not
+# link libpython, and a plain `cargo test` links libpython like any test binary, on Linux too.
+pyo3 = { version = "0.29", features = ["abi3-py310"] }
 # No `curl` feature (a default one): htslib's remote files (http, https, s3, gcs) are not
 # used, because the CLI only takes paths that exist. The feature pulls libcurl and, on
 # Linux, OpenSSL 3 (curl 8 refuses OpenSSL 1.1.1) into every build, which a wheel for
@@ -45,6 +48,10 @@ flate2 = { version = "1", features = ["zlib-rs"] }
 # ── P4a: GTF-informed splice mask (v5.0.0) ─────────────────────────────────
 # COITree: cache-oblivious interval tree for O(n+m) exon overlap queries.
 coitrees = "0.4"
+
+[build-dependencies]
+# build.rs reads the Python the crate links, to give the test binaries an rpath to its libpython.
+pyo3-build-config = "0.29"
 
 # Whole-program optimisation, one code unit. No panic = "abort", no target-cpu and no
 # fast-math: floating-point results stay as they were.

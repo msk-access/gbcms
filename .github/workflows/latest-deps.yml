@@ -77,8 +77,8 @@ jobs:
 
   rust:
     name: Rust unit tests (compatible updates)
-    # macOS: the extension-module crate links its test binaries the way the shipped
-    # extension does, which Linux cannot (see test.yml's rust-test job).
+    # macOS, as the monthly check on the platform developers use (test.yml's rust-test
+    # job runs the same tests on Linux for every pull request).
     runs-on: macos-latest
 
     steps:

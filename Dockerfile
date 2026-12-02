@@ -45,7 +45,7 @@ ENV CARGO_NET_RETRY=10 \
     CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 # Install maturin with patchelf support
-RUN pip install --no-cache-dir "maturin[patchelf]"
+RUN pip install --no-cache-dir "maturin[patchelf]>=1.9.4"
 
 # Copy project files (selective copy for better layer caching)
 COPY pyproject.toml README.md LICENSE ./

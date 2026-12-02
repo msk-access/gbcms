@@ -9,7 +9,8 @@ dependencies afresh at every build and CI never ran it.
 
 Contracts:
 - the floors are the measured minimums, and a PR CI leg installs them;
-- PR CI covers the ends (3.10 at the floors, 3.14), the image's 3.11 and macOS;
+- PR CI covers the ends (3.10 at the floors, 3.14) and the image's 3.11 (macOS runs on PRs
+  into main and by hand: tests/test_pr_ci_linux_contract.py);
 - one dev list: PEP 735 groups, `test` inside `dev`;
 - a monthly job runs the latest releases on 3.10-3.14 and opens one issue on failure;
 - the image installs a hash-pinned lock, checks it, and CI runs the image;
@@ -138,7 +139,6 @@ def test_pr_ci_covers_the_ends_the_image_and_the_floors():
         ("ubuntu-latest", "3.10", True),
         ("ubuntu-latest", "3.11", False),
         ("ubuntu-latest", "3.14", False),
-        ("macos-latest", "3.12", False),
     }
     runs = _runs(job)
     assert "--resolution lowest-direct" in runs and "matrix.floors" in yaml.safe_dump(job)
