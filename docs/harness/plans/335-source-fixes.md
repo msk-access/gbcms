@@ -5,7 +5,7 @@ make a plan accordingly, review it and then fix things based on the review"; "th
 second review: "Accept all defaults") · plan-first (`plan-first.md`); decision protocol
 (`.agents/rules/decision-protocol.md`) · base develop 6ffde565 · found in #335 phase 2 (`335-phase2.md`:
 S5's review, finding 1; S3b's design stop)
-Reviews: 2 (this page, Fable, twice) · New count conditions: 0 · Builds: 0 · HPC batches: 1 (M7)
+Reviews: 2 (this page, Fable, twice) · New count conditions: 0 · Builds: 3 (`a7`, `f2a`, `f2b`) · HPC batches: 2 (M7, M9)
 (testing is counted, not capped)
 
 ## 1. The class
@@ -89,7 +89,7 @@ is not touched (no allele is inferred; a broken file is refused, not mended).
 | The caches outside the judge (Opus audit, `scratchpad/speed2/caches/audit.md`; 24 caches) | 23 pure; **1 impure: the spliced cache** (`carrier.rs:192-198`, used at `1542-1609`), RNA only. Its key (position, REF, ALT, splice segments) leaves out the caller's layout (masks, background, other alleles, read direction), and one cache per row (`engine.rs:1287`) serves both the row's rules and the decomposed twin's rules (`engine.rs:1385-1390`, which bring their own guard). Probe (rerun 2026-11-17): the twin's read is ALT with a fresh cache and neither once a co-listed sibling with the twin's alleles filled it under the row's rules; the reverse order flips the sibling from neither to ALT. No budget decides it: the call order does. Run at the read-call level; the engine path is traced in code, not run end to end |
 | M9 (HPC, job 11694480, 2026-11-17, 1 h 2 min): the M7 BAMs in whole | all 29 production BAMs pass the whole-file order pass (htslib's own rule through `samtools index -o /dev/null`; nothing written); over the 33 row sets, 124,813 fetches (IMPACT 54,450, ACCESS 26,392, FORTE 43,971): check (d) fired 0 times, A7 0 times, narrow and wide fetches equal. Writers by @PG: IMPACT Picard MarkDuplicates then GATK (htsjdk), ACCESS bwa and ABRA2, FORTE STAR: the whole-file pass covers the htsjdk-written IMPACT files that §7's proof does not |
 | M10 (local): A1 and A7, prototype on S5 (`a7.patch`, sha256 7af7947d; frozen `src_a7`; `GBCMS_ORDER_CHECK` = `a7` (default), `a1` or `off`, measurement only) | 597 Rust tests pass, clippy clean. Per file (60 BAMs, 20 CRAMs and the probe files all have fewer than 10,000 records, so (c) stops every one at open). Per fetch, as if the disorder lay past record 10,000: whole-bin fetches, A1 stops 51 of 60 BAMs, A7 59 (fetches that missed: A1 0 of 223, A7 182); per-row regions, A1 37 of 60, A7 60 (A1 0 of 168, A7 153); 20 CRAMs: both stop 20 (A1 0 of 80, A7 80). A7 leaves fetches short in 14 of the 60: the moved record's new start sits in a later 16 kb index window than the record before it, so the stale index starts the fetch past it. The shuffled CRAM with the `.crai` its failed index left: only (c) stops it. False fires on sorted files: 0 for (c), A1 and A7 (12 random files, 1,949 fetches, 37,576 records; the twins; the whole S5 suite run under A7). Cost on a made-up file (one 248 Mb contig, 40,000 rows, 28,761 fetches, 1 thread): A7 reads 1.87 M records past region ends against 139 k counted, +0.5 to 0.8 s user time over A1 and off (3.4-3.9 s); (c) 2-4 ms per count call. The gate's 18 arms (2026-11-17, against S5, beside a control run of S5 under the same load): **A7 passes**, 0 differences on all 18 arms, every field and the whole logs; **A1 passes** once its RNA fill-out log arm is run alone (side by side, three gates rewrote one shared editing-site file, so A1's run loaded it twice: a harness race, fixed in `batch680.py` by writing the file only when its content changes). CPU time over all arms 1.002 of S5 for both (tier 1.014 A7, 1.011 A1; WES 1.011, 1.009; HG002 0.950, 0.943; the 1.3-1.5 on the `logs` and `multi` arms are runs of 5-7 CPU-seconds); peak memory per run median 1.001, at most 1.24. The speed measure is pf77 on HPC |
-| M11 (local, 2026-11-17): the F2-a build (`f2a_v2.patch`, sha256 0600dd4e; the review's removal on clean develop) | **gate passed**: 0 differences on all 7 judge arms (1,693 runs, every field) and in the 8 whole logs, against `s3a`. Beside a control run of `s3a` under the same load (`GBCMS_GATE_RSS=1`): CPU time 10,725 s against 10,785 s (0.994); peak memory per run, median ratio 0.995-1.011 by arm, at most 1.13 (the log arm's small runs, 302 against 267 MB); the largest peaks fall (1,267 against 1,432 MB; 1,511 against 1,614 MB). The HG002 row drawn out: open |
+| M11 (local, 2026-11-17): the F2-a build (`f2a_v2.patch`, sha256 0600dd4e; the review's removal on clean develop) | **gate passed**: 0 differences on all 7 judge arms (1,693 runs, every field) and in the 8 whole logs, against `s3a`. Beside a control run of `s3a` under the same load (`GBCMS_GATE_RSS=1`): CPU time 10,725 s against 10,785 s (0.994); peak memory per run, median ratio 0.995-1.011 by arm, at most 1.13 (the log arm's small runs, 302 against 267 MB); the largest peaks fall (1,267 against 1,432 MB; 1,511 against 1,614 MB). The HG002 row drawn out (2026-12-01, on develop 03b4376e against `f2b`, the fix's frozen build): chr2:50206884 AC>- of the short-deletion arm, whose 52 reads hold 20 pairs of exact copies (the arm's 2 rows with any copies; the most). RD 16, AD 26, DP 52, fragments 11, 15 and 30, and the MAF row byte for byte, before and after; `--trace` writes 64 judge lines where it wrote 40 |
 
 ## 4. Options
 
@@ -293,6 +293,24 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
 - 2026-11-17: M9, M10 and M11 reported (all clean: §3). D5, D6, D7, D8 and D9 have their measurements.
 - 2026-11-17: M9 submitted (job 11694480); M10 (Opus) and M11 running. The cache audit (Opus) found the
   spliced cache impure (RNA rules path): D9 is new.
+- 2026-12-01: B (F2-a) built on its own branch `fix/335-verdict-map` from develop 03b4376e (worktree
+  `.claude/worktrees/335-f2a`), after RJ-36 (#447): `f2a_v2.patch` applied, its one hunk that RJ-36 moved
+  placed by hand; the comments at the call (`decide.rs`, the per-transcript reuse) and in the budget test
+  rewritten; the unused import dropped. The two existing tests change as D6 named them (one removed, one loses
+  its `drop_view` part). New tests (§7, tests for B): the F2 case at the call (4 pairs of copies that differ in
+  the ALT base's quality, XS or MAPQ: the second copy's call is its call alone at no limit, 0 bytes and 128 MB)
+  and at the row (AD 13 at every budget at `--min-baseq` 10, 20 and 30, AD 14 at 0), both failing on develop;
+  the garbage test (garbage in every reused array of the judge's workspaces and kept values at the start of
+  each programme: every verdict and site on 40 random sites unchanged; a control that writes the garbage after
+  the programme fails, so the test is live). 579 Rust tests pass, clippy clean. The gate against develop
+  03b4376e (build `f2b`, the patch frozen on clean develop; all 18 arms, 3,521 runs): **0 differences** in
+  every field and every whole log. Time and peak memory beside a control run of develop under the same load
+  (`GBCMS_GATE_RSS=1`, `perf/f2a/rss_compare.py`): CPU time 11,882 s against 12,200 s (0.974); runs of 5
+  CPU-seconds or more, median ratio 0.955, at most 1.095; peak memory per run, median ratio 0.995, at most
+  1.41 (a 152 MB run at 214 MB); the largest peak 1,771 against 1,811 MB. The rules arm, where the judge does
+  not run, shows the same spread (CPU 0.911; peak memory 0.68-1.24 per run), so these differences are the
+  noise of two lanes on one machine: no change in time or memory is measured.
+  The HG002 row: §3, M11. No push and no PR until the work is sure.
 
 ## 11. Cost log
 

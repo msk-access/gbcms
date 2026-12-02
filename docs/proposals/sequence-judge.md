@@ -718,6 +718,13 @@ placement, bases). Cost within 2× develop. The HPC gate.
      the changes its reads span (once each, when kept; past the budget a read's set is laid for
      it alone and counted with the read's programmes while they are kept). `GBCMS_JUDGE_BUDGET_MB` sets the budget for measurement only
      (`none`: no limit); `GBCMS_JUDGE_CACHE_TRACE=1` traces each row's cache at its end.
+     From 6.8.0 a row keeps no call per record: the map of calls keyed on a record's name, flags,
+     position, CIGAR and bases is gone, because the call also reads inputs that key left out
+     (qualities, MAPQ, the AS, XS, NM and YO tags, TLEN, the mate's contig), so a copy of a record
+     took the first copy's call only while the budget had room (decided 2026-11-18; RJ-37). A read
+     alike in every input the judge reads still gets its verdict from the judged cache, and the
+     trace line no longer counts that map's entries. The caches left are pure: which entries the
+     budget holds changes time and memory, never an output, a `--verbose` line or an error.
    - **Count-neutral.** A test judges a deletion's reads with no limit, with nothing cached and
      with budgets that close the caches part way: every call is the same. On every arm the
      build at its budget and at 0 (nothing cached) gives byte-identical MAFs and read calls to

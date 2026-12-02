@@ -582,6 +582,50 @@ pub(crate) fn free_pool() {
     POOL.with(|p| p.borrow_mut().clear());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: where not 0, the state of a generator whose garbage [`poison`] and
+    /// `score`'s kept values take at the start of each programme; and the values it wrote.
+    pub(crate) static POISON: std::cell::Cell<(u64, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Tests only: the next garbage word, where [`POISON`] is set.
+#[cfg(test)]
+pub(crate) fn garbage() -> Option<u64> {
+    POISON.with(|p| {
+        let (x, n) = p.get();
+        (x != 0).then(|| {
+            let x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            p.set((x, n + 1));
+            x >> 33
+        })
+    })
+}
+
+/// Tests only: `ws`'s reused arrays filled with garbage (their lengths kept), where
+/// [`POISON`] is set: the values, the read's leftover costs, the predecessor columns, the
+/// traceback bits, the best ends, the snapshot, the edge search's stack and columns, and
+/// marks of earlier edge searches (a mark of the next search is never garbage). A cell read
+/// before the programme writes it shows as another score, path or call.
+#[cfg(test)]
+fn poison(ws: &mut Workspace) {
+    if garbage().is_none() {
+        return;
+    }
+    let g = || garbage().unwrap_or(0);
+    for v in [&mut ws.a, &mut ws.e, &mut ws.f, &mut ws.lead, &mut ws.col.diag, &mut ws.col.en] {
+        v.iter_mut().for_each(|c| *c = (g() % 2_001) as i32 - 1_000);
+    }
+    for v in [&mut ws.touched, &mut ws.dir, &mut ws.dpred, &mut ws.epred] {
+        v.iter_mut().for_each(|c| *c = g() as u8);
+    }
+    let stale = (u64::from(ws.mark_gen) + 1) << 4;
+    ws.marks.iter_mut().for_each(|c| *c = (g() % stale) as u32);
+    ws.ends.iter_mut().chain(ws.interiors.iter_mut()).for_each(|c| *c = (g() as u32, g() as u32));
+    ws.stack.iter_mut().for_each(|c| *c = (g() as u32, g() as u32, g() as u8));
+    ws.snap = ((g() % 2_001) as i32 - 1_000, (0..g() % 8).map(|_| (g() as u32, g() as u32)).collect());
+}
+
 impl Workspace {
     /// The bytes it holds on the heap (its capacities).
     fn heap_bytes(&self) -> usize {
@@ -1417,6 +1461,8 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
     let mut out: Vec<Option<(i32, Option<i64>)>> = vec![None; k];
     for ws in wss.iter_mut() {
         ws.last = None;
+        #[cfg(test)]
+        poison(ws);
     }
     if read.seq.is_empty() {
         return vec![(0, None); k];
@@ -1483,6 +1529,8 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
 /// programme), which [`path`] traces in.
 pub(crate) fn decided<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mut Workspace) -> (i32, Option<i64>) {
     ws.last = None;
+    #[cfg(test)]
+    poison(ws);
     if read.seq.is_empty() {
         return (0, None);
     }

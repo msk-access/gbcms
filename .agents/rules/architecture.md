@@ -56,7 +56,7 @@ gbcms/
 │       │   ├── parquet_writer.rs # Arrow/ZSTD native Parquet
 │       │   ├── fragment.rs      # Re-export shim for shared::fragment
 │       │   └── judge/           # The sequence judge, opt-in (--read-judge sequence, #304)
-│       │       ├── mod.rs       # site_for (a row's site), found indels, per-row verdict caches
+│       │       ├── mod.rs       # site_for (a row's site), found indels, per-row caches (views, judged reads, scored programmes)
 │       │       ├── haplotypes.rs # Site: its states and contexts, the rules that admit them
 │       │       ├── graph.rs     # The graph scorer: one programme per site state
 │       │       ├── score.rs     # Per-haplotype affine aligner (the alignments a call is read on)

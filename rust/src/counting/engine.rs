@@ -6671,4 +6671,76 @@ mod tests {
         }
         assert!(counted_tx > 100 && edges_seen > 100, "{counted_tx} rows counted per transcript, {edges_seen} with edges");
     }
+
+    /// An SNV row under the sequence judge: 12 REF reads, 12 carriers and two copies of one
+    /// more carrier (name, flags, position, CIGAR and bases alike; the second copy's quality at
+    /// the ALT base is 5). Its AD, counts and observations under the thread's `budget` (`None`:
+    /// no limit) at `min_baseq`.
+    fn copies_counted(budget: Option<usize>, min_baseq: u8) -> (u32, String, String) {
+        use crate::counting::judge::BUDGET_FOR_TESTS;
+        let ctx = reference(&mut Lcg::new(77), 900);
+        let at = 450usize;
+        let alt = if ctx[at] == b'A' { b'C' } else { b'A' };
+        let mut hap = ctx.clone();
+        hap[at] = alt;
+        let mut v = build_variant(at as i64, std::str::from_utf8(&ctx[at..=at]).unwrap(), std::str::from_utf8(&[alt]).unwrap());
+        v.event_ref = Some((0, String::from_utf8(ctx.clone()).unwrap()));
+        let read = |name: &str, src: &[u8], start: usize, quals: &[u8]| {
+            let mut rec = Record::new();
+            rec.set(name.as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &src[start..start + 100], quals);
+            rec.set_pos(start as i64);
+            rec.set_tid(0);
+            rec.set_mapq(60);
+            rec.set_flags(0);
+            rec
+        };
+        let mut reads = Vec::new();
+        for k in 0..12usize {
+            reads.push(read(&format!("ref{k}"), &ctx, 380 + k * 5, &[30; 100]));
+            reads.push(read(&format!("alt{k}"), &hap, 382 + k * 5, &[30; 100]));
+        }
+        let start = 420usize;
+        let mut low = vec![30u8; 100];
+        low[at - start] = 5;
+        reads.push(read("copy", &hap, start, &[30; 100]));
+        reads.push(read("copy", &hap, start, &low));
+        reads.sort_by_key(Record::pos);
+        let tag = format!("copies-{}-{min_baseq}", budget.map_or_else(|| "none".to_string(), |b| b.to_string()));
+        let path = temp_fasta(&tag, &ctx);
+        let fasta = crate::normalize::fasta::CachedFasta::open(path.to_str().unwrap()).expect("the FASTA");
+        BUDGET_FOR_TESTS.with(|b| b.set(Some(budget)));
+        let cache = ReadCache::new(reads);
+        let counted = |r: &Record| !(r.is_secondary() || r.is_supplementary()) && r.mapq() >= 1;
+        let haps = row_haplotypes(&cache, &v, Some(&fasta), false, &None, min_baseq, counted);
+        let rules = carrier::ReadRules { judge: judge::ReadJudge::Haplotype, haplotypes: Some(&haps), ..carrier::ReadRules::DNA };
+        let (counts, mut obs) = count_variant_from_cache(
+            &cache, &v, &[], 1, min_baseq, false, false, 10, &AlignmentBackend::SmithWaterman, false, None, "dna", false,
+            rna::Strandedness::Unstranded, false, &None, &None, false, true, 0, &rules,
+        )
+        .expect("counts");
+        drop(haps);
+        BUDGET_FOR_TESTS.with(|b| b.set(None));
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(path.with_extension("fa.fai")).ok();
+        assert_counts_hold(&counts);
+        obs.sort_by_key(|o| (o.molecule_hash, o.allele, o.best_qual, o.min_mapq));
+        (counts.ad, format!("{counts:?}"), format!("{obs:?}"))
+    }
+
+    #[test]
+    fn a_reads_copy_with_another_quality_gets_its_own_call_under_every_budget() {
+        // The judge keeps no call per record (decided 2026-11-18): a copy of a read that differs
+        // from it only in a quality is judged on its own bases and qualities. The counts and
+        // observations are the same with no limit, with nothing cached (0 bytes) and at the
+        // default 128 MB, at every --min-baseq; the copy is ALT only where its quality 5 reaches
+        // --min-baseq. (Before, a copy took the first copy's call while the thread's budget had
+        // room: AD 14 at --min-baseq 20 with room, AD 13 at 0 bytes.)
+        for min_baseq in [0u8, 10, 20, 30] {
+            let runs: Vec<_> = [None, Some(0), Some(128 << 20)].into_iter().map(|b| copies_counted(b, min_baseq)).collect();
+            for run in &runs[1..] {
+                assert_eq!(run, &runs[0], "--min-baseq {min_baseq}");
+            }
+            assert_eq!(runs[0].0, if min_baseq <= 5 { 14 } else { 13 }, "--min-baseq {min_baseq}");
+        }
+    }
 }

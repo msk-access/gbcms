@@ -1402,19 +1402,6 @@ pub(crate) fn read_view(record: &Record, quals: &[u8], min_baseq: u8, rules: &Re
     ReadView::new(&seq, quals, record.pos(), &cigar, readable, min_baseq).map(|v| v.named(record.qname()).tagged(tags))
 }
 
-/// A record's identity at one row ([`super::ReadKey`]): its name, flags and position, and its
-/// packed CIGAR words (each as its four little-endian bytes) followed by its packed bases, both
-/// copied from the record as stored (neither is decoded), into one list sized to hold them.
-fn record_key(record: &Record) -> super::ReadKey {
-    let (cigar, seq) = (record.raw_cigar(), record.seq().encoded);
-    let mut bytes = Vec::with_capacity(cigar.len() * 4 + seq.len());
-    for op in cigar {
-        bytes.extend_from_slice(&op.to_le_bytes());
-    }
-    bytes.extend_from_slice(seq);
-    (record.qname().to_vec(), record.flags(), record.pos(), bytes)
-}
-
 /// The haplotype judge's call for one read at `variant` (after the splice-skip triage),
 /// as the engine counts it:
 /// - ALT / REF: `is_alt` / `is_ref`, with `qual` the lowest quality among the bases
@@ -1430,8 +1417,11 @@ fn record_key(record: &Record) -> super::ReadKey {
 /// only where its alignment to the haplotype it was called on holds the anchor there
 /// (an insertion's carrier whose clip holds inserted bases alone does not, nor a read
 /// starting inside a deletion's bases): `clip_admissible` where its soft clip is read
-/// (the engine admits it in DNA), else `read_from_right`. The verdict is kept per read,
-/// so the per-transcript counts and ASJD reuse the main counts' call.
+/// (the engine admits it in DNA), else `read_from_right`. No call is kept per record: each
+/// call reads the record's own view, and a read alike to one judged at this row gets that
+/// read's verdict through the judged map, whose key holds every input the judge reads. So a
+/// second call on a record (the per-transcript counts and ASJD, when the judge reads RNA)
+/// judges it again.
 pub(crate) fn classify(record: &Record, variant: &Variant, quals: &[u8], min_baseq: u8, rules: &ReadRules) -> ClassifyResult {
     let depth = || ClassifyResult { uninformative: true, ..ClassifyResult::neither(PHASE) };
     if record.seq_len() == 0 || quals.len() < record.seq_len() {
@@ -1444,12 +1434,6 @@ pub(crate) fn classify(record: &Record, variant: &Variant, quals: &[u8], min_bas
     let Some(site) = haplotypes.get(variant, rules) else {
         return depth();
     };
-    let key = record_key(record);
-    if let Some(kept) = haplotypes.verdict(&key) {
-        // the verdicts are kept for good: no later call on this record reads its view
-        haplotypes.drop_view(record);
-        return kept;
-    }
     let (start, end) = (record.pos(), ref_end(record));
     let overlaps_anchor = start <= variant.pos && end > variant.pos;
     // the view the site was built from for this record, else read now: one view per record per row
@@ -1655,9 +1639,7 @@ pub(crate) fn classify(record: &Record, variant: &Variant, quals: &[u8], min_bas
         }
         _ => out,
     };
-    let out = mark(out, record, variant);
-    haplotypes.keep_verdict(key, out);
-    out
+    mark(out, record, variant)
 }
 
 /// The co-listed rows holding `variant`'s change (`super::listed_holders`) among the site's
@@ -1747,7 +1729,7 @@ mod tests {
         // The thread's budget closes a row's caches once work space and caches reach it, and
         // the row's later reads are judged afresh. A 5-base deletion's reads: carriers and
         // REF's, at seven starts, three quality patterns, each under its own name (so reads
-        // alike in all but the name meet the verdict cache, and alike in bases and placement
+        // alike in all but the name meet the judged cache, and alike in bases and placement
         // the scored one). With no limit, with nothing cached (0 bytes) and with budgets that
         // close the caches part way, every read's call is the same.
         use super::super::BUDGET_FOR_TESTS;
@@ -2095,45 +2077,6 @@ mod tests {
         assert!(scorings > 2_000 && examined > 4_000 && walked_alone > 500 && skipped > 200 && inserted > 300, "{scorings} scorings, {examined} examined, {walked_alone} paths alone, {skipped} skipping bases, {inserted} inserting");
     }
 
-    /// develop's record key: its lists built apart and joined.
-    fn key_develop(record: &Record) -> super::super::ReadKey {
-        (
-            record.qname().to_vec(),
-            record.flags(),
-            record.pos(),
-            [record.raw_cigar().iter().flat_map(|op| op.to_le_bytes()).collect::<Vec<u8>>(), record.seq().encoded.to_vec()].concat(),
-        )
-    }
-
-    #[test]
-    fn a_records_key_is_develops_in_its_bytes_and_its_capacity() {
-        // Random records (every op code 0 to 8, clips, splices, pairs), some with an op code past 8
-        // in their CIGAR, some with no bases: the key built in one list holds develop's bytes, and
-        // the capacities the verdict cache charges to the thread's budget are develop's. Neither
-        // decodes the CIGAR, so neither stops.
-        use crate::shared::bam_utils::oracle::{pair, random_cigar, record, unknown_op, Lcg};
-        let mut rng = Lcg::new(0x5eed_3a05);
-        let mut unreadable = 0;
-        for i in 0..5_000 {
-            let (cigar, pos) = (random_cigar(&mut rng), rng.below(10_000) as i64);
-            let mut rec = record(&mut rng, format!("read{i}").as_bytes(), cigar, pos);
-            if rng.chance(1, 20) {
-                let (name, cigar) = (rec.qname().to_vec(), rec.cigar().take());
-                rec.set(&name, Some(&cigar), &[], &[]);
-            }
-            if rng.chance(1, 2) {
-                pair(&mut rng, &mut rec);
-            }
-            if rng.chance(1, 3) {
-                unreadable += usize::from(unknown_op(&mut rng, &mut rec));
-            }
-            let (ours, theirs) = (record_key(&rec), key_develop(&rec));
-            assert_eq!(ours, theirs, "record {i}");
-            assert_eq!((ours.0.capacity(), ours.3.capacity()), (theirs.0.capacity(), theirs.3.capacity()), "record {i}");
-        }
-        assert!(unreadable > 1_000, "{unreadable} unreadable");
-    }
-
     #[test]
     fn a_record_whose_cigar_cannot_be_read_stops_the_rows_calls_where_the_decoder_stops() {
         // A row's reads called in order, some with an op code past 8 in their CIGAR: the calls
@@ -2179,5 +2122,106 @@ mod tests {
             });
         }
         assert!(stops > 50 && called > 1_000, "{stops} stopped, {called} called");
+    }
+
+    #[test]
+    fn a_second_copy_of_a_read_is_called_as_if_judged_alone_under_every_budget() {
+        // Two copies of one read meet an SNV row's call in turn: the same name, flags, position,
+        // CIGAR and bases, but another value in a field the call reads (the quality at the ALT
+        // base, the XS tag, MAPQ). The second copy's call is its call judged alone, with no
+        // limit, with nothing cached (0 bytes) and at 128 MB: no call is kept per record
+        // (decided 2026-11-18).
+        use super::super::BUDGET_FOR_TESTS;
+        use rust_htslib::bam::record::Aux;
+        let c = random_seq(600, 61);
+        let other = |b: u8| if b == b'A' { b'C' } else { b'A' };
+        let x = row(301, &(c[300] as char).to_string(), &(other(c[300]) as char).to_string());
+        let h = applied(&c, &x);
+        let s = site(&c, &x, &[], 100);
+        let v = variant(&x);
+        let start = 250usize;
+        let make = |seq: &[u8], quals: &[u8], mapq: u8, as_: i32, xs: i32| {
+            let mut rec = Record::new();
+            rec.set(b"dup", Some(&CigarString(vec![Cigar::Match(100)])), seq, quals);
+            rec.set_pos(start as i64);
+            rec.set_flags(0);
+            rec.set_mapq(mapq);
+            rec.push_aux(b"AS", Aux::I32(as_)).unwrap();
+            rec.push_aux(b"XS", Aux::I32(xs)).unwrap();
+            rec.push_aux(b"NM", Aux::I32(1)).unwrap();
+            rec
+        };
+        let at = 300 - start;
+        let alt_seq = h[start..start + 100].to_vec();
+        let (mut low, mut q25) = (vec![30u8; 100], vec![30u8; 100]);
+        (low[at], q25[at]) = (5, 25);
+        // a carrier with 12 errors away from X: it fits no candidate
+        let mut bad = alt_seq.clone();
+        for k in [3usize, 8, 13, 18, 23, 28, 70, 75, 80, 85, 90, 95] {
+            bad[k] = other(bad[k]);
+        }
+        let cases: Vec<(&str, Record, Record)> = vec![
+            ("the ALT base's quality 30, then 5", make(&alt_seq, &[30; 100], 60, 100, 20), make(&alt_seq, &low, 60, 100, 20)),
+            ("the ALT base's quality 30, then 25", make(&alt_seq, &[30; 100], 60, 100, 20), make(&alt_seq, &q25, 60, 100, 20)),
+            ("fits none; XS below AS, then at AS", make(&bad, &[30; 100], 60, 100, 20), make(&bad, &[30; 100], 60, 100, 100)),
+            ("fits none; MAPQ 60, then 0", make(&bad, &[30; 100], 60, 100, 20), make(&bad, &[30; 100], 0, 100, 20)),
+        ];
+        let called = |budget: Option<usize>, records: &[&Record]| {
+            BUDGET_FOR_TESTS.with(|b| b.set(Some(budget)));
+            let haps = Haplotypes::new(&v, |_| Some(s.clone()));
+            let rules = ReadRules { judge: ReadJudge::Haplotype, haplotypes: Some(&haps), ..ReadRules::DNA };
+            // as text: every field of each call (`ClassifyResult` has no equality)
+            let out: Vec<String> = records.iter().map(|r| format!("{:?}", classify(r, &v, r.qual(), 20, &rules))).collect();
+            drop(haps);
+            BUDGET_FOR_TESTS.with(|b| b.set(None));
+            out
+        };
+        let mut differ = 0;
+        for (what, first, second) in &cases {
+            let alone = called(None, &[second]).remove(0);
+            differ += usize::from(called(None, &[first])[0] != alone);
+            for budget in [None, Some(0), Some(128 << 20)] {
+                let both = called(budget, &[first, second]);
+                assert_eq!(both[1], alone, "{what}, budget {budget:?}");
+            }
+        }
+        // the two copies' own calls differ in some case (quality 5 is below --min-baseq 20), so
+        // a call kept from the first copy would show
+        assert!(differ >= 1, "{differ} cases whose copies' calls differ");
+    }
+
+    #[test]
+    fn garbage_in_the_judges_reused_arrays_changes_no_call() {
+        // Each programme starts on the thread's pooled workspaces and kept values as the reads
+        // before it left them. With garbage written into every reused array at the start of each
+        // programme (`graph::POISON`), every read's verdict on random sites (X of every kind,
+        // items beside it, reads aligned through, clipped, masked, alike and nearly alike) and
+        // every site built is what it is without: no state a read leaves changes a later call,
+        // so which entries the thread's budget holds changes time and memory only.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        let verdicts = |seed: u64| {
+            graph::POISON.with(|p| p.set((seed, 0)));
+            let mut rng = Lcg::new(0x5eed_3a06);
+            let mut out = Vec::new();
+            for case in 0..40 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    for ask_anchor in [false, true] {
+                        out.push((case, i, ask_anchor, format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    }
+                }
+            }
+            (out, graph::POISON.with(|p| p.replace((0, 0)).1))
+        };
+        let (clean, none) = verdicts(0);
+        let (garbled, written) = verdicts(0x5eed_3a07);
+        assert_eq!(none, 0, "no garbage without a seed");
+        assert_eq!(clean.len(), garbled.len(), "the same sites built");
+        for (a, b) in clean.iter().zip(&garbled) {
+            assert_eq!(a, b, "case {} read {} asking the anchor {}", a.0, a.1, a.2);
+        }
+        assert!(clean.len() > 2_000 && written > 1_000_000, "{} verdicts, {written} garbage values", clean.len());
     }
 }

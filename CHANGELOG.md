@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Under the sequence judge, a copy of a read that differs from it only in an input the call reads
+  (base qualities, MAPQ, the AS, XS, NM or YO tags, TLEN, the mate's contig) gets its own call
+  (RJ-37, #335). The judge kept each record's call per row under a key of its name, flags,
+  position, CIGAR and bases, so such a copy took the first copy's call while the thread's cache
+  budget had room, and its own call when the budget was full: a count could depend on memory. That
+  map is gone, and every cache left is pure, so the budget changes time and memory only. No such
+  copy is in the local regression sets or in 19 production DNA BAMs; exact copies (HG002) count as
+  before. Every regression arm counts as before (0 differences in every field and log), in the same time and memory. `--trace` writes the per-read judge lines once per exact copy, and the
+  `GBCMS_JUDGE_CACHE_TRACE` line no longer counts the map's entries. Plan:
+  `docs/harness/plans/335-source-fixes.md`.
 - The sequence judge's fit rule (RJ-29) no longer reads a realigner's placeholder tags as the
   aligner's doubt. ABRA2 never writes AS or XS, so a read it places after BWA left it unmapped keeps
   BWA's unmapped placeholder `AS:i:0 XS:i:0` and met XS >= AS as 0 >= 0. Such a read (ABRA2's `YO`
