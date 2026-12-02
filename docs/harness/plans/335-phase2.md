@@ -2,7 +2,7 @@
 
 Status: approved 2026-11-16 (operator: "Approve as drafted": the options, the order and the budget; D2 decided (a), accept S5's log change; D3 open) · plan-first (`plan-first.md`); Stage 3 of the 6.8.0 order (`420-cycle-order.md`) ·
 base develop 473e8920 (S1 #439 and S4 #440, #441 merged) · phase 1: `335-exact-speedups.md`
-Reviews: 3 (S2's, S3a's, S5's) · New count conditions: 0 (speed changes add none) · Builds: 5 (`fin473`, `s2`, `s3a`, M4's counter build `m4`, `s5`) ·
+Reviews: 3 (S2's, S3a's, S5's) · New count conditions: 0 (speed changes add none) · Builds: 7 (`fin473`, `s2`, `s3a`, M4's counter builds `m4` and `m4b`, `s5`, the baseline `dev03b`) ·
 HPC batches: 1 (M4, with phase 1's reserved rerun of M2's two IMPACT cells) · testing is counted, not capped (operator, 2026-11-17; §5)
 
 ## 1. The class
@@ -375,6 +375,105 @@ edge-following reach, at up to 114x the cells per spliced read.
     (0.88), wall 1,001 to 908 s (0.91), peak memory 1,406 to 1,924 MB (1.37); the 13,473 data rows
     identical. The rise is N's one score table per state during `settle` (develop reused one); the budget
     counts neither. Within the operator's limit above (at most 2 times; 2026-11-16).
+- 2026-11-16 and 2026-11-17, M4, the counter build (`m4`: develop 6ffde565 plus counters,
+  `m4_final.patch` and `m4.rs`; measurement only, never merged). Added here on 2026-12-01: the results were
+  not on this page before.
+  - The counters, per programme run: the caller, the row's site type, the state's kind, the score's
+    bucket, the band step that decided it, the band's cells and rows, the cells filled and walked. Per read
+    of the read call: is its best score 0, and does the certificate at L = -6 or -8 settle its whole call
+    with no full programme. Per row: the site type and the states. The site build's parts, timed. The
+    counts go to the file that `GBCMS_M4_OUT` names; no output field and no log line changes.
+  - The counters change no output: counters on and off give identical rows (local HG002 primary arm, 1 and
+    4 threads; HPC ACCESS 20,000 x 1, 20,001 lines, and 5,000 x 9, 45,009 lines: 0 differ).
+  - HPC, judge path (Gold 6348 nodes, 4 CPUs, one run each; jobs 11572627 and 11572629):
+
+    | Cell | Counters off: wall / CPU / peak memory | Counters on | Read call's share of programme cost | Programme cost with no full programme, L = -6 / -8 | Reads with best score 0 |
+    |:--|:--|:--|--:|:--|--:|
+    | ACCESS 20,000 x 1 | 182 s / 684 s / 2,704 MB | 185 s / 715 s / 2,712 MB | 92.3% | 84.6% / 92.6% | 88.6% |
+    | ACCESS 5,000 x 9 | 248 s / 945 s / 2,859 MB | 258 s / 985 s / 2,850 MB | 88.9% | 82.8% / 91.5% | 92.3% |
+
+  - The bound check (one read in 16 scored again by the full programme): no state reached -6 in the full
+    programme while a band decided it below -6 (0 of 122,422 states at 20,000 x 1; 0 of 4,083 at 5,000 x 9).
+    The data agree with the premise of Theorem T.
+  - Inside the site build at ACCESS: the read-need test is 51.5% and 61.3% of it, the read views 31.7% and
+    21.8%.
+  - Local (this Mac, 4 threads; 9 HG002 arms and the 35-row panel): the programme cost with no full
+    programme at L = -6 is 24.3% to 70.2% per arm (the HG002 arms together, less the primary arm that the others overlap, 28.4%; the panel 35.8%). The SV
+    arm is the largest: its deletions of 50 bases or more hold 409,054 scored reads, of which 11.3% have
+    best score 0 and 2.7% are settled.
+  - M2's reserved rerun (phase 1; IMPACT on Gold 6348 nodes, build `m1prof`; jobs 11572572 and 11572577):
+    on the rules path, fetch and decode are 65.4% (20,000 x 1) and 81.5% (5,000 x 10) of CPU; on the judge
+    path, the read call is 72.7% and 56.7%, and reads with best score 0 hold 85.7% and 84.4% of the
+    judge's scoring clock.
+- 2026-11-17, S3b's design (Opus; `scratch_kept/session_e9e65c2a_20261118/speed2/s3b/DESIGN.md` in the
+  harness) stopped before code. The thread's 128 MB budget reads values that a certificate does not
+  compute: the work space of the pool, and the kept path of every state. While the verdict cache's key is
+  incomplete (F2), a changed budget choice can change a count. The fix is source fix B (F2-a: remove the
+  verdict map), decided 2026-11-18 with D7: after F2-a, a speed change may change which entries the budget
+  holds, while every output, `--verbose` line and error stays identical (`335-source-fixes.md` §8). The
+  design's narrow option N1 (the certificate in the read-need test and the found-allele check only) is
+  exact today, but it reaches only the site build's share of programme cost (7.7% at ACCESS 20,000 x 1).
+- 2026-12-01, M4 again, on develop 03b4376e: RJ-36 (#447) had changed the judge since the first run.
+  The counter build `m4b` is 03b4376e plus `perf/m4b/m4b.patch` (sha256 58ef63f9): the first build's
+  patch, with two merge fixes for RJ-36's new `rules` argument. The baseline `dev03b` is develop
+  03b4376e. Files: `plan670/perf/m4b/` in the harness.
+  - The counts do not change. On the 10 local arms, every programme run, its cost and every settled
+    share equal the 6ffde565 counts, cell for cell. Two kinds of figure move, and neither is the judge's
+    work: the reads of the bound check (one in 16, counted per thread, so the order of bins on threads
+    picks other reads), and the first reason of some unsettled reads (RJ-36's checks look at REF's
+    alignment). So the HPC numbers above hold for develop today, and M4 needs no new HPC run.
+  - The counters change no output. On every arm, develop, counters on and counters off give identical
+    MAF rows. The logs differ only in the "Command:" line, which names the program's own path, and in
+    the order of lines that 4 threads write.
+  - The bound check finds a few states on HG002 SV only, in both builds: the full band scores at L or
+    more while the deciding band is below L. At L = -6: 6 of 76,312 sampled states at SNV rows, 8 of
+    44,438 at deletions of 50 bases or more. ACCESS has none. The S3b design already takes such a
+    state's upper bound from the full band, and never takes the full band's score as the decided score
+    (DESIGN §2, the bound lesson). No figure above changes.
+  - Times and peak memory (this Mac, 4 threads, one run each, both lane slots held; not speed results).
+    Wall s / CPU s / peak MB:
+
+    | Arm (rows) | Develop `dev03b` | Counters on | Counters off |
+    |:--|:--|:--|:--|
+    | HG002 primary (680) | 3.95 / 11.64 / 165 | 3.30 / 11.73 / 165 | 3.52 / 11.23 / 161 |
+    | HG002 insertions (720) | 16.61 / 29.04 / 280 | 16.25 / 28.98 / 299 | 17.01 / 28.37 / 277 |
+    | HG002 short deletions (780) | 1.54 / 4.55 / 113 | 1.52 / 4.74 / 122 | 1.54 / 4.59 / 119 |
+    | HG002 short insertions (780) | 1.61 / 4.83 / 115 | 1.61 / 5.06 / 123 | 1.52 / 4.75 / 116 |
+    | HG002 deletions of 50+ bases (280) | 2.13 / 6.13 / 150 | 2.13 / 6.15 / 155 | 1.92 / 6.12 / 155 |
+    | HG002 delins (400) | 1.93 / 6.17 / 123 | 1.90 / 6.12 / 125 | 1.84 / 5.95 / 126 |
+    | HG002 tandem repeats (2,762) | 23.64 / 87.46 / 785 | 22.68 / 86.97 / 737 | 22.87 / 86.28 / 775 |
+    | HG002 C246 (1,346) | 4.75 / 16.65 / 274 | 4.83 / 17.17 / 273 | 4.57 / 16.21 / 270 |
+    | The panel (35) | 7.71 / 8.90 / 198 | 8.07 / 9.30 / 197 | 8.31 / 9.10 / 185 |
+    | HG002 SV (13,472) | 917 / 1,655 / 1,904 | 991 / 1,685 / 2,007 | 978 / 1,693 / 1,730 |
+
+    The first develop run on HG002 SV (908 s / 1,619 s / 2,438 MB) overlapped another session's release
+    build (all cores, about 100 s), so the table gives the rerun. S3a on HG002 SV, beside the rerun: 919 s
+    / 1,671 s / 1,867 MB. Peak memory on this arm moves from run to run (1,730 to 2,438 MB over five runs
+    of three builds); develop and S3a agree, so RJ-36 did not move it.
+  - The gate (`batch680/gate335.py`, 18 arms): the counter build `m4b`, its counters on, against develop
+    `dev03b`: 0 differences on every arm (every field of every row; the four whole logs). Beside it, for
+    information only, develop `dev03b` against `s3a` (develop dcba8a94 plus S3a, the same code as 6ffde565):
+    differences on the count arms, the rules arms included, and in the whole logs. RJ-36 (#447) is the only
+    code change between the two builds, so the next #335 builds are gated against develop 03b4376e or later.
+  - **The next step, proposed from these numbers: S3b in the read call, after source fix B.**
+    - The cells above 1.5 times the C++ tool are the deep ACCESS cells and the 9- and 10-BAM cells. At
+      ACCESS 20,000 x 1 and 5,000 x 9 the read call is 92% and 89% of programme cost, and 85% and 83%
+      of all programme cost needs no full programme at L = -6 (93% and 92% at L = -8). This confirms the
+      premise of S3b's estimate (27-44% of the judge's CPU, §3.3, §3.7).
+    - No other option reaches this cost. S3c's estimate is 6-7%. S5 cuts the fetch, which is a small part
+      of the judge path at the deep cells (§1). N1 reaches only the site build (8% and 11% of programme
+      cost at these cells).
+    - Build the certificate to L = -8, not only -6. At ACCESS 20,000 x 1 the SNV reads settle at 89%
+      (L = -6) and 97% (L = -8), but the insertion reads at 15% and 73%, and the deletion reads at 16% and
+      70%.
+    - The order: source fix B first (F2-a, decided 2026-11-18 as D6, with D7), on its own branch from
+      develop; its prototype is `src_f2a` (6ffde565 plus `f2a_v2.patch`). Then S3b under D7. S5 is built
+      and gated on 6ffde565; it lands in its own lane after source fix A (A7, decided 2026-11-18 as D5),
+      rebased on develop and gated again. S3c comes after S3b, because both change the same set-up code.
+    - HG002 SV stays slow after S3b: the certificate reaches 26% of its programme cost at L = -6. Its cost
+      is the rows with deletions of 50 bases or more (409,054 scored reads, 11.3% with best score 0) and
+      their site build (34% of its CPU). No #335 option targets this class; the speed floor's kit is IMPACT
+      and ACCESS.
 
 ## 8. Cost log
 

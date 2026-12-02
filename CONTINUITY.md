@@ -21,7 +21,8 @@ decided the same day ("yes, level ratio, max 1.5x"; "we should always aim for fa
 where the judge is more accurate and cannot reach that, its ratio stays level as rows, BAMs and depth grow, at most
 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. Today's cells reach 2.2 to 5.0.
 The #334 trial worktrees are retired: patches and an index in `d334/patches/` (`WORKTREES_RETIRED.md`).
-Next: "Next — 6.8.0" below: #335 speed (M4, S3b, S3c, S5, then pf77/pf78 with the operator's yes), #333 the RNA
+Next: "Next — 6.8.0" below: #335 speed (M4 done 2026-12-01; source fix B done 2026-12-02; S3b under way;
+S5 after fix A; S3c; then pf77/pf78 with the operator's yes), #333 the RNA
 judge (plan `docs/harness/plans/333-rna-judge.md` §7), #334 acceptance, #331 the default flip, the release.
 
 ## Resume here (2026-11-18 21:55, before a machine restart)
@@ -63,7 +64,19 @@ of every row is identical on every set, and the whole `--verbose` log too (from 
     `s2`; its PR): CPU 0.88, peak memory 1.37 on the HG002 SV judge arm, within the operator's limit
     (2026-11-16: memory may rise when time falls and accuracy holds, up to 2 times develop's peak before
     phase 2; above 1.5 times named). Builds 3 of 9, reviews 2 of 5.
-  - Next: M4 (the counter build), S3b, S3c, S5; then pf77 and pf78 on HPC (the operator's yes first).
+  - Done: M4, the counter build (`335-phase2.md` §7). HPC, 2026-11-17, ACCESS 20,000 x 1 and 5,000 x 9: the
+    read call is 92% and 89% of the judge's programme cost; 85% and 83% of all programme cost needs no full programme
+    at L = -6 (93% and 92% at L = -8); the bound check finds 0 bad states. Again on develop 03b4376e
+    (2026-12-01, local, 10 arms): RJ-36 changes none of these counts, so no new HPC run; the counters
+    change no output (MAF rows identical on every arm); the gate gives 0 differences on all 18 arms
+    (counters on, against develop `dev03b`; the next #335 builds are gated against develop 03b4376e or later).
+  - Done: source fix B (F2-a, decided 2026-11-18 as D6, with D7; register RJ-37), 2026-12-02: each copy
+    of a read gets its own call at every memory budget. The gate gives 0 differences on all 18 arms against
+    develop 03b4376e; CPU time and peak memory are unchanged within noise.
+  - Next: S3b in the read call (started 2026-12-02, on top of source fix B), its certificate built to
+    L = -8 (indel reads settle 70-73% at L = -8, 15-16% at L = -6). Proposed after it: S5 after source
+    fix A (A7, D5), rebased and gated again; S3c after S3b; then pf77 and pf78 on HPC (the operator's yes
+    first). HG002 SV (deletions of 50 bases or more) stays slow after S3b: no #335 option targets that class.
   - Measured: M5 (local shares, `plan2/measure/MEASURE.md`): the site build is 45-58% of the judge on
     HG002 and a deep panel (14% at ACCESS on HPC). M6 (pf75): one sample keeps its 4 CPUs 86-98% busy on
     the judge path, 53-94% on the rules path.
