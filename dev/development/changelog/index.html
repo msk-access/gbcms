@@ -847,6 +847,20 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
   takes 0.97 to 1.08 times its earlier wall time (CPU 0.97 to 1.05). Plan:
   <code>docs/harness/plans/435-context-read-test.md</code>.</li>
 </ul>
+<h3 id="changed-ci-pull-request-checks-run-on-linux-decided-2026-12-02">Changed — <abbr title="Continuous Integration - Automated build and test system">CI</abbr>: pull-request checks run on Linux (decided 2026-12-02)<a class="headerlink" href="#changed-ci-pull-request-checks-run-on-linux-decided-2026-12-02" title="Permanent link">¶</a></h3>
+<ul>
+<li>The Rust unit tests (<code>cargo test</code>) run on Linux in <code>test.yml</code>. The extension crate no longer
+  enables pyo3's <code>extension-module</code> feature (<abbr title="Python-Rust interop library for building native Python modules">PyO3</abbr> deprecated it); maturin 1.9.4 and newer set
+  <code>PYO3_BUILD_EXTENSION_MODULE</code> for the wheel build, so the shipped extension still does not link
+  libpython. The build floor in <code>pyproject.toml</code> is now <code>maturin&gt;=1.9.4,&lt;2.0</code>.</li>
+<li>The macOS jobs (<code>test (macos-latest, 3.12)</code> in <code>test.yml</code>, and the macOS build and install
+  checks in <code>wheels.yml</code>) run on a pull request into <code>main</code> and by hand, no longer on a pull
+  request into <code>develop</code>: the hosted macOS runners failed to start three times with no fault in
+  the code. In <code>wheels.yml</code> the comparison of output digests still runs on a pull request into
+  <code>develop</code>, across the Linux environments, and adds the macOS ones when those jobs ran. Run the
+  <code>Wheels</code> workflow by hand on a pull request that changes the engine's maths or the order of its
+  floating-point steps, before the merge.</li>
+</ul>
 <h3 id="changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333">Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)<a class="headerlink" href="#changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>A complex event's windows grow through a run beside it, on both paths.</strong> A delins or MNV row's

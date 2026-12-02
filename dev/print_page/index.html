@@ -20219,7 +20219,7 @@ on <code>develop</code> fails until it is done.</p>
 <tr>
 <td style="text-align: left;"><code>test.yml</code></td>
 <td style="text-align: left;">Push to develop/main, PR</td>
-<td style="text-align: left;">Run tests: Ubuntu 3.10 (dependencies at their floors), 3.11 and 3.14, macOS 3.12; lint; Rust unit tests; build the image on amd64 and arm64 runners and run it under Docker on both and under Apptainer on amd64 (as a RHEL cluster does), the two architectures' output digests compared</td>
+<td style="text-align: left;">Run tests: Ubuntu 3.10 (dependencies at their floors), 3.11 and 3.14, and macOS 3.12 on a PR into <code>main</code> or by hand; lint; Rust unit tests (on Linux); build the image on amd64 and arm64 runners and run it under Docker on both and under Apptainer on amd64 (as a RHEL cluster does), the two architectures' output digests compared</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>latest-deps.yml</code></td>
@@ -20234,7 +20234,7 @@ on <code>develop</code> fails until it is done.</p>
 <tr>
 <td style="text-align: left;"><code>wheels.yml</code></td>
 <td style="text-align: left;">Push/PR touching <code>rust/</code>, <code>pyproject.toml</code>, the wheel actions or the check scripts; manual</td>
-<td style="text-align: left;">Build the Linux and macOS wheels with the release's actions and install them (Linux in Rocky Linux 8 and 9 containers, Python 3.10 to 3.14; macOS on an Apple silicon runner, 3.10 and 3.14): <code>pip</code> with binary wheels only, the suite, and a counting run whose output digests must match everywhere; publishes nothing</td>
+<td style="text-align: left;">Build the Linux and macOS wheels with the release's actions and install them (Linux in Rocky Linux 8 and 9 containers, Python 3.10 to 3.14; macOS on an Apple silicon runner, 3.10 and 3.14, on a PR into <code>main</code> or by hand): <code>pip</code> with binary wheels only, the suite, and a counting run whose output digests must match everywhere; publishes nothing</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>nextflow-lint.yml</code></td>
@@ -20554,6 +20554,20 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
   the production speed cells (IMPACT and ACCESS, 1 <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> and a fill-out, whole nodes), the judge
   takes 0.97 to 1.08 times its earlier wall time (CPU 0.97 to 1.05). Plan:
   <code>docs/harness/plans/435-context-read-test.md</code>.</li>
+</ul>
+<h3 aria-level="4" id="development-changelog-changed-ci-pull-request-checks-run-on-linux-decided-2026-12-02">Changed — <abbr title="Continuous Integration - Automated build and test system">CI</abbr>: pull-request checks run on Linux (decided 2026-12-02)<a class="headerlink" href="#development-changelog-changed-ci-pull-request-checks-run-on-linux-decided-2026-12-02" title="Permanent link">¶</a></h3>
+<ul>
+<li>The Rust unit tests (<code>cargo test</code>) run on Linux in <code>test.yml</code>. The extension crate no longer
+  enables pyo3's <code>extension-module</code> feature (<abbr title="Python-Rust interop library for building native Python modules">PyO3</abbr> deprecated it); maturin 1.9.4 and newer set
+  <code>PYO3_BUILD_EXTENSION_MODULE</code> for the wheel build, so the shipped extension still does not link
+  libpython. The build floor in <code>pyproject.toml</code> is now <code>maturin&gt;=1.9.4,&lt;2.0</code>.</li>
+<li>The macOS jobs (<code>test (macos-latest, 3.12)</code> in <code>test.yml</code>, and the macOS build and install
+  checks in <code>wheels.yml</code>) run on a pull request into <code>main</code> and by hand, no longer on a pull
+  request into <code>develop</code>: the hosted macOS runners failed to start three times with no fault in
+  the code. In <code>wheels.yml</code> the comparison of output digests still runs on a pull request into
+  <code>develop</code>, across the Linux environments, and adds the macOS ones when those jobs ran. Run the
+  <code>Wheels</code> workflow by hand on a pull request that changes the engine's maths or the order of its
+  floating-point steps, before the merge.</li>
 </ul>
 <h3 aria-level="4" id="development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333">Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)<a class="headerlink" href="#development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333" title="Permanent link">¶</a></h3>
 <ul>
