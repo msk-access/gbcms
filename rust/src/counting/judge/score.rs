@@ -252,6 +252,26 @@ thread_local! {
     static VALUES: std::cell::RefCell<Values> = std::cell::RefCell::new(Values::default());
 }
 
+/// Tests only: `vals` filled with garbage (their lengths kept) where `graph::POISON` is set:
+/// the values, the read's leftover costs, the rows' best D, the cell offsets, and marks of
+/// earlier edge searches (a mark of the next search is never garbage).
+#[cfg(test)]
+fn poison_values(vals: &mut Values) {
+    use super::graph::garbage;
+    if garbage().is_none() {
+        return;
+    }
+    let g = || garbage().unwrap_or(0);
+    for v in [&mut vals.a, &mut vals.e, &mut vals.f, &mut vals.lead] {
+        v.iter_mut().for_each(|c| *c = (g() % 2_001) as i32 - 1_000);
+    }
+    vals.rows.iter_mut().for_each(|c| *c = ((g() % 2_001) as i32 - 1_000, g() as usize));
+    vals.starts.iter_mut().for_each(|c| *c = g() as usize);
+    vals.cells = g() as usize;
+    let stale = (u64::from(vals.mark_gen) + 1) << 4;
+    vals.marks.iter_mut().for_each(|c| *c = (g() % stale) as u32);
+}
+
 /// Frees this thread's kept [`align`] values (they grow again as reads need them).
 pub(crate) fn free_values() {
     VALUES.with(|v| *v.borrow_mut() = Values::default());
@@ -698,6 +718,8 @@ pub(crate) fn align(read: &[u8], hap: &[u8], band: Option<&Band>) -> Alignment {
     if let Some(b) = band {
         // reused across calls on this thread (taken out for the call)
         let mut vals = VALUES.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        #[cfg(test)]
+        poison_values(&mut vals);
         let r = run_values(read, hap, b, &mut vals);
         let stands = r.score >= stand_floor(BAND_SLACK, b.free) && !touches_edge(read, hap, b, &mut vals, r.score) && (r.score == 0 || !copy_off_band(read, hap, b));
         let out = stands.then(|| traceback_values(read, hap, b, &vals, r));

@@ -26,7 +26,6 @@ use log::{debug, warn};
 use rust_htslib::bam::record::Record;
 
 use super::carrier::{bases_in, Guard, ReadRules, GUARD_REF_SHARE};
-use super::utils::ClassifyResult;
 use crate::normalize::fasta::CachedFasta;
 use crate::types::Variant;
 
@@ -82,9 +81,6 @@ pub(crate) fn listed_holders(v: &Variant) -> Vec<&(i64, String, String)> {
         })
         .collect()
 }
-
-/// A record's identity at one row: its name, flags, position, and CIGAR and bases.
-pub(crate) type ReadKey = (Vec<u8>, u16, i64, Vec<u8>);
 
 /// The bytes a thread's row caches and the judge's work space may hold together. The work
 /// space (the per-state score tables and the aligner's) takes what the thread's reads need;
@@ -178,7 +174,6 @@ pub(crate) struct Haplotypes<'a> {
     /// per record per row. Outside the thread's budget: the views the site's build reads,
     /// kept for the calls rather than read again.
     views: RefCell<HashMap<usize, SiteView, std::hash::BuildHasherDefault<ViewHasher>>>,
-    verdicts: RefCell<HashMap<ReadKey, ClassifyResult>>,
     /// Each read view this row's site judged (its name cleared), whether it was asked for
     /// the anchor, and `--min-baseq`, with its verdict: the judge is a function of these
     /// alone, so a read alike to one judged gets its verdict (deep duplex reads are often
@@ -211,9 +206,9 @@ impl Drop for Haplotypes<'_> {
             let [jl, jh, sl, sh] = self.lookups.get();
             let (pos, r, a) = &self.key;
             log::trace!(
-                "judge cache {}:{}>{} bytes={} closed={} judged={}/{} scored={}/{} entries={}/{}/{} work={}",
+                "judge cache {}:{}>{} bytes={} closed={} judged={}/{} scored={}/{} entries={}/{} work={}",
                 pos + 1, r, a, self.bytes.get(), self.closed.get(), jh, jl, sh, sl,
-                self.judged.borrow().len(), self.scored.borrow().len(), self.verdicts.borrow().len(), work_bytes(),
+                self.judged.borrow().len(), self.scored.borrow().len(), work_bytes(),
             );
         }
     }
@@ -290,7 +285,6 @@ impl<'a> Haplotypes<'a> {
             build: Box::new(build),
             anchor,
             views: RefCell::new(HashMap::default()),
-            verdicts: RefCell::new(HashMap::new()),
             judged: RefCell::new(HashMap::default()),
             scored: RefCell::new(HashMap::default()),
             bytes: std::cell::Cell::new(0),
@@ -338,13 +332,11 @@ impl<'a> Haplotypes<'a> {
     /// ([`table_bytes`]) and each entry's heap, a kept programme as it has grown since.
     #[cfg(test)]
     pub(crate) fn held_bytes(&self) -> usize {
-        let (j, s, v) = (self.judged.borrow(), self.scored.borrow(), self.verdicts.borrow());
+        let (j, s) = (self.judged.borrow(), self.scored.borrow());
         table_bytes(&j)
             + table_bytes(&s)
-            + table_bytes(&v)
             + j.keys().map(|k| k.0.heap_bytes()).sum::<usize>()
             + s.iter().map(|(k, sc)| k.heap_bytes() + sc.heap_bytes()).sum::<usize>()
-            + v.keys().map(|k| k.0.capacity() + k.3.capacity()).sum::<usize>()
     }
 
     /// The verdict a read alike to `view`'s got at this row ([`Haplotypes::judged`]'s key).
@@ -404,16 +396,6 @@ impl<'a> Haplotypes<'a> {
         self.insert(&self.scored, placed, scored, heap);
     }
 
-    /// The call a read already got at this row.
-    pub(crate) fn verdict(&self, key: &ReadKey) -> Option<ClassifyResult> {
-        self.verdicts.borrow().get(key).copied()
-    }
-
-    pub(crate) fn keep_verdict(&self, key: ReadKey, result: ClassifyResult) {
-        let heap = key.0.capacity() + key.3.capacity();
-        self.insert(&self.verdicts, key, result, heap);
-    }
-
     /// The haplotypes when they were found for `v` (the dual-counted decomposed form of
     /// a variant has its own). None when its window cannot be read.
     pub(crate) fn get(&self, v: &Variant, rules: &ReadRules) -> Option<&Site> {
@@ -434,13 +416,6 @@ impl<'a> Haplotypes<'a> {
                 site
             })
             .as_ref()
-    }
-
-    /// Drops the view kept for `record`: its call is the verdict of a read alike, kept for
-    /// good, so no call on it reads a view. (A dropped view is only read again: the call reads
-    /// the record itself, to the same view.)
-    pub(crate) fn drop_view(&self, record: &Record) {
-        self.views.borrow_mut().remove(&address(record));
     }
 
     /// The view the site was built from for `record`, taken (the call reads it once), where
@@ -2344,7 +2319,7 @@ mod tests {
         use crate::counting::carrier::ClipEdges;
         use crate::shared::bam_utils::oracle::{allele_reads, cluster, reference, Lcg};
         let mut rng = Lcg::new(0x5eed_0501);
-        let (mut taken, mut dropped) = (0, 0);
+        let mut taken = 0;
         for trial in 0..60 {
             let ctx = reference(&mut rng, 600);
             let mut records = allele_reads(&mut rng, &ctx, 300, &ctx[300..302], &ctx[300..301], 60);
@@ -2390,13 +2365,6 @@ mod tests {
                 assert!(q.is_empty() || haps.view_of(record, &shifted, MIN_BQ, &rules).is_none());
                 assert!(haps.view_of(record, q, MIN_BQ + 1, &rules).is_none());
                 assert!(haps.view_of(record, q, MIN_BQ, &other_rules).is_none());
-                // a view dropped (its call a read alike's verdict) is never taken
-                if i % 7 == 3 {
-                    haps.drop_view(record);
-                    assert!(haps.view_of(record, q, MIN_BQ, &rules).is_none(), "dropped");
-                    dropped += 1;
-                    continue;
-                }
                 let got = haps.view_of(record, q, MIN_BQ, &rules);
                 match (&got, &now) {
                     (Some(g), Some(n)) => {
@@ -2410,6 +2378,6 @@ mod tests {
                 assert!(haps.view_of(record, q, MIN_BQ, &rules).is_none(), "taken once");
             }
         }
-        assert!(taken > 2_500 && dropped > 500, "{taken} views taken, {dropped} dropped");
+        assert!(taken > 2_500, "{taken} views taken");
     }
 }
