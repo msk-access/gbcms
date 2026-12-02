@@ -204,26 +204,39 @@ jobs:
 
   compare:
     name: The outputs are the same everywhere
-    # Linux always; macOS too when its jobs ran. A macOS job that failed fails this one
-    # (a skipped job counts only when its build was skipped as well). always-style `if`
-    # so a skipped macOS job does not skip the comparison.
+    # Runs unless the run was cancelled, so a job that failed or never started fails this
+    # check instead of skipping it. The Linux jobs must pass. The macOS jobs must pass on a
+    # pull request into main or a run by hand (MACOS, the same condition as theirs), and
+    # must be skipped otherwise.
     needs: [rocky, macos-build, macos-test]
-    if: >-
-      !cancelled() && needs.rocky.result == 'success' &&
-      ((needs.macos-build.result == 'success' && needs.macos-test.result == 'success') ||
-       (needs.macos-build.result == 'skipped' && needs.macos-test.result == 'skipped'))
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      MACOS: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
+      ROCKY: ${{ needs.rocky.result }}
+      MACOS_BUILD: ${{ needs.macos-build.result }}
+      MACOS_TEST: ${{ needs.macos-test.result }}
     steps:
+      - name: The jobs this run needs passed
+        run: |
+          echo "Linux: $ROCKY. macOS expected: $MACOS (build $MACOS_BUILD, test $MACOS_TEST)."
+          test "$ROCKY" = success
+          if [ "$MACOS" = true ]; then
+            test "$MACOS_BUILD" = success
+            test "$MACOS_TEST" = success
+          else
+            test "$MACOS_BUILD" = skipped
+            test "$MACOS_TEST" = skipped
+          fi
       - uses: actions/download-artifact@v4
         with:
           pattern: digests-*
           merge-multiple: true
           path: digests
       - name: Compare
-        env:
-          # the 7 Rocky environments, and the 2 macOS ones when those jobs ran
-          EXPECTED: ${{ needs.macos-test.result == 'success' && 9 || 7 }}
         run: |
+          # the 7 Rocky environments, and the 2 macOS ones when those jobs run
+          if [ "$MACOS" = true ]; then EXPECTED=9; else EXPECTED=7; fi
           cd digests
           ls -l
           test "$(ls | wc -l)" -eq "$EXPECTED"

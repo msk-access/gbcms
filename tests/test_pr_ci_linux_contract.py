@@ -6,13 +6,16 @@ runs in production on Linux only. Contracts:
 - the Rust unit tests run on Linux, so the crate does not enable pyo3's `extension-module`
   feature, and the build floor is a maturin that sets PYO3_BUILD_EXTENSION_MODULE itself;
 - every macOS job runs only on a PR into main or by hand;
-- the wheels workflow's comparison still runs when the macOS jobs are skipped, and fails
-  when one of them failed.
+- the wheels workflow's comparison runs unless the run is cancelled: it passes when the
+  macOS jobs are skipped on a PR into develop, and fails when a job it needs did not pass.
 """
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -85,20 +88,57 @@ def test_the_test_matrix_has_no_macos_leg_and_its_own_job_keeps_the_leg():
     assert "--group test" in "\n".join(str(s.get("run", "")) for s in mac["steps"])
 
 
-def test_the_wheels_comparison_runs_on_linux_alone_and_fails_on_a_failed_macos_job():
+def test_the_wheels_comparison_runs_unless_cancelled_and_reads_the_macos_condition():
     compare = _jobs("wheels.yml")["compare"]
-    needs = set(compare["needs"])
-    assert {"rocky", "macos-build", "macos-test"} <= needs
-    cond = " ".join(str(compare["if"]).split())
-    assert "!cancelled()" in cond and "needs.rocky.result == 'success'" in cond
-    # a failed macOS build or test is neither success nor skipped-together
-    assert "needs.macos-build.result == 'success' && needs.macos-test.result == 'success'" in cond
-    assert "needs.macos-build.result == 'skipped' && needs.macos-test.result == 'skipped'" in cond
+    assert {"rocky", "macos-build", "macos-test"} <= set(compare["needs"])
+    # a job that failed or never started fails the check instead of skipping it
+    assert str(compare["if"]).strip() == "${{ !cancelled() }}", compare["if"]
+    env = compare["env"]
+    assert env["MACOS"] == "${{ " + MAIN_OR_HAND + " }}", env["MACOS"]
+    assert env["ROCKY"] == "${{ needs.rocky.result }}"
+    assert env["MACOS_BUILD"] == "${{ needs.macos-build.result }}"
+    assert env["MACOS_TEST"] == "${{ needs.macos-test.result }}"
     run = "\n".join(str(s.get("run", "")) for s in compare["steps"])
-    assert 'test "$(ls | wc -l)" -eq "$EXPECTED"' in run
-    env = next(s["env"] for s in compare["steps"] if "env" in s)
     # 7 Rocky environments; 9 with the 2 macOS Pythons
-    assert "&& 9 || 7" in env["EXPECTED"]
+    assert 'if [ "$MACOS" = true ]; then EXPECTED=9; else EXPECTED=7; fi' in run
+    assert 'test "$(ls | wc -l)" -eq "$EXPECTED"' in run
+
+
+@pytest.mark.parametrize(
+    ("macos", "rocky", "build", "test", "passes"),
+    [
+        ("false", "success", "skipped", "skipped", True),  # a PR into develop
+        ("true", "success", "success", "success", True),  # a release PR or a run by hand
+        ("true", "success", "failure", "skipped", False),  # the macOS build failed
+        ("true", "success", "cancelled", "skipped", False),  # no macOS runner started it
+        ("true", "success", "success", "failure", False),  # a macOS install test failed
+        ("true", "success", "skipped", "skipped", False),  # macOS expected, never ran
+        ("false", "success", "success", "success", False),  # macOS ran where it should not
+        ("false", "failure", "skipped", "skipped", False),  # a Linux check failed
+        ("true", "skipped", "success", "success", False),  # the Linux build failed
+    ],
+)
+def test_the_wheels_comparison_fails_when_a_job_it_needs_did_not_pass(
+    macos, rocky, build, test, passes
+):
+    steps = _jobs("wheels.yml")["compare"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "The jobs this run needs passed")
+    env = {
+        "PATH": os.environ["PATH"],
+        "MACOS": macos,
+        "ROCKY": rocky,
+        "MACOS_BUILD": build,
+        "MACOS_TEST": test,
+    }
+    # GitHub runs a step's script with bash -eo pipefail
+    proc = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (proc.returncode == 0) == passes, (proc.returncode, proc.stdout, proc.stderr)
 
 
 def test_the_wheels_digest_count_matches_the_jobs_that_write_them():
