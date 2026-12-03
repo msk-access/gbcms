@@ -125,5 +125,6 @@ bot's comments: read them with `gh` first, and if none is posted yet, say so wit
 
 - **Atomic commits**: One logical change per commit
 - **Never commit**: `.venv/`, `__pycache__/`, `*.parquet` data files, `htmlcov/`
-- **Run before every commit**: the qa-check gate (all of it, docs-only changes too)
+- **Run before every commit**: the qa-check gate (all of it; a markdown-only commit runs the
+  rebuild and pytest only, decided 2026-12-02)
 - **Squash** trial-and-error commits before merging to `main`
