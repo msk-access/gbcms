@@ -21,6 +21,8 @@ file contents. Describe a file by its pattern, never by a patient file name.
 | `regression_panel/` | The D5 panel kit (`kit_660/`: `RUNBOOK.md`, `tier_660/` run list, scripts) and its run, compare and attribution scripts; the repo's `scripts/regression_panel/` is the committed part. |
 | `cbio/` | Protected cBioPortal work; the one console script is `cbio_summary.py` (schema and counts). |
 | `obs_ab.py`, `REMOVED_BUILDS.md` | Shared constants (`FA`, the b37 FASTA path) and the log of retired builds (each one's record is kept in `plan670/patches/<tree>/`). |
+| `DATA_INDEX.md` | The private data index (local only, never committed): what each data folder holds, the patient folders included, and how to find data without listing a patient folder. Read it before you look for data. |
+| `cleanup/` | Disk cleanups: the script and a record of each, by date (the removal log names each one). |
 | `c<NN>/`, `g<N>/`, `t<NN>/`, `h<N>/`, `s<N>/`, `r<N>/`, `d<N>/`, `rc650/`, `spikein/`, `tempo/` | Older work, named for the plan item (`c37`), group (`g3`, RNA), ticket (`t110`) or release candidate it served. |
 
 ## Arms in `plan670/`
@@ -41,6 +43,7 @@ An arm is one input set a build is run on. Each arm directory holds one `out_<la
 | `tools/` | Ten other tools on the same slices (below). | per arm |
 | `r2/` | The read-judge bake-off: HG002 truth builders, `evaluate.py`, `plain_trace.py`, and the `hapjudge` prototype. | GRCh38 |
 | `perf/`, `rjspec/`, `survey/` | Speed measurements; the read-judgment spec cases (synthetic, PHI-free) run through other tools, with `reading.md` and `compare.md`; the tool and literature surveys S1 to S5 (markdown). | |
+| `perf/s3b/prodlike/` | The production-like timing arms: rows made by the production kit's own row maker (`hpc/kit/make_prod_rows.py`, seed 7: random covered positions at depth 50 or more, a random ALT; 90% SNV, 5% short deletions, 5% short insertions) over one merged BAM per assay (the IMPACT tumour slices, the ACCESS duplex slices), at each production cell's row density: `impact_d1k`, `d5k`, `d20k` and `access_d1k`, `d5k`, `d20k` (`arms_prod.tsv`; `make_prodlike.py` builds them). Patient slices: local testing only. | b37 |
 | `m<issue>/` | Measurements for one issue, named by its number (`m294` holds #294's oracles). | |
 | `sp_tools/` | A mirror of the session scratch scripts (scripts only; paths inside still point at the old scratchpad, and outputs were not copied): `c<NN>/freeze.sh` (the build scripts), `retire_builds.sh`, `lane_slot.sh`, the patient oracles (`xdata/`, `oraclev2/`, `oraclev3/`), the truth scripts (`truthv2/`, `v2d/`) and small probes (`bq/`, `mnv/`, `phi/`). | |
 | `parked_<issue>/`, `set_aside_<date>/` | A parked prototype (patch and README), and outputs set aside. | |
@@ -234,6 +237,14 @@ read to the REF and ALT local haplotypes). Entry points: `make_sites.py`, `run_t
   for anything longer (the regression panel's `submit_panel.sbatch` and the Nextflow retry tier use
   it). Whether compute nodes reach GitHub or PyPI is not known (2026-10-07): an offline wheelhouse
   is the fallback for installs.
+- **Time a speed change on the production-like arms too** (decided 2026-12-03). The local timing set
+  includes `impact_d20k`, `impact_d5k` and `access_d20k` on the judge path, and `impact_d20k` and
+  `access_d20k` on the rules path (`perf/s3b/prodlike/`). The 3% rule (`.agents/memory/speed-floor.md`)
+  holds on them as on every other arm. Why: the real-call arms hold carrier reads and bands that length
+  changes widen; production lists hold random positions with random ALT alleles, so nearly every read is
+  a non-carrier at a small site. Instance: #335's certificate gave 0.90 to 1.00 of develop's CPU on the
+  real-call arms and 1.09 to 1.19 on the production cells. Cost: about 1 minute of solo time per build
+  per repeat.
 - **Disk.** Frozen builds, raw traces and `rust/target` are what fill it. Check `df -h` on
   `/System/Volumes/Data` (the Data volume, not `/`) before a large run.
 - **Review agents** run in the session's current directory and may change git state; see
