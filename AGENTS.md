@@ -49,8 +49,8 @@ removing the strict-xfail marker a fix targets, are fine).
 - **A count-affecting decision** follows `.agents/rules/decision-protocol.md` (read the register to
   its end, effects map, fix the class, several tools, every data type, worked example, measure first;
   an outside review is measured before any ticket).
-- **Before every commit** run the whole `qa-check` gate, docs-only changes included (CI's black; read
-  every exit code). Conventional commits + Git Flow (`feature/* → develop → main`, never push `main`):
+- **Before every commit** run the whole `qa-check` gate; a markdown-only commit runs the rebuild and
+  pytest only (CI's black; read every exit code). Conventional commits + Git Flow (`feature/* → develop → main`, never push `main`):
   `.agents/rules/git-conventions.md`, `.agents/rules/code-quality.md`.
 - **When I correct you,** do both in the same turn: (1) write it down — a durable note in
   `.agents/memory/` (index `MEMORY.md`), and the work-order in `.agents/learnings/LEARNINGS.md` with
