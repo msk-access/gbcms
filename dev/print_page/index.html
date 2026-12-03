@@ -20568,6 +20568,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
   <code>develop</code>, across the Linux environments, and adds the macOS ones when those jobs ran. Run the
   <code>Wheels</code> workflow by hand on a pull request that changes the engine's maths or the order of its
   floating-point steps, before the merge.</li>
+<li>A pull request or a push that changes markdown files only (every changed file ends in <code>.md</code>)
+  runs one pytest leg in <code>test.yml</code> (Ubuntu, Python 3.11); <code>lint</code>, the Rust unit tests and the
+  image checks are skipped, and the other pytest legs start, skip their steps and pass, so every
+  check keeps its name. Any other file, and a manual run, runs all of it. A new job, <code>changes</code>,
+  lists the changed files. The workflow has no <code>paths-ignore</code> any more, so a change to <code>docs/</code> now
+  runs that leg too: the contract tests read <code>docs/</code>, <code>.agents/</code>, <code>nextflow/</code> and the README.</li>
 </ul>
 <h3 aria-level="4" id="development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333">Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)<a class="headerlink" href="#development-changelog-changed-counts-a-read-that-cannot-show-a-runs-length-beside-a-complex-event-is-depth-only-rj-36-334-333" title="Permanent link">¶</a></h3>
 <ul>
