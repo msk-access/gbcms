@@ -1,6 +1,6 @@
 ---
 name: speed-floor
-description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Aim for fast always; only where the judge is more accurate and cannot meet the floor may it be slower (2026-12-01): a level ratio to the C++ tool, at most 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy."
+description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Aim for fast always; only where the judge is more accurate and cannot meet the floor may it be slower (2026-12-01): a level ratio to the C++ tool, at most 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. A speed change makes no arm more than 3% slower in solo CPU on runs of 5 s or more, unless the operator accepts that arm by name (2026-12-02)."
 metadata:
   type: project
 ---
@@ -44,6 +44,12 @@ Today the ratio climbs (with S1: under 1 only at 1,000 rows x 1 BAM, 1.14 at IMP
 at deep ACCESS and the 9- and 10-BAM cells) and breaks both limits: speed work goes first to the cost
 that grows with depth and BAM count, aiming for every cell under 1; at the least, every cell at most 1.5
 with a level ratio.
+
+**A speed change makes no arm slower** (decided 2026-12-02). A speed change is kept only if no
+harness arm is more than 3% slower in CPU time, measured solo (each run alone on the machine, warmed
+venvs, medians of repeats in the order AB then BA), counting runs of 5 s or more; shorter runs are noise
+(up to about 8%). An arm above 3% blocks the commit until the change is fixed, or until the operator
+accepts that arm by name. Faster arms elsewhere do not offset a slower one.
 
 **How to apply:**
 - Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
