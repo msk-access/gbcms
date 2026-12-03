@@ -80,6 +80,10 @@ PR CI runs on Linux. The macOS jobs run on PRs into `main` and by hand (decided 
 Wheels workflow by hand on a PR that changes the engine's maths or the order of its floating-point
 steps, before the merge: it checks that the Mac and Linux write the same bytes.
 
+PR CI runs only the pytest leg (Ubuntu, Python 3.11) on a change to markdown files only, where every
+changed file ends in `.md`; lint, the Rust tests and the image checks are skipped, and any other
+file runs all of it (decided 2026-12-02).
+
 ## Merging
 
 The repository disallows GitHub auto-merge. Merge only when the operator asks (2026-10-26: "Use gh
