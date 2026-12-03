@@ -49,7 +49,10 @@ with a level ratio.
 harness arm is more than 3% slower in CPU time, measured solo (each run alone on the machine, warmed
 venvs, medians of repeats in the order AB then BA), counting runs of 5 s or more; shorter runs are noise
 (up to about 8%). An arm above 3% blocks the commit until the change is fixed, or until the operator
-accepts that arm by name. Faster arms elsewhere do not offset a slower one.
+accepts that arm by name. Faster arms elsewhere do not offset a slower one. The arms include the
+production-like arms (decided 2026-12-03; `docs/harness/measurement-harness.md`, "Rules for running"):
+random positions with random ALT alleles at the production cells' row density, where a change that
+gains on real calls can lose (#335's certificate: 0.90 to 1.00 locally, 1.09 to 1.19 on production).
 
 **A skip-type gain is priced before the build** (decided 2026-12-02). A speed option that skips
 work after a check (a certificate, a bound, an early stop) names three costs in its gain estimate,
