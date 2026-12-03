@@ -75,6 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `develop`, across the Linux environments, and adds the macOS ones when those jobs ran. Run the
   `Wheels` workflow by hand on a pull request that changes the engine's maths or the order of its
   floating-point steps, before the merge.
+- A pull request or a push that changes markdown files only (every changed file ends in `.md`)
+  runs one pytest leg in `test.yml` (Ubuntu, Python 3.11); `lint`, the Rust unit tests and the
+  image checks are skipped, and the other pytest legs start, skip their steps and pass, so every
+  check keeps its name. Any other file, and a manual run, runs all of it. A new job, `changes`,
+  lists the changed files. The workflow has no `paths-ignore` any more, so a change to `docs/` now
+  runs that leg too: the contract tests read `docs/`, `.agents/`, `nextflow/` and the README.
 
 ### Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)
 
