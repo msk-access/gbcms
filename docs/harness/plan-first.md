@@ -45,7 +45,8 @@ plain meaning. Each section is short; a section that does not apply says "none" 
    name that data (protocol section 5: the standard is a floor, not a ceiling).
    For a speed option that skips work after a check (a certificate, a bound, an early stop), the gain
    estimate names three costs, and a counter build measures each one before the option is built
-   (decided 2026-12-02):
+   (decided 2026-12-02). This holds also for count-neutral speed work that needs no plan; the
+   standing home of the rule is the `speed-floor` memory (`.agents/memory/speed-floor.md`):
    - the check's own cost per item, against the cost of the work it replaces;
    - the cost when the check fails: the check, then the full work;
    - every reader of the exact value that the option skips (the full list, the trace and the

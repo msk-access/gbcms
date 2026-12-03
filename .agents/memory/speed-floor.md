@@ -51,6 +51,14 @@ venvs, medians of repeats in the order AB then BA), counting runs of 5 s or more
 (up to about 8%). An arm above 3% blocks the commit until the change is fixed, or until the operator
 accepts that arm by name. Faster arms elsewhere do not offset a slower one.
 
+**A skip-type gain is priced before the build** (decided 2026-12-02). A speed option that skips
+work after a check (a certificate, a bound, an early stop) names three costs in its gain estimate,
+and a counter build measures each one before the option is built: the check's own cost per item,
+against the work it replaces; the cost when the check fails (the check, then the full work); and
+every reader of the exact value that the option skips (a reader that needs the exact value makes
+that item run). The share of work the check could skip is not a gain. This holds with or without
+a plan page; `docs/harness/plan-first.md` (item 3) carries the same rule.
+
 **How to apply:**
 - Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
   on the same BAMs, variant list, reference, filters, counts and threads. Use production sizes, not
