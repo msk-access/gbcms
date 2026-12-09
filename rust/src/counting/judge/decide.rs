@@ -2043,7 +2043,8 @@ mod tests {
         // and their reads (as their aligners write them, aligned through, clipped, masked, alike
         // and nearly alike): a read's scoring over the site's states, on the first graphs and on
         // the site's own, keeps develop's scores, bands, paths and steps, and holds the bytes
-        // develop's held (the thread's budget charges them).
+        // develop's held (the thread's budget charges them), with the certificate on and off
+        // (develop's walks read the programme's arrays: its run is the certificate's off).
         use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
         use crate::shared::bam_utils::oracle::Lcg;
         let mut rng = Lcg::new(0x5eed_3a04);
@@ -2053,10 +2054,10 @@ mod tests {
             let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
             for (i, read) in reads.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
                 let gr = site.graph_read(read);
-                for graphs in [site.first_graphs(), &site.graphs[..]] {
-                    let ours = graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss));
-                    let theirs = graph::with_workspaces(graphs.len(), |wss| score_once_develop(graphs, &gr, wss));
-                    let what = format!("case {case} read {i}");
+                for (graphs, on) in [site.first_graphs(), &site.graphs[..]].into_iter().flat_map(|g| [(g, true), (g, false)]) {
+                    let ours = if on { graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss)) } else { graph::cert_off(|| graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss))) };
+                    let theirs = graph::cert_off(|| graph::with_workspaces(graphs.len(), |wss| score_once_develop(graphs, &gr, wss)));
+                    let what = format!("case {case} read {i}, certificate on {on}");
                     assert_eq!((ours.best, &ours.halves, &ours.rows, &ours.copies, &ours.reach), (theirs.best, &theirs.halves, &theirs.rows, &theirs.copies, &theirs.reach), "{what}");
                     assert_eq!(ours.steps, theirs.steps, "{what}: steps");
                     let caps = |s: &Scored| {
@@ -2066,6 +2067,9 @@ mod tests {
                     };
                     assert_eq!(caps(&ours), caps(&theirs), "{what}: capacities");
                     assert_eq!(ours.heap_bytes(), theirs.heap_bytes(), "{what}: bytes");
+                    if !on {
+                        continue;
+                    }
                     scorings += 1;
                     examined += ours.steps.iter().flatten().count();
                     walked_alone += ours.steps.iter().filter(|p| p.is_none()).count();
@@ -2223,5 +2227,155 @@ mod tests {
             assert_eq!(a, b, "case {} read {} asking the anchor {}", a.0, a.1, a.2);
         }
         assert!(clean.len() > 2_000 && written > 1_000_000, "{} verdicts, {written} garbage values", clean.len());
+    }
+
+    #[test]
+    fn the_certificate_changes_no_score_band_path_step_or_call() {
+        // Random sites (X of every kind, items beside it as contexts, long deletions among them)
+        // built, and their reads (aligned through, clipped, masked, alike and nearly alike) scored
+        // over both sets of the site's states and called: with the certificate deciding every band
+        // it certifies (`graph::cert`), each scoring's scores, bands, paths, steps and their bytes,
+        // and each verdict, are the programme's alone; and the certificate decides bands.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        let outputs = |off: bool| {
+            graph::CERT_OFF.with(|c| c.set(off));
+            graph::CERT_DECIDED.with(|c| c.set(0));
+            let mut rng = Lcg::new(0x5eed_3b01);
+            let mut out = Vec::new();
+            for case in 0..60 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    let gr = site.graph_read(read);
+                    for (k, graphs) in [site.first_graphs(), &site.graphs[..]].into_iter().enumerate() {
+                        let s = graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss));
+                        let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
+                        out.push((case, i, format!("scored {k}"), scored));
+                    }
+                    for ask_anchor in [false, true] {
+                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    }
+                }
+            }
+            graph::CERT_OFF.with(|c| c.set(false));
+            (out, graph::CERT_DECIDED.with(|c| c.replace(0)))
+        };
+        let (on, decided) = outputs(false);
+        let (off, none) = outputs(true);
+        assert_eq!(none, 0, "the certificate off decides no band");
+        assert_eq!(on.len(), off.len(), "the same sites built");
+        for (a, b) in on.iter().zip(&off) {
+            assert_eq!(a, b, "case {} read {} {}", a.0, a.1, a.2);
+        }
+        assert!(on.len() > 4_000 && decided > 20_000, "{} outputs, {decided} bands decided by the certificate", on.len());
+    }
+
+    #[test]
+    fn the_gate_changes_no_score_band_path_step_or_call() {
+        // Random sites (X of every kind, items beside it as contexts, long deletions among them)
+        // built, and their reads scored over both sets of the site's states and called, three
+        // ways: the certificate behind its gate, the certificate on every band it certifies (the
+        // gate off), and the programme alone (the certificate off). Each scoring's scores, bands,
+        // paths, steps and their bytes, and each verdict, are the same three ways; the gate sends
+        // bands to the programme, and the certificate decides bands behind it. The shift rule is
+        // off (it has its own test), so the gate sees every narrow band: with the rule on, the
+        // gate sees 8 bands at this seed, too few to test it.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        let outputs = |cert_off: bool, gate_off: bool| {
+            graph::WIDE_OFF.with(|c| c.set(true));
+            graph::CERT_OFF.with(|c| c.set(cert_off));
+            graph::GATE_OFF.with(|c| c.set(gate_off));
+            graph::CERT_DECIDED.with(|c| c.set(0));
+            graph::GATE_SENT.with(|c| c.set(0));
+            let mut rng = Lcg::new(0x5eed_9a95);
+            let mut out = Vec::new();
+            for case in 0..60 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    let gr = site.graph_read(read);
+                    for (k, graphs) in [site.first_graphs(), &site.graphs[..]].into_iter().enumerate() {
+                        let s = graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss));
+                        let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
+                        out.push((case, i, format!("scored {k}"), scored));
+                    }
+                    for ask_anchor in [false, true] {
+                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    }
+                }
+            }
+            graph::WIDE_OFF.with(|c| c.set(false));
+            graph::CERT_OFF.with(|c| c.set(false));
+            graph::GATE_OFF.with(|c| c.set(false));
+            (out, graph::CERT_DECIDED.with(|c| c.replace(0)), graph::GATE_SENT.with(|c| c.replace(0)))
+        };
+        let (gated, decided, sent) = outputs(false, false);
+        let (all, _, none_sent) = outputs(false, true);
+        let (programme, none_decided, _) = outputs(true, false);
+        assert_eq!((none_sent, none_decided), (0, 0), "the gate off sends no band on; the certificate off decides none");
+        assert_eq!((gated.len(), all.len()), (programme.len(), programme.len()), "the same sites built");
+        for ((a, b), c) in gated.iter().zip(&all).zip(&programme) {
+            assert_eq!(a, b, "gate on against off: case {} read {} {}", a.0, a.1, a.2);
+            assert_eq!(a, c, "gate on against the programme: case {} read {} {}", a.0, a.1, a.2);
+        }
+        // the sites send few bands on (60 at this seed): enough to show the gate engages; the programme
+        // alone (the certificate off) covers those bands' exactness on its own
+        assert!(gated.len() > 4_000 && decided > 20_000 && sent > 40, "{} outputs, {decided} bands decided by the certificate, {sent} sent on by the gate", gated.len());
+    }
+
+    #[test]
+    fn the_shift_rule_changes_no_score_band_path_step_or_call() {
+        // Random sites (X of every kind, items beside it as contexts, long deletions among them)
+        // built, and their reads scored over both sets of the site's states and called, three
+        // ways: the certificate only on narrow bands the length changes near the read widen (the
+        // build's way), the certificate on every narrow band (the rule off), and the programme
+        // alone (the certificate off). Each scoring's scores, bands, paths, steps and their
+        // bytes, and each verdict, are the same three ways; both kinds of band occur: the rule
+        // sends bands no length change widens to the programme, and the certificate decides
+        // widened bands.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        let outputs = |cert_off: bool, wide_off: bool| {
+            graph::CERT_OFF.with(|c| c.set(cert_off));
+            graph::WIDE_OFF.with(|c| c.set(wide_off));
+            graph::CERT_DECIDED.with(|c| c.set(0));
+            graph::WIDE_SENT.with(|c| c.set(0));
+            let mut rng = Lcg::new(0x5eed_a5f1);
+            let mut out = Vec::new();
+            for case in 0..60 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    let gr = site.graph_read(read);
+                    for (k, graphs) in [site.first_graphs(), &site.graphs[..]].into_iter().enumerate() {
+                        let s = graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss));
+                        let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
+                        out.push((case, i, format!("scored {k}"), scored));
+                    }
+                    for ask_anchor in [false, true] {
+                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    }
+                }
+            }
+            graph::CERT_OFF.with(|c| c.set(false));
+            graph::WIDE_OFF.with(|c| c.set(false));
+            (out, graph::CERT_DECIDED.with(|c| c.replace(0)), graph::WIDE_SENT.with(|c| c.replace(0)))
+        };
+        let (ruled, decided, sent) = outputs(false, false);
+        let (every, every_decided, none_sent) = outputs(false, true);
+        let (programme, none_decided, _) = outputs(true, false);
+        assert_eq!((none_sent, none_decided), (0, 0), "the rule off sends no band on; the certificate off decides none");
+        assert_eq!((ruled.len(), every.len()), (programme.len(), programme.len()), "the same sites built");
+        for ((a, b), c) in ruled.iter().zip(&every).zip(&programme) {
+            assert_eq!(a, b, "rule on against off: case {} read {} {}", a.0, a.1, a.2);
+            assert_eq!(a, c, "rule on against the programme: case {} read {} {}", a.0, a.1, a.2);
+        }
+        assert!(
+            ruled.len() > 4_000 && decided > 1_000 && sent > 1_000 && every_decided > decided,
+            "{} outputs, {decided} bands decided by the certificate ({every_decided} with the rule off), {sent} sent on by the rule",
+            ruled.len()
+        );
     }
 }
