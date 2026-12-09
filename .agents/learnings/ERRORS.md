@@ -67,6 +67,17 @@ Newest at the top.
   any workflow.
 - **Date:** 2026-11-14
 
+## [ERR-20261202-001] CI's macOS jobs got no hosted runner, a third time
+- **What happened:** on PR #452, `test (macos-latest, 3.12)` and the macOS wheel tests with Python 3.10
+  and 3.14 ended with "The job was not acquired by Runner of type hosted even after multiple attempts".
+  Same class as ERR-20261031-001 and ERR-20261103-001; the PR's code was not at fault.
+- **Rule/hook involved:** none at fault.
+- **Environment fix:** the macOS jobs moved off pull requests into `develop`: they run on PRs into `main`
+  and by hand (`test.yml` job `test-macos`; `wheels.yml` jobs `macos-build` and `macos-test`). The Rust unit
+  tests moved to Linux (pyo3 `extension-module` removed, maturin floor 1.9.4), so PR CI no longer needs a
+  Mac for them. A release PR rerun (`gh run rerun <run> --failed`) is still the answer to a repeat.
+- **Date:** 2026-12-02
+
 ## [ERR-20261103-001] CI's macOS build got no hosted arm64 runner
 - **What happened:** on PR #407, `Build (macOS arm64)` (`wheels.yml`, `runs-on: macos-latest`) ended as
   cancelled after 15 minutes with no runner and no steps: "The job was not acquired by Runner of type

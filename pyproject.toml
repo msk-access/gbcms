@@ -51,7 +51,7 @@ Documentation = "https://msk-access.github.io/gbcms"
 "Bug Tracker" = "https://github.com/msk-access/gbcms/issues"
 
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [tool.maturin]

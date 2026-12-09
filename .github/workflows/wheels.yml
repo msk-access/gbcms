@@ -8,7 +8,12 @@ name: Wheels
 # The suite runs in RHEL's own Python 3.11 (on 8 and 9) and at both ends of the range.
 # The macOS wheel (Apple silicon, arm64) is built with .github/actions/macos-wheel and
 # installed on a macOS runner with Python 3.10 and 3.14: the suite runs, and its counting
-# run must write the same bytes as the Linux ones. Nothing is published.
+# run must write the same bytes as the Linux ones. The macOS jobs run on a pull request
+# into main and by hand (the hosted macOS runners have failed to start with no fault in
+# the code); on a pull request into develop the outputs are compared across the Linux
+# environments only. Run this workflow by hand on a pull request that changes the engine's
+# maths or the order of its floating-point steps, before the merge, so the Mac and Linux
+# outputs are compared. Nothing is published.
 #
 # The "reference" wheel is the one earlier releases shipped (manylinux_2_34). Its
 # outputs on Rocky 9 are the baseline the manylinux_2_28 wheel must match, byte for byte.
@@ -142,6 +147,7 @@ jobs:
 
   macos-build:
     name: Build (macOS arm64)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -170,6 +176,7 @@ jobs:
   macos-test:
     name: macOS arm64, Python ${{ matrix.python }}
     needs: macos-build
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main')
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -197,9 +204,30 @@ jobs:
 
   compare:
     name: The outputs are the same everywhere
-    needs: [rocky, macos-test]
+    # Runs unless the run was cancelled, so a job that failed or never started fails this
+    # check instead of skipping it. The Linux jobs must pass. The macOS jobs must pass on a
+    # pull request into main or a run by hand (MACOS, the same condition as theirs), and
+    # must be skipped otherwise.
+    needs: [rocky, macos-build, macos-test]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      MACOS: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
+      ROCKY: ${{ needs.rocky.result }}
+      MACOS_BUILD: ${{ needs.macos-build.result }}
+      MACOS_TEST: ${{ needs.macos-test.result }}
     steps:
+      - name: The jobs this run needs passed
+        run: |
+          echo "Linux: $ROCKY. macOS expected: $MACOS (build $MACOS_BUILD, test $MACOS_TEST)."
+          test "$ROCKY" = success
+          if [ "$MACOS" = true ]; then
+            test "$MACOS_BUILD" = success
+            test "$MACOS_TEST" = success
+          else
+            test "$MACOS_BUILD" = skipped
+            test "$MACOS_TEST" = skipped
+          fi
       - uses: actions/download-artifact@v4
         with:
           pattern: digests-*
@@ -207,9 +235,11 @@ jobs:
           path: digests
       - name: Compare
         run: |
+          # the 7 Rocky environments, and the 2 macOS ones when those jobs run
+          if [ "$MACOS" = true ]; then EXPECTED=9; else EXPECTED=7; fi
           cd digests
           ls -l
-          test "$(ls | wc -l)" -ge 3
+          test "$(ls | wc -l)" -eq "$EXPECTED"
           for f in *.txt; do echo "== $f"; cat "$f"; done
           for f in *.txt; do diff -u manylinux_2_34-rocky9-pysystem.txt "$f"; done
           echo "All outputs are byte-identical."

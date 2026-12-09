@@ -3,46 +3,119 @@ name: Tests
 on:
   push:
     branches: [ main, develop ]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - 'mkdocs.yml'
-      - '.gitbook.yaml'
   pull_request:
     branches: [ main, develop ]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - 'mkdocs.yml'
-      - '.gitbook.yaml'
   workflow_dispatch:
 
 jobs:
-  test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The ends of the supported range (3.10 with every runtime dependency at its
-        # declared floor, so the floors stay true; 3.14), the Docker image's 3.11, and
-        # macOS. The monthly latest-deps workflow runs every version.
-        include:
-          - {os: ubuntu-latest, python-version: '3.10', floors: true}
-          - {os: ubuntu-latest, python-version: '3.11'}
-          - {os: ubuntu-latest, python-version: '3.14'}
-          - {os: macos-latest, python-version: '3.12'}
+  # Says whether the change touches markdown files only. Then the run is one pytest leg
+  # (`test`, Python 3.11): the contract tests read `docs/`, `.agents/`, `nextflow/` and the README,
+  # so they run, and the jobs that are skipped read no markdown that pytest does not read too.
+  # Any other file, a manual run, or a range that cannot be listed runs everything.
+  # This workflow has no `paths-ignore`: a workflow that a path filter skips reports no checks, so
+  # a required check would wait for ever, while a job that `if:` skips counts as passed.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      markdown_only: ${{ steps.classify.outputs.markdown_only }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          # the base of a pull request and the old tip of a push must be in the clone
+          fetch-depth: 0
+
+      # Writes the changed paths, each ended by a NUL byte, to $CHANGED_FILES. Renames list both
+      # paths, so a .py renamed to .md counts as code. An empty list is the answer when the range
+      # is not known (a manual run, a new branch, a force-push that dropped the old tip, a failed
+      # diff), and the next step reads it as code.
+      - name: List the changed files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          CHANGED_FILES: ${{ runner.temp }}/changed-files
+        run: |
+          : > "$CHANGED_FILES"
+          case "$EVENT_NAME" in
+            pull_request)
+              git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" > "$CHANGED_FILES" \
+                || : > "$CHANGED_FILES"
+              ;;
+            push)
+              if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+                git diff -z --name-only --no-renames "$BEFORE_SHA" "$AFTER_SHA" > "$CHANGED_FILES" \
+                  || : > "$CHANGED_FILES"
+              else
+                echo "The push has no earlier commit to compare with: every file counts as code."
+              fi
+              ;;
+            *)
+              echo "A $EVENT_NAME run: every file counts as code."
+              ;;
+          esac
+          echo "$(tr -cd '\0' < "$CHANGED_FILES" | wc -c) changed files"
+
+      # markdown_only is true when the list holds a path and every path ends in .md.
+      - name: Classify the change
+        id: classify
+        env:
+          CHANGED_FILES: ${{ runner.temp }}/changed-files
+        run: |
+          markdown_only=false
+          if [ -s "$CHANGED_FILES" ]; then
+            markdown_only=true
+            code=0
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                *.md) ;;
+                *)
+                  markdown_only=false
+                  code=$((code + 1))
+                  if [ "$code" -le 5 ]; then echo "code: $path"; fi
+                  ;;
+              esac
+            done < "$CHANGED_FILES"
+          fi
+          echo "markdown_only=$markdown_only"
+          echo "markdown_only=$markdown_only" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    runs-on: ${{ matrix.os }}
+    # On a change to markdown files only, the Python 3.11 leg runs and the other legs start, skip
+    # every step and pass. A job-level `if:` cannot read `matrix`, and a matrix built from the
+    # `changes` output would drop the other legs' check names.
+    env:
+      RUN_LEG: ${{ needs.changes.outputs.markdown_only != 'true' || matrix.python-version == '3.11' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The ends of the supported range (3.10 with every runtime dependency at its
+        # declared floor, so the floors stay true; 3.14) and the Docker image's 3.11.
+        # The macOS leg is the `test-macos` job below. The monthly latest-deps workflow
+        # runs every version.
+        include:
+          - {os: ubuntu-latest, python-version: '3.10', floors: true}
+          - {os: ubuntu-latest, python-version: '3.11'}
+          - {os: ubuntu-latest, python-version: '3.14'}
+
+    steps:
+      - name: Checkout code
+        if: env.RUN_LEG == 'true'
+        uses: actions/checkout@v5
 
       - name: Set up Python ${{ matrix.python-version }}
+        if: env.RUN_LEG == 'true'
         uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install system dependencies (Ubuntu)
-        if: runner.os == 'Linux'
+        if: env.RUN_LEG == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -66,19 +139,17 @@ jobs:
             autoconf \
             samtools
 
-      - name: Install system dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install htslib samtools autoconf automake
-
       - name: Install Rust toolchain
+        if: env.RUN_LEG == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install uv
+        if: env.RUN_LEG == 'true'
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
 
       - name: Install package and test basic functionality
+        if: env.RUN_LEG == 'true'
         env:
           FLOORS: ${{ matrix.floors }}
         run: |
@@ -105,11 +176,12 @@ jobs:
           gbcms --help
 
       - name: Run tests with coverage
+        if: env.RUN_LEG == 'true'
         run: |
           pytest --cov=gbcms --cov-report=xml --cov-report=term-missing -v
 
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        if: matrix.python-version == '3.11'
         uses: codecov/codecov-action@v4
         # A Codecov outage must not fail the tests' job: fail_ci_if_error covers
         # upload errors, but the action can crash before it applies (a TLS
@@ -121,7 +193,55 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
 
+  test-macos:
+    name: test (macos-latest, 3.12)
+    # Development happens on Apple silicon, and the macOS wheel is a release artifact,
+    # so this leg runs on a pull request into main (a release or hotfix) and by hand. The
+    # hosted macOS runners have failed to start with no fault in the code, so a
+    # pull request into develop does not wait on them.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies (macOS)
+        run: |
+          brew install htslib samtools autoconf automake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+
+      - name: Install package and test basic functionality
+        run: |
+          # Install maturin to build the unified Python+Rust package
+          uv pip install --system maturin
+
+          # Build wheel and install (works without virtualenv)
+          maturin build --release --out dist
+          uv pip install --system --group test
+          uv pip install --system dist/*.whl
+          python -m pip check
+          python -m pip list --format=freeze | grep -i -E '^(pysam|typer|click|rich|pydantic|polars)=='
+          gbcms --help
+
+      - name: Run tests with coverage
+        run: |
+          pytest --cov=gbcms --cov-report=xml --cov-report=term-missing -v
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.markdown_only != 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -181,23 +301,41 @@ jobs:
 
   rust-test:
     name: Rust unit tests (cargo test)
-    # Runs on macOS deliberately: this pyo3 `extension-module` crate links `cargo test`
-    # binaries the way the shipped extension does, and on Linux the test binary can't
-    # resolve the Python symbols (no libpython host at link time), so the ~210 Rust
-    # `#[cfg(test)]` unit tests run here. The ARM runner also exercises the Neon COITree
-    # backend the annotation index uses. (Linux compilation is covered by the maturin builds
-    # in the `test`/`docker-test` jobs; the binning-invariance checks are Python-level —
-    # helpers.count_checked and tests/test_binning_invariance.py — and run under pytest in
-    # the `test` job, beside the bin-builder property test here.)
-    runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.markdown_only != 'true'
+    # Linux: the extension crate does not enable pyo3's `extension-module` feature (maturin
+    # sets PYO3_BUILD_EXTENSION_MODULE for the shipped wheel instead), so the test binary
+    # links libpython like any program. setup-python provides a shared libpython; the test
+    # binary finds it through the rpath rust/build.rs adds, and LD_LIBRARY_PATH names the
+    # same folder as a second way. (The binning-invariance checks are
+    # Python-level (helpers.count_checked and tests/test_binning_invariance.py) and run
+    # under pytest in the `test` job, beside the bin-builder property test here.)
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Install htslib (rust-htslib build dependency)
+      - name: Set up Python (the libpython the test binary links)
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies (rust-htslib build dependencies)
         run: |
-          brew install htslib autoconf automake
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            zlib1g-dev \
+            libbz2-dev \
+            liblzma-dev \
+            libcurl4-openssl-dev \
+            libssl-dev \
+            clang \
+            libclang-dev \
+            cmake \
+            autoconf \
+            automake
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -207,15 +345,20 @@ jobs:
         with:
           workspaces: rust
 
-      # The ~210 Rust unit tests (mFSD stats, GTF line grammar, thread-budget guard,
-      # alignment/CIGAR, WFA, contig normalization, bin geometry, …) — logic not reached
+      # The Rust unit tests (mFSD stats, GTF line grammar, thread-budget guard,
+      # alignment/CIGAR, WFA, contig normalization, bin geometry, ...) -- logic not reached
       # through the Python FFI tests.
       - name: Cargo test (Rust unit tests)
+        env:
+          PYO3_PYTHON: python
         run: |
+          export LD_LIBRARY_PATH="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'):${LD_LIBRARY_PATH:-}"
           cd rust && cargo test
 
   docker-test:
     name: docker-test (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.markdown_only != 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -323,6 +466,7 @@ jobs:
 
   docker-compare:
     name: The image counts the same on both architectures
+    # No `if:` of its own: when `docker-test` is skipped, so is this job.
     needs: docker-test
     runs-on: ubuntu-latest
     steps:

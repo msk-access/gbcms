@@ -62,6 +62,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes 0.97 to 1.08 times its earlier wall time (CPU 0.97 to 1.05). Plan:
   `docs/harness/plans/435-context-read-test.md`.
 
+### Changed — CI: pull-request checks run on Linux (decided 2026-12-02)
+
+- The Rust unit tests (`cargo test`) run on Linux in `test.yml`. The extension crate no longer
+  enables pyo3's `extension-module` feature (PyO3 deprecated it); maturin 1.9.4 and newer set
+  `PYO3_BUILD_EXTENSION_MODULE` for the wheel build, so the shipped extension still does not link
+  libpython. The build floor in `pyproject.toml` is now `maturin>=1.9.4,<2.0`.
+- The macOS jobs (`test (macos-latest, 3.12)` in `test.yml`, and the macOS build and install
+  checks in `wheels.yml`) run on a pull request into `main` and by hand, no longer on a pull
+  request into `develop`: the hosted macOS runners failed to start three times with no fault in
+  the code. In `wheels.yml` the comparison of output digests still runs on a pull request into
+  `develop`, across the Linux environments, and adds the macOS ones when those jobs ran. Run the
+  `Wheels` workflow by hand on a pull request that changes the engine's maths or the order of its
+  floating-point steps, before the merge.
+- A pull request or a push that changes markdown files only (every changed file ends in `.md`)
+  runs one pytest leg in `test.yml` (Ubuntu, Python 3.11); `lint`, the Rust unit tests and the
+  image checks are skipped, and the other pytest legs start, skip their steps and pass, so every
+  check keeps its name. Any other file, and a manual run, runs all of it. A new job, `changes`,
+  lists the changed files. The workflow has no `paths-ignore` any more, so a change to `docs/` now
+  runs that leg too: the contract tests read `docs/`, `.agents/`, `nextflow/` and the README.
+
 ### Changed — counts: a read that cannot show a run's length beside a complex event is depth only (RJ-36, #334, #333)
 
 - **A complex event's windows grow through a run beside it, on both paths.** A delins or MNV row's

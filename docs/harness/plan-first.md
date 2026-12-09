@@ -43,6 +43,17 @@ plain meaning. Each section is short; a section that does not apply says "none" 
    - the conditions it adds (a number), and what it will not handle (the named limit).
    Beside the field's practice, give an option above it wherever the data at hand can test it, and
    name that data (protocol section 5: the standard is a floor, not a ceiling).
+   For a speed option that skips work after a check (a certificate, a bound, an early stop), the gain
+   estimate names three costs, and a counter build measures each one before the option is built
+   (decided 2026-12-02). This holds also for count-neutral speed work that needs no plan; the
+   standing home of the rule is the `speed-floor` memory (`.agents/memory/speed-floor.md`):
+   - the check's own cost per item, against the cost of the work it replaces;
+   - the cost when the check fails: the check, then the full work;
+   - every reader of the exact value that the option skips (the full list, the trace and the
+     diagnostics included); a reader that needs the exact value makes that item run.
+   The share of work the check could skip (its coverage) is not a gain. Instance: #335's S3b
+   estimated 27-44% of the judge from coverage; the certificate cost 0.32-0.70 of a programme run per
+   band, and the call on demand reached under 3% of the programme cost.
 4. **Measurement, fixed before the runs.** Give:
    - the class-level metric and its bar (rows are checks, not reasons);
    - the data types and truth sources (protocol section 7), and which of them are missing; for a part

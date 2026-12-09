@@ -7,9 +7,13 @@ description: "The pre-commit and pre-merge DEV gate: ruff, CI's black, mypy, cli
 
 The one home of the lint and test gate. Fix order: ruff → black → mypy → clippy.
 
-Run all of it for a docs-, skills- or Nextflow-only change too: contract tests read
-`docs/` (every `docs/**/*.md`), `nextflow/`, the README and `.agents/` (skill frontmatter,
-and every code name a skill or rule mentions), so a moved or reworded file can fail them.
+**A commit that changes only markdown files (`*.md`) runs the rebuild and pytest only**
+(decided 2026-12-02). Contract tests read `docs/` (every `docs/**/*.md`), `nextflow/`, the
+README and `.agents/` (skill frontmatter, and every code name a skill or rule mentions), so a
+moved or reworded file can fail them. pytest imports the extension, so rebuild it for the
+branch first and check that it is fresh (rust-python-ffi skill). ruff, black, mypy, clippy and
+cargo test read no markdown, so they are skipped. A commit with any other file (a skill's script,
+a `.nf` file, a workflow, `mkdocs.yml`) runs all of it.
 
 ```bash
 ruff check src/ tests/;                          echo "ruff rc=$?"

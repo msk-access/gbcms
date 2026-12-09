@@ -362,10 +362,10 @@ Interactive helper for git-flow operations:
 
 | Workflow | Trigger | Purpose |
 |:---------|:--------|:--------|
-| `test.yml` | Push to develop/main, PR | Run tests: Ubuntu 3.10 (dependencies at their floors), 3.11 and 3.14, macOS 3.12; lint; Rust unit tests; build the image on amd64 and arm64 runners and run it under Docker on both and under Apptainer on amd64 (as a RHEL cluster does), the two architectures' output digests compared |
+| `test.yml` | Push to develop/main, PR | Run tests: Ubuntu 3.10 (dependencies at their floors), 3.11 and 3.14, and macOS 3.12 on a PR into `main` or by hand; lint; Rust unit tests (on Linux); build the image on amd64 and arm64 runners and run it under Docker on both and under Apptainer on amd64 (as a RHEL cluster does), the two architectures' output digests compared |
 | `latest-deps.yml` | Monthly (the 1st), manual before a release | The suite on the newest dependency releases, Python 3.10–3.14, with compatible Rust updates; a failure opens or updates one `latest-deps` issue |
 | `release.yml` | Tag push `X.Y.Z` | Verify the version sources, build the Linux and macOS wheels and the sdist, publish PyPI and Docker (amd64 and arm64), create the GitHub Release |
-| `wheels.yml` | Push/PR touching `rust/`, `pyproject.toml`, the wheel actions or the check scripts; manual | Build the Linux and macOS wheels with the release's actions and install them (Linux in Rocky Linux 8 and 9 containers, Python 3.10 to 3.14; macOS on an Apple silicon runner, 3.10 and 3.14): `pip` with binary wheels only, the suite, and a counting run whose output digests must match everywhere; publishes nothing |
+| `wheels.yml` | Push/PR touching `rust/`, `pyproject.toml`, the wheel actions or the check scripts; manual | Build the Linux and macOS wheels with the release's actions and install them (Linux in Rocky Linux 8 and 9 containers, Python 3.10 to 3.14; macOS on an Apple silicon runner, 3.10 and 3.14, on a PR into `main` or by hand): `pip` with binary wheels only, the suite, and a counting run whose output digests must match everywhere; publishes nothing |
 | `nextflow-lint.yml` | Push/PR touching `nextflow/` | Strict-syntax lint; every process `nextflow inspect` resolves runs the manifest's image |
 | `deploy-docs.yml` | Push to main or develop (docs/) | Deploy versioned docs via `mike` (`stable` from main, `dev` from develop) |
 
