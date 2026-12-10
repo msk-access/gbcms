@@ -156,7 +156,7 @@ for obs in result.observations:
 
 | Parameter | Description |
 |:----------|:------------|
-| `bam` | Indexed BAM/CRAM. |
+| `bam` | Coordinate-sorted and indexed BAM/CRAM. gbcms detects disorder it reads but cannot prove order: records it sees out of coordinate order raise `RuntimeError`, which names the file. |
 | `variants` | Variants to observe. `variant_index` indexes into this list **positionally** — it is never filtered or reordered, so the join key stays meaningful even when a variant fails validation. |
 | `reference_fasta` | **Required** (or carried by `config`): the reference variants are normalized and judged against. |
 | `is_maf` | Set when variants came from a MAF, whose `-` alleles need anchor resolution. |

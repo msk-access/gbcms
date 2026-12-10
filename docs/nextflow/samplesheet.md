@@ -17,7 +17,7 @@ sample3,/path/to/sample3.bam,/path/to/sample3.bam.bai
 |:-------|:---------|:------------|
 | `sample` | Yes | Sample identifier (used in output filenames) |
 | `bam` | Yes | Path to BAM or CRAM file |
-| `bai` | No | Path to index file. Auto-discovers `.bam.bai`/`.bai` for BAM or `.cram.crai`/`.crai` for CRAM. |
+| `bai` | No | Path to index file. It must index this BAM/CRAM: an index made from another file makes the region reader miss reads. gbcms detects disorder it reads but cannot prove order; where it sees it, the sample fails with an error that names the file. Auto-discovers `.bam.bai`/`.bai` for BAM or `.cram.crai`/`.crai` for CRAM. |
 | `suffix` | No | Per-sample output suffix |
 | `bam_type` | No | BAM type label for [multi-BAM merging](#multi-bam-type-merging) (e.g., `duplex`, `simplex`) |
 | `tsb` | No | Tumor_Sample_Barcode pattern(s) for [MAF filtering](#multi-sample-maf-filtering) |

@@ -19,6 +19,7 @@
 //! - [`mfsd`] — Mutant Fragment Size Distribution statistics (KS test, LLR, mean)
 //! - [`rna`] — RNA-seq-specific alignment filters and utilities
 //! - [`parquet_writer`] — Parquet output for fragment size distributions
+//! - [`order`] — The sort-order checks on the records each count reads (at open and on each fetch)
 
 mod engine;
 mod fragment;
@@ -36,6 +37,7 @@ mod utils;
 pub(crate) mod mfsd;
 pub(crate) mod rna;
 pub(crate) mod parquet_writer;
+pub(crate) mod order;
 
 // Re-export the PyO3 entry points so lib.rs can register them
 pub use engine::count_bam_binned;

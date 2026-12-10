@@ -51,7 +51,7 @@ type BinOutput = (
     (HashSet<u64>, HashSet<u64>),
 );
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use log::{debug, info, trace, warn};
 use bio::alignment::pairwise::Aligner;
 
@@ -68,6 +68,7 @@ use super::observed;
 use super::carrier;
 use super::judge;
 use super::junction;
+use super::order::{self, OutOfOrder};
 use crate::shared::baq::apply_heuristic_baq;
 
 
@@ -665,6 +666,11 @@ fn count_bam_binned_core(
             )
         })?;
     }
+    // Sort-order check (c) (see `order`): the first records of the file, once per count call
+    // and before any bin. It reads the whole input, so no bin geometry changes it. Check (d)
+    // and the wide read run on each bin's fetch (`count_bin_shared`).
+    order::check_order_prefix(&bam_path, fasta_path_owned.as_deref())
+        .map_err(|o| pyo3::exceptions::PyRuntimeError::new_err(format!("{bam_path}: {o}")))?;
     let bins = build_genomic_bins(&variants, header_reader.header(), window, max_variants);
 
     let n = variants.len();
@@ -734,6 +740,9 @@ fn count_bam_binned_core(
                                     anyhow::anyhow!("Failed to set CRAM reference: {}", e)
                                 })?;
                             }
+                            // The file that the wide read opens again after a read error
+                            // that only it met (see `order::read_fetch`).
+                            order::reads_on_this_thread(&bam_path, fasta_path_owned.as_deref());
                             Ok(reader)
                         })();
                         // Thread-local FASTA reader for splice motif classification
@@ -978,7 +987,12 @@ fn count_bam_binned_core(
 
             Ok((all_counts, observations))
         }
-        Err(e) => Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{}", e))),
+        // The order error names the file, as check (c) does at open. Every other error is as
+        // it was.
+        Err(e) => Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(match e.downcast_ref::<OutOfOrder>() {
+            Some(o) => format!("{bam_label}: {o}"),
+            None => format!("{}", e),
+        })),
     }
 }
 
@@ -1143,7 +1157,8 @@ pub fn count_bam_binned_observations(
 ///
 /// # Errors
 ///
-/// Returns error if BAM fetch fails or record reading fails.
+/// Returns error if BAM fetch fails or record reading fails, or the order error
+/// ([`OutOfOrder`]) where a sort-order check sees records out of coordinate order.
 /// No silent failures — all I/O errors are propagated.
 #[allow(clippy::too_many_arguments)]
 fn count_bin_shared(
@@ -1185,9 +1200,6 @@ fn count_bin_shared(
     // (strandedness, anchor overlap) are applied in Phase 1 because they
     // depend on variant-specific properties (gene_strand, variant.pos).
 
-    bam.fetch((bin.tid, bin.start, bin.end))
-        .context("count_bin_shared: failed to fetch bin region")?;
-
     let mut read_cache: Vec<Record> = Vec::new();
     let mut mapq_filtered: u64 = 0;
 
@@ -1203,9 +1215,13 @@ fn count_bin_shared(
     let mut filter_counts = crate::shared::filters::FilterCounts::default();
     let (mut no_bases_seen, mut no_quals_seen) = (HashSet::new(), HashSet::new());
 
-    for result in bam.records() {
-        let record = result.context("count_bin_shared: error reading BAM record")?;
-
+    // One fetch of the whole bin, with the sort-order checks (`order::read_fetch`). Check (d)
+    // reads every record that the fetch returns, also the records that the filters below drop.
+    // Where the bin does not reach the contig's end, the fetch is the wide read. Where a check
+    // sees records out of coordinate order, the bin stops with the order error before any row
+    // is counted. On a coordinate-sorted file the closure gets the same records, in the same
+    // order, as from the bin's own fetch, and each error stays as it was.
+    order::read_fetch(bam, bin.tid, (bin.start, bin.end), &mut |record: Record| {
         // Universal flag filters (delegated to shared::filters::ReadFilter).
         let (no_bases_before, no_quals_before) = (filter_counts.no_bases, filter_counts.no_quals);
         if !read_filter.passes(&record, &mut filter_counts) {
@@ -1214,7 +1230,7 @@ fn count_bin_shared(
             } else if filter_counts.no_quals != no_quals_before {
                 no_quals_seen.insert(record_identity(&record));
             }
-            continue;
+            return;
         }
 
         // MAPQ filter: DNA mode uses simple threshold, RNA mode uses NH rescue.
@@ -1230,7 +1246,7 @@ fn count_bin_shared(
             // Only filter reads that truly fail RNA validation (MAPQ<threshold AND NH>1).
             if record.mapq() > 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
                 mapq_filtered += 1;
-                continue;
+                return;
             }
             // MAPQ=0 reads: keep in cache for MQ0 tracking; will be handled in Phase 1
             if record.mapq() == 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
@@ -1241,17 +1257,17 @@ fn count_bin_shared(
             // DNA mode: filter reads with 0 < MAPQ < min_mapq.
             // MAPQ=0 reads are KEPT for MQ0 tracking in Phase 1.
             mapq_filtered += 1;
-            continue;
+            return;
         }
 
         // A read ends at its fragment end: read-through bases past it are adapter,
         // hard-clipped here, as if trimmed, so that no rule sees them as bases or reach.
         let Some(record) = crate::shared::bam_utils::clip_to_fragment(record) else {
             trace!("clip_to_fragment: no aligned base inside the fragment");
-            continue;
+            return;
         };
         read_cache.push(record);
-    }
+    })?;
 
     debug!(
         "Bin tid={} {}-{}: {} reads cached ({} filtered: dup={} sec={} supp={} qc={} pair={} indel={} no_bases={} unmapped={} no_quals={} mapq={})",
@@ -6742,5 +6758,1143 @@ mod tests {
             }
             assert_eq!(runs[0].0, if min_baseq <= 5 { 14 } else { 13 }, "--min-baseq {min_baseq}");
         }
+    }
+
+    // ── The sort-order checks (`order`): check (c) at open; check (d) and the wide read on each fetch ──
+    //
+    // Every file out of order below is made up here, on the constructions that the design's
+    // research and review used: BAMs with two starts swapped, read through the index of their
+    // sorted twin; CRAMs with one read moved early, each with its own index; a shuffled CRAM read
+    // through the index that a failed indexing left.
+    // `unchecked` runs a fetch or a count as before the checks, to compare. The detection tests
+    // print their tables (`DETECTION ...` lines) and assert what they measure.
+
+    use crate::shared::bam_utils::oracle::{pair, random_cigar, record};
+
+    /// Runs `f` with the checks off on this thread, as before the checks.
+    fn unchecked<T>(f: impl FnOnce() -> T) -> T {
+        order::CHECKS_OFF_FOR_TESTS.with(|c| c.set(true));
+        let out = f();
+        order::CHECKS_OFF_FOR_TESTS.with(|c| c.set(false));
+        out
+    }
+
+    /// Writes `records` in the order given (sorted or not) to `path`, with `contigs` (name,
+    /// length) and `@HD SO:<so>` where given: a BAM at `level`, or a CRAM against the FASTA `cram`.
+    fn write_as_given(path: &std::path::Path, contigs: &[(&str, i64)], so: Option<&str>, records: &[Record], cram: Option<&std::path::Path>, level: bam::CompressionLevel) {
+        let mut header = bam::Header::new();
+        if let Some(so) = so {
+            let mut hd = bam::header::HeaderRecord::new(b"HD");
+            hd.push_tag(b"VN", "1.6");
+            hd.push_tag(b"SO", so);
+            header.push_record(&hd);
+        }
+        for &(name, n) in contigs {
+            let mut sq = bam::header::HeaderRecord::new(b"SQ");
+            sq.push_tag(b"SN", name);
+            sq.push_tag(b"LN", n);
+            header.push_record(&sq);
+        }
+        let format = if cram.is_some() { bam::Format::Cram } else { bam::Format::Bam };
+        let mut writer = bam::Writer::from_path(path, &header, format).expect("a writer");
+        match cram {
+            Some(r) => writer.set_reference(r).expect("the reference"),
+            None => writer.set_compression_level(level).expect("a compression level"),
+        }
+        for r in records {
+            writer.write(r).expect("a record written");
+        }
+    }
+
+    /// Builds the index of the file at `path` (a `.bai`, or a `.crai` for a CRAM): whether htslib
+    /// built it.
+    fn indexed(path: &std::path::Path) -> bool {
+        bam::index::build(path, None, bam::index::Type::Bai, 1).is_ok()
+    }
+
+    /// A FASTA of `contigs` (name, bases), with its index, in the temporary folder.
+    fn temp_fasta_of(tag: &str, contigs: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.fa", std::process::id()));
+        let (mut fa, mut fai, mut at) = (Vec::new(), String::new(), 0usize);
+        for (name, seq) in contigs {
+            let head = format!(">{name}\n");
+            at += head.len();
+            fai.push_str(&format!("{name}\t{}\t{at}\t{}\t{}\n", seq.len(), seq.len(), seq.len() + 1));
+            fa.extend_from_slice(head.as_bytes());
+            fa.extend_from_slice(seq);
+            fa.push(b'\n');
+            at += seq.len() + 1;
+        }
+        std::fs::write(&path, fa).unwrap();
+        std::fs::write(path.with_extension("fa.fai"), fai).unwrap();
+        path
+    }
+
+    /// Removes each file of `paths` with its index (`.bai`, `.crai`, `.fai`).
+    fn remove_with_index(paths: &[&std::path::Path]) {
+        for p in paths {
+            for ext in ["", ".bai", ".crai", ".fai"] {
+                std::fs::remove_file(format!("{}{ext}", p.display())).ok();
+            }
+        }
+    }
+
+    /// Writes `records` (sorted by start here, equal starts in their order) to an indexed BAM in
+    /// the temporary folder, with contigs `1` of `len` bases and `2` of 1,000 bases, at `level`.
+    fn temp_bam(tag: &str, len: i64, records: &mut [Record], level: bam::CompressionLevel) -> std::path::PathBuf {
+        records.sort_by_key(Record::pos);
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.bam", std::process::id()));
+        write_as_given(&path, &[("1", len), ("2", 1_000)], None, records, None, level);
+        assert!(indexed(&path), "an index");
+        path
+    }
+
+    /// Removes a BAM that `temp_bam` wrote, and its index.
+    fn remove_bam(path: &std::path::Path) {
+        remove_with_index(&[path]);
+    }
+
+    /// A record's span as htslib's region reader reads it: its start, and its end from its CIGAR's
+    /// reference ops, one base past the start where it has none or is flagged unmapped
+    /// (`bam_endpos`).
+    fn htslib_span(r: &Record) -> (i64, i64) {
+        let rlen = if r.is_unmapped() { 0 } else { ref_end(r) - r.pos() };
+        (r.pos(), r.pos() + rlen.max(1))
+    }
+
+    /// How many of `records` lie on contig `tid` with a span (as htslib reads it) that meets
+    /// `[lo, hi)`: what the fetch of a sorted file gives.
+    fn meeting(records: &[Record], tid: i32, (lo, hi): (i64, i64)) -> usize {
+        records
+            .iter()
+            .filter(|r| {
+                let (s, e) = htslib_span(r);
+                r.tid() == tid && e > lo && hi > s
+            })
+            .count()
+    }
+
+    /// Random regions on a contig of `len` bases: none; or one to eight, of one base, a few or
+    /// thousands, touching or 1 to 20,000 bases apart, sometimes from position 0, sometimes one at
+    /// the contig's end.
+    fn random_regions(rng: &mut Lcg, len: i64) -> Vec<(i64, i64)> {
+        if rng.chance(1, 10) {
+            return Vec::new();
+        }
+        let mut at = if rng.chance(1, 4) { 0 } else { rng.below(len as u64 * 3 / 4) as i64 };
+        let mut out = Vec::new();
+        for _ in 0..1 + rng.below(8) {
+            let width = match rng.below(4) {
+                0 => 1,
+                1 => 1 + rng.below(60) as i64,
+                _ => 1 + rng.below(6_000) as i64,
+            };
+            let end = (at + width).min(len);
+            if at >= end {
+                break;
+            }
+            out.push((at, end));
+            at = end
+                + match rng.below(4) {
+                    0 => 0,
+                    1 => 1 + rng.below(20) as i64,
+                    _ => rng.below(20_000) as i64,
+                };
+        }
+        if rng.chance(1, 4) {
+            let from = len - 1 - rng.below(3_000) as i64;
+            if out.last().is_none_or(|last| last.1 < from) {
+                out.push((from, len));
+            }
+        }
+        out
+    }
+
+    /// What [`bin_count`] gives: each row's counts and the observations, in the debug form, and
+    /// the identities of the records stored without bases and without qualities.
+    type BinCounted = (Vec<String>, Vec<String>, (HashSet<u64>, HashSet<u64>));
+
+    /// One bin's counts (each row's `BaseCounts` and the observations, in the debug form, every
+    /// field) from the file at `path` (a CRAM read against `reference`), and the per-BAM
+    /// identities of the records stored without bases or qualities; or the bin's error. Each
+    /// row's counts hold the four count relations.
+    #[allow(clippy::too_many_arguments)]
+    fn bin_count(
+        path: &std::path::Path,
+        reference: Option<&std::path::Path>,
+        bin: &GenomicBin,
+        variants: &[Variant],
+        decomposed: &[Option<Variant>],
+        (judge, mode, backend): (judge::ReadJudge, &str, &AlignmentBackend),
+        (apply_baq, mfsd): (bool, bool),
+        far_reference: Option<&crate::normalize::fasta::CachedFasta>,
+    ) -> Result<BinCounted> {
+        let mut bam = bam::IndexedReader::from_path(path).expect("the file");
+        if let Some(r) = reference {
+            bam.set_reference(r).expect("the reference");
+        }
+        order::reads_on_this_thread(path.to_str().unwrap(), reference.map(|r| r.to_str().unwrap()));
+        let siblings = vec![Vec::new(); variants.len()];
+        let (rows, mut obs, sets) = count_bin_shared(
+            &mut bam, bin, variants, decomposed, &siblings, 1, 20, true, true, true, false, false, false, 10, backend,
+            judge, apply_baq, None, mode, false, rna::Strandedness::Unstranded, mfsd, &None, &None, &mut None,
+            far_reference, false, true,
+        )?;
+        for (_, c) in &rows {
+            assert_counts_hold(c);
+        }
+        obs.sort_by_key(|o| (o.variant_index, o.molecule_hash, o.allele, o.best_qual, o.min_mapq));
+        Ok((rows.iter().map(|(i, c)| format!("{i} {c:?}")).collect(), obs.iter().map(|o| format!("{o:?}")).collect(), sets))
+    }
+
+    /// Rows of every kind on `ctx` (`random_row_at`), some with a decomposed twin, and reads: each
+    /// row's reads of both alleles around it (mates, clips, errors, MAPQ 0, a few of random shape),
+    /// and reads of random shape anywhere (splices up to 50 kb), with no two fragments named alike.
+    fn rows_and_reads(rng: &mut Lcg, ctx: &[u8], rows: usize) -> (Vec<Variant>, Vec<Option<Variant>>, Vec<Record>) {
+        let (mut variants, mut decomposed, mut reads) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 0..rows {
+            let at = 1_000 + rng.below(ctx.len() as u64 - 2_200) as usize;
+            let (v, r, a) = random_row_at(rng, ctx, at);
+            let lo = at - 350;
+            let local = &ctx[lo..at + r.len() + 350];
+            let n = 40 + rng.below(80) as usize;
+            for mut rec in allele_reads(rng, local, at - lo, &r, &a, n) {
+                rec.set_pos(rec.pos() + lo as i64);
+                let name = [format!("r{k}.").as_bytes(), rec.qname()].concat();
+                rec.set_qname(&name);
+                if rng.chance(1, 3) {
+                    pair(rng, &mut rec);
+                }
+                reads.push(rec);
+            }
+            decomposed.push(rng.chance(1, 4).then(|| random_row_at(rng, ctx, at).0));
+            variants.push(v);
+        }
+        for i in 0..300 {
+            let pos = rng.below(ctx.len() as u64) as i64;
+            let cigar = random_cigar(rng);
+            let mut rec = record(rng, format!("b{i}").as_bytes(), cigar, pos);
+            rec.set_flags(if rng.chance(1, 2) { 0x10 } else { 0 });
+            if rng.chance(1, 2) {
+                pair(rng, &mut rec);
+            }
+            reads.push(rec);
+        }
+        (variants, decomposed, reads)
+    }
+
+    /// A read named `name` of `ctx`'s bases at `[pos, pos + len)` (with `edits` written over
+    /// them), `len`M, MAPQ `mapq`, forward, qualities 30.
+    fn plain_read(name: &str, ctx: &[u8], pos: usize, len: usize, edits: &[(usize, u8)], mapq: u8) -> Record {
+        let mut seq = ctx[pos..pos + len].to_vec();
+        for &(at, b) in edits {
+            seq[at - pos] = b;
+        }
+        let mut rec = Record::new();
+        rec.set(name.as_bytes(), Some(&CigarString(vec![Cigar::Match(len as u32)])), &seq, &vec![30; len]);
+        rec.set_pos(pos as i64);
+        rec.set_tid(0);
+        rec.set_mapq(mapq);
+        rec.set_flags(0);
+        rec
+    }
+
+    /// Two indexed BAMs of one layout (uncompressed blocks, records of the same sizes): `reads`
+    /// sorted, and the same records with the starts of the records named `x` and `y` swapped (out
+    /// of coordinate order), read through the index of the sorted file. Gives the path of the
+    /// unsorted file.
+    fn unsorted_through_a_usable_index(tag: &str, reads: &mut [Record], x: &[u8], y: &[u8]) -> std::path::PathBuf {
+        let sorted = temp_bam(&format!("{tag}-sorted"), 100_000, reads, bam::CompressionLevel::Uncompressed);
+        let i = reads.iter().position(|r| r.qname() == x).expect("x");
+        let j = reads.iter().position(|r| r.qname() == y).expect("y");
+        let (pi, pj) = (reads[i].pos(), reads[j].pos());
+        reads[i].set_pos(pj);
+        reads[j].set_pos(pi);
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-unsorted-{}.bam", std::process::id()));
+        write_as_given(&path, &[("1", 100_000), ("2", 1_000)], None, reads, None, bam::CompressionLevel::Uncompressed);
+        std::fs::copy(sorted.with_extension("bam.bai"), path.with_extension("bam.bai")).expect("the index");
+        let size = |p: &std::path::Path| std::fs::metadata(p).expect("a file").len();
+        assert_eq!(size(&path), size(&sorted), "one layout");
+        remove_bam(&sorted);
+        path
+    }
+
+    /// The bin of row `row` built from `variants` on the BAM at `path` (production geometry), and
+    /// what counting it gives (its counts, or its error), with the checks or without them.
+    fn row_bin_count(path: &std::path::Path, variants: &[Variant], row: usize, checked: bool) -> Result<BinCounted> {
+        let header = bam::IndexedReader::from_path(path).expect("the BAM").header().clone();
+        let bins = build_genomic_bins(variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
+        let bin = bins.iter().find(|b| b.variant_indices.contains(&row)).expect("the row's bin");
+        let decomposed = vec![None; variants.len()];
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let count = || bin_count(path, None, bin, variants, &decomposed, call, (false, false), None);
+        if checked {
+            count()
+        } else {
+            unchecked(count)
+        }
+    }
+
+    /// Whether counting gave the order error (any other error fails the test).
+    fn order_error<T>(counted: &Result<T>) -> bool {
+        match counted {
+            Ok(_) => false,
+            Err(e) => e.downcast_ref::<OutOfOrder>().map(|_| true).unwrap_or_else(|| panic!("not the order error: {e:#}")),
+        }
+    }
+
+    /// The order error that counting gave.
+    fn the_order_error<T>(counted: Result<T>) -> OutOfOrder {
+        let Err(e) = counted else { panic!("no order error") };
+        e.downcast_ref::<OutOfOrder>().cloned().unwrap_or_else(|| panic!("not the order error: {e:#}"))
+    }
+
+    /// Row `row`'s counts in what counting gave.
+    fn row_counts(counted: &BinCounted, row: usize) -> String {
+        counted.0.iter().find(|r| r.starts_with(&format!("{row} "))).expect("the row").clone()
+    }
+
+    #[test]
+    fn an_unsorted_bam_with_two_rows_apart_stops_where_it_was_counted_with_no_word() {
+        // Two SNV rows 5 kb apart in one bin. The first read of the first row swaps its start with
+        // the first read of the second row, and the file is read through its sorted twin's index.
+        // Without the checks, the bin is counted with no word. With them, the bin's fetch reads the
+        // moved record (now at 5,950) and then the first row's reads after it: the order error, on
+        // contig 1, before any row is counted. Check (c) stops the file at open.
+        let mut rng = Lcg::new(0x5eed_0513);
+        let ctx = reference(&mut rng, 10_000);
+        let rows = [1_000usize, 6_000];
+        let mut variants = Vec::new();
+        let mut reads = Vec::new();
+        for (k, &at) in rows.iter().enumerate() {
+            let alt = if ctx[at] == b'A' { b'C' } else { b'A' };
+            variants.push(build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), std::str::from_utf8(&[alt]).unwrap()));
+            for i in 0..8 {
+                let start = at - 50 + 5 * i;
+                let edits: &[(usize, u8)] = if i % 2 == 0 { &[(at, alt)] } else { &[] };
+                reads.push(plain_read(&format!("{}{i}", ["a", "b"][k]), &ctx, start, 100, edits, 60));
+            }
+        }
+        let path = unsorted_through_a_usable_index("two-rows", &mut reads, b"a0", b"b0");
+        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
+        assert!(!row_counts(&silent, 0).contains("dp: 0,"), "{}", row_counts(&silent, 0));
+        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
+            OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
+                assert_eq!((contig.as_str(), before, after), ("1", 5_950, 955));
+            }
+            other => panic!("{other}"),
+        }
+        assert!(order::check_order_prefix(path.to_str().unwrap(), None).is_err(), "check (c)");
+        remove_bam(&path);
+    }
+
+    #[test]
+    fn an_unsorted_bam_with_two_reads_of_one_row_swapped_stops_before_the_row_is_counted() {
+        // One SNV row at 1,000; reads starting at 990 and at 1,019 swap their starts. The bin's
+        // fetch reads the record now at 1,019 and then the read at 1,000 after it: the order error.
+        // Without the checks the row is counted with no word (DP 4: all six reads are read). Check
+        // (c) stops the file at open.
+        let mut rng = Lcg::new(0x5eed_0514);
+        let ctx = reference(&mut rng, 10_000);
+        let at = 1_000usize;
+        let alt = if ctx[at] == b'A' { b'C' } else { b'A' };
+        let variants = vec![build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), std::str::from_utf8(&[alt]).unwrap())];
+        let carries = [(at, alt)];
+        let mut reads: Vec<Record> = [960usize, 975, 990, 1_000, 1_019, 1_030]
+            .iter()
+            .enumerate()
+            .map(|(i, &start)| plain_read(&format!("r{i}"), &ctx, start, 60, if i % 2 == 0 && start <= at { &carries[..] } else { &[] }, 60))
+            .collect();
+        let path = unsorted_through_a_usable_index("one-row", &mut reads, b"r2", b"r4");
+        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
+        assert!(row_counts(&silent, 0).contains("dp: 4,"), "{}", row_counts(&silent, 0));
+        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
+            OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
+                assert_eq!((contig.as_str(), before, after), ("1", 1_019, 1_000));
+            }
+            other => panic!("{other}"),
+        }
+        assert!(order::check_order_prefix(path.to_str().unwrap(), None).is_err(), "check (c)");
+        remove_bam(&path);
+    }
+
+    #[test]
+    fn the_order_check_reads_the_records_that_the_read_filter_drops() {
+        // Twelve reads of 300 bases starting at 900, 910, ..., 1,010; the reads at 920 and 940
+        // swap their starts, and the three reads out of place (now at 940, 930 and 920) are
+        // flagged duplicate. The read filter drops them, so the records the bin keeps are in order
+        // (without the checks, DP 8: the 11 reads over the row less the three). Check (d) reads
+        // the records before the filter: the order error, the record at 930 after the one at 940.
+        let mut rng = Lcg::new(0x5eed_0a7a);
+        let ctx = reference(&mut rng, 10_000);
+        let at = 1_000usize;
+        let alt = if ctx[at] == b'A' { "C" } else { "A" };
+        let variants = vec![build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), alt)];
+        let mut reads: Vec<Record> = (0..12).map(|i| plain_read(&format!("r{i:02}"), &ctx, 900 + 10 * i, 300, &[], 60)).collect();
+        for r in &mut reads[2..5] {
+            r.set_flags(0x400);
+        }
+        let path = unsorted_through_a_usable_index("dropped", &mut reads, b"r02", b"r04");
+        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
+        assert!(row_counts(&silent, 0).contains("dp: 8,"), "{}", row_counts(&silent, 0));
+        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
+            OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
+                assert_eq!((contig.as_str(), before, after), ("1", 940, 930));
+            }
+            other => panic!("{other}"),
+        }
+        remove_bam(&path);
+    }
+
+    /// What one fetch of a file out of order shows: whether the region's own fetch (no checks)
+    /// missed records; whether the checks fired; and, where they did not, whether the records they
+    /// handed on miss records.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Seen {
+        missed: bool,
+        fired: bool,
+        short: bool,
+    }
+
+    /// [`Seen`] for the fetch of `region` on contig `tid`, `truth` records meeting it.
+    fn seen_in(bam: &mut bam::IndexedReader, tid: u32, region: (i64, i64), truth: usize) -> Seen {
+        let mut own = 0usize;
+        let out = unchecked(|| order::read_fetch(bam, tid, region, &mut |_| own += 1));
+        assert!(!order_error(&out), "no check runs unchecked");
+        let mut got = 0usize;
+        let fired = order_error(&order::read_fetch(bam, tid, region, &mut |_| got += 1));
+        Seen { missed: own < truth, fired, short: !fired && got < truth }
+    }
+
+    /// The detection over a set of files out of order, from the check at open (c) and the fetches.
+    #[derive(Debug, Default)]
+    struct Detection {
+        files: usize,
+        prefix_fired: usize,
+        fetches: usize,
+        /// fetches where the region's own fetch missed records
+        missed: usize,
+        /// of them, fetches where the checks fired
+        fired_on_missed: usize,
+        /// fetches where the checks fired
+        fired: usize,
+        /// fetches where the checks did not fire and the records handed on miss records
+        short: usize,
+        /// files where the region's own fetch missed records on some fetch
+        missed_files: usize,
+        /// files that the fetches alone stop (as where the disorder lies past the first 10,000
+        /// records)
+        stops: usize,
+        /// files that the fetches do not stop, with records missed
+        short_files: usize,
+    }
+
+    impl Detection {
+        fn file(&mut self, prefix_fired: bool, seen: &[Seen]) {
+            self.files += 1;
+            self.prefix_fired += usize::from(prefix_fired);
+            for s in seen {
+                self.fetches += 1;
+                self.missed += usize::from(s.missed);
+                self.fired_on_missed += usize::from(s.missed && s.fired);
+                self.fired += usize::from(s.fired);
+                self.short += usize::from(s.short);
+            }
+            let stops = seen.iter().any(|s| s.fired);
+            self.missed_files += usize::from(seen.iter().any(|s| s.missed));
+            self.stops += usize::from(stops);
+            self.short_files += usize::from(!stops && seen.iter().any(|s| s.short));
+        }
+
+        fn print(&self, what: &str) {
+            eprintln!(
+                "DETECTION {what}: files {} | check (c) fired {} | by the fetches alone: files stopped {}, not stopped with \
+                 records missed {} | fetches {}: own fetch missed records in {} (in {} files), the checks fired on {} of them \
+                 ({} in all), silent and short {}",
+                self.files,
+                self.prefix_fired,
+                self.stops,
+                self.short_files,
+                self.fetches,
+                self.missed,
+                self.missed_files,
+                self.fired_on_missed,
+                self.fired,
+                self.short,
+            );
+        }
+    }
+
+    #[test]
+    fn sixty_bams_with_two_starts_swapped_stop_by_whole_bins_save_where_the_stale_index_hides_the_moved_record() {
+        // The research's 60 files (its seeds and draws): 300 reads of 100 bases in uncompressed
+        // blocks; two starts at most 40 records apart swapped; read through the sorted twin's index;
+        // 8 fetches of a bin around the swapped reads each (one whole-bin fetch, as the engine
+        // reads a bin). The region's own fetch misses records in 50 files (the research's 9 silent
+        // and 41 stopped by check (d) alone). With the checks, 182 of the 223 fetches that miss
+        // records stop, and 59 of the 60 files. Every fetch the checks leave short misses the
+        // high-start record moved early, where its new start lies in a later 16 kb window than its
+        // old one: the stale index starts those fetches past it, so no read reaches it (a record
+        // in chunks that a stale index does not name). Check (c) stops all 60 at open (300
+        // records, all in the prefix); the fetch counts stand for a file whose disorder lies past
+        // its first 10,000 records.
+        let mut rng = Lcg::new(0x5c2a_7c02);
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let len = 60_000i64;
+        let mut d = Detection::default();
+        let (mut short_files, mut short_in_two_windows) = (0, 0);
+        for trial in 0..60 {
+            let n = 300usize;
+            let mut starts: Vec<i64> = (0..n).map(|_| rng.below(40_000) as i64).collect();
+            starts.sort_unstable();
+            let mut recs: Vec<Record> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &pos)| {
+                    let mut rec = Record::new();
+                    rec.set(format!("q{i:05}").as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &[b'A'; 100], &[30; 100]);
+                    rec.set_pos(pos);
+                    rec.set_tid(0);
+                    rec.set_mapq(60);
+                    rec.set_flags(0);
+                    rec
+                })
+                .collect();
+            let sorted = dir.join(format!("gbcms-order-sw-a-{trial}-{tag}.bam"));
+            write_as_given(&sorted, &[("1", len)], Some("coordinate"), &recs, None, bam::CompressionLevel::Uncompressed);
+            assert!(indexed(&sorted));
+            let i = rng.below(n as u64 - 1) as usize;
+            let j = i + 1 + rng.below((n - i - 1) as u64).min(40) as usize;
+            let (pi, pj) = (recs[i].pos(), recs[j].pos());
+            recs[i].set_pos(pj);
+            recs[j].set_pos(pi);
+            let path = dir.join(format!("gbcms-order-sw-b-{trial}-{tag}.bam"));
+            write_as_given(&path, &[("1", len)], Some("coordinate"), &recs, None, bam::CompressionLevel::Uncompressed);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), std::fs::metadata(&sorted).unwrap().len(), "one layout");
+            std::fs::copy(format!("{}.bai", sorted.display()), format!("{}.bai", path.display())).expect("the index");
+            let prefix = order::check_order_prefix(path.to_str().unwrap(), None).is_err();
+            let mut bam = bam::IndexedReader::from_path(&path).expect("the file");
+            let mut bins = Vec::new();
+            for _ in 0..8 {
+                let centre = if rng.chance(1, 2) { pi } else { pj };
+                let lo = (centre - rng.below(3_000) as i64).max(0);
+                let hi = (centre + 1 + rng.below(3_000) as i64).min(len);
+                bins.push(seen_in(&mut bam, 0, (lo, hi), meeting(&recs, 0, (lo, hi))));
+            }
+            d.file(prefix, &bins);
+            if bins.iter().any(|s| s.short) {
+                short_files += 1;
+                short_in_two_windows += usize::from(pi >> 14 != pj >> 14);
+            }
+            drop(bam);
+            remove_with_index(&[&sorted, &path]);
+        }
+        d.print("60 BAMs, two starts swapped, sorted twin's index; 8 whole-bin fetches each");
+        eprintln!("DETECTION 60 BAMs: {short_files} files with a fetch the checks leave short, {short_in_two_windows} of them with the swapped starts in two 16 kb windows");
+        assert_eq!((d.prefix_fired, d.missed_files), (60, 50), "check (c), and the research's files that miss records");
+        assert_eq!((d.missed, d.fired_on_missed, d.short, d.stops), (223, 182, 41, 59), "{d:?}");
+        assert_eq!(short_in_two_windows, short_files, "the checks leave a fetch short only where the stale index hides the record");
+    }
+
+    #[test]
+    fn twenty_crams_with_a_read_moved_early_and_their_own_index_stop() {
+        // The research's 20 CRAMs (its seeds and draws): 400 reads, one moved ahead of up to 40
+        // earlier ones, indexed by htslib itself (it checks container starts, not the records in a
+        // slice); 8 fetches each (4 around the moved read, 4 over the reads it now precedes, ending
+        // before it). The wide read reads on past the moved read and fires on every fetch that
+        // missed reads. Check (c) stops every file at open (all in the prefix).
+        let mut rng = Lcg::new(0x5c2a_7c03);
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let len = 20_000usize;
+        let ctx = reference(&mut rng, len);
+        let fasta = temp_fasta("order-cram", &ctx);
+        let (mut d, mut built) = (Detection::default(), 0);
+        for trial in 0..20 {
+            let n = 400;
+            let mut starts: Vec<i64> = (0..n).map(|_| rng.below(15_000) as i64).collect();
+            starts.sort_unstable();
+            let mut recs: Vec<Record> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &pos)| {
+                    let p = pos as usize;
+                    let mut rec = Record::new();
+                    rec.set(format!("c{i:05}").as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &ctx[p..p + 100], &[30; 100]);
+                    rec.set_pos(pos);
+                    rec.set_tid(0);
+                    rec.set_mapq(60);
+                    rec.set_flags(0);
+                    rec
+                })
+                .collect();
+            let i = rng.below(n as u64 - 50) as usize;
+            let j = i + 1 + rng.below(40) as usize;
+            let moved = recs.remove(j);
+            recs.insert(i, moved);
+            let path = dir.join(format!("gbcms-order-cram-{trial}-{tag}.cram"));
+            write_as_given(&path, &[("1", len as i64)], Some("coordinate"), &recs, Some(&fasta), bam::CompressionLevel::Fastest);
+            if !indexed(&path) {
+                remove_with_index(&[&path]);
+                continue;
+            }
+            built += 1;
+            let prefix = order::check_order_prefix(path.to_str().unwrap(), Some(fasta.to_str().unwrap())).is_err();
+            let mut bam = bam::IndexedReader::from_path(&path).expect("the file");
+            bam.set_reference(&fasta).expect("the reference");
+            let mut seen = Vec::new();
+            for k in 0..8 {
+                let (lo, hi) = if k % 2 == 0 {
+                    let centre = recs[i].pos();
+                    ((centre - rng.below(2_000) as i64).max(0), (centre + 1 + rng.below(2_000) as i64).min(len as i64))
+                } else {
+                    let (a, b) = (recs[i + 1].pos(), recs[i].pos());
+                    let lo = (a - rng.below(500) as i64).max(0);
+                    (lo, (a + 1 + rng.below((b - a).max(1) as u64) as i64).min(b).max(lo + 1))
+                };
+                seen.push(seen_in(&mut bam, 0, (lo, hi), meeting(&recs, 0, (lo, hi))));
+            }
+            d.file(prefix, &seen);
+            drop(bam);
+            remove_with_index(&[&path]);
+        }
+        remove_with_index(&[&fasta]);
+        d.print("20 CRAMs, one read moved up to 40 records early, own .crai; 8 fetches each");
+        assert_eq!(built, 20, "htslib indexes every one");
+        assert_eq!(d.prefix_fired, 20, "check (c)");
+        assert!(d.missed > 0, "{d:?}");
+        assert_eq!(d.fired_on_missed, d.missed, "the checks fire on every fetch that missed reads");
+        assert_eq!((d.stops, d.short), (20, 0), "{d:?}");
+    }
+
+    /// The design review's probe layout: contigs c1 and c2 of 20,000 bases and 3,000 reads of 100 bases on
+    /// each, one every 5 bases from 100, named `a<i>` and `b<i>`.
+    fn probe_reads(c1: &[u8], c2: &[u8]) -> Vec<Record> {
+        let mut out = Vec::new();
+        for (tid, (name, seq)) in [("a", c1), ("b", c2)].into_iter().enumerate() {
+            for i in 0..3_000usize {
+                let pos = 100 + 5 * i;
+                let mut rec = Record::new();
+                rec.set(format!("{name}{i}").as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &seq[pos..pos + 100], &[40; 100]);
+                rec.set_pos(pos as i64);
+                rec.set_tid(tid as i32);
+                rec.set_mapq(60);
+                rec.set_flags(0);
+                out.push(rec);
+            }
+        }
+        out
+    }
+
+    /// The design review's fetches: on c1, from 9,000 to 12,550 every 50 bases, 10, 200 and 1,000 bases
+    /// wide (216); and its five fixed regions.
+    fn probe_fetches() -> Vec<(u32, (i64, i64))> {
+        let mut out: Vec<(u32, (i64, i64))> =
+            (9_000..12_600).step_by(50).flat_map(|lo| [10, 200, 1_000].map(|w| (0u32, (lo, lo + w)))).collect();
+        out.extend([(0, (9_949, 10_050)), (0, (10_100, 10_110)), (0, (10_999, 11_010)), (0, (9_000, 20_000)), (1, (4_999, 5_010))]);
+        out
+    }
+
+    /// Check (c) and [`Seen`] over [`probe_fetches`] for the file at `path` (its records `recs`
+    /// as it holds them).
+    fn probe_seen(path: &std::path::Path, reference: Option<&std::path::Path>, recs: &[Record]) -> (bool, Vec<Seen>) {
+        let mut bam = bam::IndexedReader::from_path(path).expect("the file with its index");
+        if let Some(r) = reference {
+            bam.set_reference(r).expect("the reference");
+        }
+        let prefix = order::check_order_prefix(path.to_str().unwrap(), reference.map(|r| r.to_str().unwrap())).is_err();
+        let seen = probe_fetches().into_iter().map(|(tid, region)| seen_in(&mut bam, tid, region, meeting(recs, tid as i32, region))).collect();
+        (prefix, seen)
+    }
+
+    #[test]
+    fn the_reviews_probe_layouts_stop_and_their_sorted_twins_never_fire() {
+        // The design review's probe, rebuilt here (rust-htslib's writer and htslib 1.19.1's indexer): a BAM
+        // with the starts and bases of reads 1,960 and 2,380 swapped, read through its sorted twin's
+        // index; CRAMs with read 2,000 (start 10,100) or read 2,380 (start 12,000) written at
+        // 1,960, each with its own index; a shuffled CRAM, whose failed index still leaves a
+        // `.crai`. Each file: check (c) and 221 fetches. On the sorted twins no check fires. On the
+        // swapped BAM and the two CRAMs the checks fire on every fetch that missed records. The
+        // shuffled CRAM read through the `.crai` that its failed index left: nearly every fetch
+        // misses records, and only check (c) sees it.
+        let mut rng = Lcg::new(0x5eed_0a73);
+        let (c1, c2) = (reference(&mut rng, 20_000), reference(&mut rng, 20_000));
+        let fasta = temp_fasta_of("probe", &[("c1", &c1), ("c2", &c2)]);
+        let contigs = [("c1", 20_000i64), ("c2", 20_000)];
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let sorted = probe_reads(&c1, &c2);
+        let file = |name: &str| dir.join(format!("gbcms-order-probe-{name}-{tag}"));
+        // the BAM: uncompressed blocks, one layout
+        let (sorted_bam, swapped_bam) = (file("sorted.bam"), file("swapped.bam"));
+        write_as_given(&sorted_bam, &contigs, Some("coordinate"), &sorted, None, bam::CompressionLevel::Uncompressed);
+        assert!(indexed(&sorted_bam));
+        let mut swapped = sorted.clone();
+        let (pi, pj) = (swapped[1_960].pos(), swapped[2_380].pos());
+        let (si, sj) = (swapped[1_960].seq().as_bytes(), swapped[2_380].seq().as_bytes());
+        for (k, pos, seq) in [(1_960, pj, sj), (2_380, pi, si)] {
+            let name = swapped[k].qname().to_vec();
+            swapped[k].set(&name, Some(&CigarString(vec![Cigar::Match(100)])), &seq, &[40; 100]);
+            swapped[k].set_pos(pos);
+        }
+        write_as_given(&swapped_bam, &contigs, Some("coordinate"), &swapped, None, bam::CompressionLevel::Uncompressed);
+        assert_eq!(std::fs::metadata(&swapped_bam).unwrap().len(), std::fs::metadata(&sorted_bam).unwrap().len(), "one layout");
+        std::fs::copy(format!("{}.bai", sorted_bam.display()), format!("{}.bai", swapped_bam.display())).expect("the index");
+        let own = file("swapped-own.bam");
+        std::fs::copy(&swapped_bam, &own).expect("a copy");
+        assert!(!indexed(&own), "htslib refuses to index the swapped BAM itself");
+        remove_with_index(&[&own]);
+        // the CRAMs, each with its own index
+        let mut moved = sorted.clone();
+        let r = moved.remove(2_000);
+        moved.insert(1_960, r);
+        let mut high_early = sorted.clone();
+        let r = high_early.remove(2_380);
+        high_early.insert(1_960, r);
+        let mut shuffled = sorted.clone();
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let mut crams = Vec::new();
+        for (name, recs, so) in [("sorted", &sorted, "coordinate"), ("moved", &moved, "coordinate"), ("high_early", &high_early, "coordinate"), ("shuffled", &shuffled, "unsorted")] {
+            let path = file(&format!("{name}.cram"));
+            write_as_given(&path, &contigs, Some(so), recs, Some(&fasta), bam::CompressionLevel::Fastest);
+            let built = indexed(&path);
+            let crai_left = std::path::Path::new(&format!("{}.crai", path.display())).exists();
+            eprintln!("DETECTION probe {name}.cram: htslib index built {built}, a .crai left {crai_left}");
+            assert!(crai_left, "{name}.cram: a .crai");
+            assert_eq!(built, name != "shuffled", "{name}.cram: htslib indexes every CRAM but the shuffled one");
+            crams.push((name, path, recs.clone()));
+        }
+        // the BAMs out of order with their own index: htslib builds none, so the engine cannot open them
+        for (name, recs) in [("moved", &moved), ("high_early", &high_early)] {
+            let path = file(&format!("{name}.bam"));
+            write_as_given(&path, &contigs, Some("coordinate"), recs, None, bam::CompressionLevel::Fastest);
+            assert!(!indexed(&path), "htslib refuses to index {name}.bam");
+            assert!(bam::IndexedReader::from_path(&path).is_err());
+            remove_with_index(&[&path]);
+        }
+        let mut twins = Detection::default();
+        let (prefix, seen) = probe_seen(&sorted_bam, None, &sorted);
+        twins.file(prefix, &seen);
+        let mut each = vec![("swapped.bam".to_string(), probe_seen(&swapped_bam, None, &swapped))];
+        for (name, path, recs) in &crams {
+            let seen = probe_seen(path, Some(&fasta), recs);
+            if *name == "sorted" {
+                twins.file(seen.0, &seen.1);
+            } else {
+                each.push((format!("{name}.cram"), seen));
+            }
+        }
+        twins.print("probe sorted twins (sorted.bam, sorted.cram), 221 fetches each");
+        assert_eq!((twins.prefix_fired, twins.fired, twins.missed), (0, 0, 0), "the sorted twins");
+        for (name, (prefix, seen)) in &each {
+            let mut d = Detection::default();
+            d.file(*prefix, seen);
+            d.print(&format!("probe {name}, 221 fetches"));
+            assert!(d.prefix_fired == 1 && d.missed > 0, "{name}: {d:?}");
+            if name == "shuffled.cram" {
+                assert!(d.short > 200, "{name}: {d:?}");
+            } else {
+                assert_eq!((d.fired_on_missed, d.short), (d.missed, 0), "{name}: {d:?}");
+            }
+        }
+        remove_with_index(&[&sorted_bam, &swapped_bam, &fasta]);
+        for (_, path, _) in &crams {
+            remove_with_index(&[path]);
+        }
+    }
+
+    /// Random records sorted by contig and start (equal starts), on contigs 0 and 1 of the given
+    /// spans, mapped on either strand or placed but flagged unmapped, then a few unplaced records.
+    fn sorted_records(rng: &mut Lcg, spans: [u64; 2]) -> Vec<Record> {
+        let mut out = Vec::new();
+        for (tid, span) in spans.into_iter().enumerate() {
+            let n = 300 + rng.below(1_200) as usize;
+            let mut starts: Vec<i64> = (0..n).map(|_| rng.below(span) as i64).collect();
+            starts.sort_unstable();
+            for i in 1..n {
+                if rng.chance(1, 6) {
+                    starts[i] = starts[i - 1];
+                }
+            }
+            for (i, &pos) in starts.iter().enumerate() {
+                let cigar = random_cigar(rng);
+                let mut rec = record(rng, format!("t{tid}q{i}").as_bytes(), cigar, pos);
+                rec.set_tid(tid as i32);
+                rec.set_flags(if rng.chance(1, 40) { 0x4 } else if rng.chance(1, 2) { 0x10 } else { 0 });
+                out.push(rec);
+            }
+        }
+        for i in 0..rng.below(4) {
+            let mut rec = record(rng, format!("u{i}").as_bytes(), vec![Cigar::Match(50)], -1);
+            rec.set_tid(-1);
+            rec.set_mtid(-1);
+            rec.set_mpos(-1);
+            rec.set_flags(0x4);
+            out.push(rec);
+        }
+        out
+    }
+
+    #[test]
+    fn a_sorted_bam_or_cram_hands_on_the_same_records_with_the_checks_and_none_fires() {
+        // Random sorted BAMs (two compression levels) and CRAMs on two contigs (equal starts, clips,
+        // splices up to 50 kb, records with no reference op, placed records flagged unmapped,
+        // unplaced records last): check (c) passes; for each region of random sets, the fetch with
+        // the checks hands on exactly the records that the fetch without them gives, in order, and
+        // no check fires; a BAM's are the records meeting the region. Most fetches are wide reads
+        // (they stop at the contig's end).
+        let mut rng = Lcg::new(0x5eed_0a71);
+        let spans = [150_000u64, 25_000];
+        let lens = [220_000i64, 30_000];
+        let (c1, c2) = (reference(&mut rng, lens[0] as usize), reference(&mut rng, lens[1] as usize));
+        let fasta = temp_fasta_of("sorted", &[("1", &c1), ("2", &c2)]);
+        let (mut fetches, mut records, mut crams) = (0usize, 0usize, 0usize);
+        for trial in 0..12 {
+            let recs = sorted_records(&mut rng, spans);
+            let cram = trial % 3 == 2;
+            let path = std::env::temp_dir().join(format!("gbcms-order-sorted-{trial}-{}.{}", std::process::id(), if cram { "cram" } else { "bam" }));
+            let level = if trial % 2 == 0 { bam::CompressionLevel::Fastest } else { bam::CompressionLevel::Uncompressed };
+            write_as_given(&path, &[("1", lens[0]), ("2", lens[1])], Some("coordinate"), &recs, cram.then_some(fasta.as_path()), level);
+            assert!(indexed(&path));
+            assert_eq!(order::check_order_prefix(path.to_str().unwrap(), cram.then(|| fasta.to_str().unwrap())), Ok(()), "check (c)");
+            let mut bam = bam::IndexedReader::from_path(&path).expect("the file");
+            bam.set_reference(&fasta).expect("the reference");
+            crams += usize::from(cram);
+            for _ in 0..40 {
+                let tid = u32::from(rng.chance(1, 4));
+                for region in random_regions(&mut rng, lens[tid as usize]) {
+                    let mut got = Vec::new();
+                    order::read_fetch(&mut bam, tid, region, &mut |r| got.push(r)).expect("no check fires on a sorted file");
+                    let mut own = Vec::new();
+                    unchecked(|| order::read_fetch(&mut bam, tid, region, &mut |r| own.push(r))).expect("records");
+                    assert_eq!(got, own, "region {region:?}");
+                    if !cram {
+                        assert_eq!(own.len(), meeting(&recs, tid as i32, region), "a sorted BAM's region gives every record meeting it");
+                    }
+                    records += own.len();
+                    fetches += 1;
+                }
+            }
+            drop(bam);
+            remove_with_index(&[&path]);
+        }
+        remove_with_index(&[&fasta]);
+        eprintln!("DETECTION sorted files: 12 ({crams} CRAMs), {fetches} fetches with and without the checks, {records} records: no fire");
+        assert!(crams == 4 && fetches > 500 && records > 20_000, "{crams} CRAMs, {fetches} fetches, {records} records");
+    }
+
+    #[test]
+    fn a_sorted_cram_of_several_slices_hands_on_the_same_records_across_slice_ends_and_gaps() {
+        // A sorted CRAM with three blocks of 10,000 records on contig 1, 40,000 bases apart (a CRAM
+        // slice holds 10,000 records, so the slices end at the blocks' ends and the gaps lie
+        // between slices), then records on contig 2. The wide read of a region in a gap decodes the
+        // next slice, where the region's own fetch stops without it. For regions in the gaps, at
+        // the blocks' ends and at random: the fetch with the checks hands on exactly the records
+        // that the fetch without them gives, in order, and no check fires.
+        let mut rng = Lcg::new(0x5eed_0a7c);
+        let lens = [200_000i64, 30_000];
+        let (c1, c2) = (reference(&mut rng, lens[0] as usize), reference(&mut rng, lens[1] as usize));
+        let fasta = temp_fasta_of("slices", &[("1", &c1), ("2", &c2)]);
+        let block = |k: i64| 20_000 + k * 60_000;
+        let mut recs = Vec::new();
+        for k in 0..3 {
+            let mut starts: Vec<i64> = (0..10_000).map(|_| block(k) + rng.below(20_000) as i64).collect();
+            starts.sort_unstable();
+            for (i, pos) in starts.into_iter().enumerate() {
+                let mut rec = record(&mut rng, format!("b{k}q{i}").as_bytes(), vec![Cigar::Match(50)], pos);
+                rec.set_tid(0);
+                rec.set_flags(if rng.chance(1, 2) { 0x10 } else { 0 });
+                recs.push(rec);
+            }
+        }
+        let mut starts: Vec<i64> = (0..300).map(|_| rng.below(25_000) as i64).collect();
+        starts.sort_unstable();
+        for (i, pos) in starts.into_iter().enumerate() {
+            let mut rec = record(&mut rng, format!("c2q{i}").as_bytes(), vec![Cigar::Match(50)], pos);
+            rec.set_tid(1);
+            recs.push(rec);
+        }
+        let path = std::env::temp_dir().join(format!("gbcms-order-slices-{}.cram", std::process::id()));
+        write_as_given(&path, &[("1", lens[0]), ("2", lens[1])], Some("coordinate"), &recs, Some(fasta.as_path()), bam::CompressionLevel::Fastest);
+        assert!(indexed(&path));
+        assert_eq!(order::check_order_prefix(path.to_str().unwrap(), fasta.to_str()), Ok(()), "check (c)");
+        let mut bam = bam::IndexedReader::from_path(&path).expect("the CRAM");
+        bam.set_reference(&fasta).expect("the reference");
+        let mut regions: Vec<(u32, (i64, i64))> = Vec::new();
+        for k in 0..3 {
+            let end = block(k) + 20_000;
+            // in the gap after a block, the block's last records, and across the block's end
+            regions.extend([(0, (end + 100, end + 2_000)), (0, (end + 30_000, end + 30_001)), (0, (end - 60, end)), (0, (end - 30, end + 500))]);
+            // the gap before a block, and across its start
+            regions.extend([(0, (block(k) - 5_000, block(k) - 1)), (0, (block(k) - 100, block(k) + 40))]);
+        }
+        regions.push((0, (0, 1_000)));
+        for _ in 0..60 {
+            let tid = u32::from(rng.chance(1, 5));
+            regions.extend(random_regions(&mut rng, lens[tid as usize]).into_iter().map(|r| (tid, r)));
+        }
+        let (mut fetches, mut records, mut empty) = (0usize, 0usize, 0usize);
+        for (tid, region) in regions {
+            let mut got = Vec::new();
+            order::read_fetch(&mut bam, tid, region, &mut |r| got.push(r)).expect("no check fires on a sorted CRAM");
+            let mut own = Vec::new();
+            unchecked(|| order::read_fetch(&mut bam, tid, region, &mut |r| own.push(r))).expect("records");
+            assert_eq!(got, own, "contig {tid}, region {region:?}");
+            records += own.len();
+            empty += usize::from(own.is_empty());
+            fetches += 1;
+        }
+        drop(bam);
+        remove_with_index(&[&path, &fasta]);
+        eprintln!("DETECTION a CRAM of several slices: {fetches} fetches ({empty} empty), {records} records: the same with and without the checks, no fire");
+        assert!(fetches > 100 && empty >= 6 && records > 10_000, "{fetches} fetches, {empty} empty, {records} records");
+    }
+
+    #[test]
+    fn a_bins_counts_with_the_checks_are_its_counts_without_them_on_a_sorted_bam_or_cram() {
+        // Rows of every kind with reads around each and reads of random shape anywhere, as a BAM
+        // and as a CRAM (each with fewer than 10,000 records, so check (c) reads it to its end and
+        // passes); bins of four geometries; the rules and the sequence judge, DNA and RNA, BAQ and
+        // mFSD on and off: every field of every row, and the observations, are the same with the
+        // checks as without them.
+        let mut rng = Lcg::new(0x5eed_0a74);
+        let (mut rows_seen, mut cram_rows) = (0usize, 0usize);
+        for trial in 0..8 {
+            let ctx = reference(&mut rng, 30_000);
+            let rows = 2 + rng.below(7) as usize;
+            let (variants, decomposed, mut reads) = rows_and_reads(&mut rng, &ctx, rows);
+            let bam_path = temp_bam(&format!("counts{trial}"), 100_000, &mut reads, bam::CompressionLevel::Fastest);
+            let mut padded = ctx.clone();
+            padded.extend(reference(&mut rng, 70_000));
+            let two = reference(&mut rng, 1_000);
+            let fasta_path = temp_fasta_of(&format!("counts{trial}"), &[("1", &padded), ("2", &two)]);
+            let fasta = crate::normalize::fasta::CachedFasta::open(fasta_path.to_str().unwrap()).expect("the FASTA");
+            let cram_path = std::env::temp_dir().join(format!("gbcms-order-counts{trial}-{}.cram", std::process::id()));
+            write_as_given(&cram_path, &[("1", 100_000), ("2", 1_000)], Some("coordinate"), &reads, Some(&fasta_path), bam::CompressionLevel::Fastest);
+            assert!(indexed(&cram_path));
+            assert_eq!(order::check_order_prefix(bam_path.to_str().unwrap(), None), Ok(()), "check (c), BAM");
+            assert_eq!(order::check_order_prefix(cram_path.to_str().unwrap(), fasta_path.to_str()), Ok(()), "check (c), CRAM");
+            let header = bam::IndexedReader::from_path(&bam_path).expect("the BAM").header().clone();
+            let (sw, hmm) = (AlignmentBackend::SmithWaterman, AlignmentBackend::pairhmm_default());
+            let calls: [(judge::ReadJudge, &str, &AlignmentBackend); 3] =
+                [(judge::ReadJudge::Rules, "dna", &sw), (judge::ReadJudge::Haplotype, "dna", &hmm), (judge::ReadJudge::Rules, "rna", &hmm)];
+            for (window, cap) in [(1_i64, 1_usize), (100, 3), (10_000, 200), (10_000, 2)] {
+                for bin in &build_genomic_bins(&variants, &header, window, cap) {
+                    let call = calls[rng.below(3) as usize];
+                    let flags = (rng.chance(1, 2), rng.chance(1, 2));
+                    for (path, reference) in [(&bam_path, None), (&cram_path, Some(fasta_path.as_path()))] {
+                        let count = || bin_count(path, reference, bin, &variants, &decomposed, call, flags, Some(&fasta)).expect("the bin's counts");
+                        let before = unchecked(count);
+                        assert_eq!(count(), before, "bin [{}, {}) {:?} {}", bin.start, bin.end, call.0, path.display());
+                        rows_seen += before.0.len();
+                        cram_rows += if reference.is_some() { before.0.len() } else { 0 };
+                    }
+                }
+            }
+            remove_bam(&bam_path);
+            remove_with_index(&[&cram_path, &fasta_path]);
+        }
+        assert!(rows_seen > 150 && cram_rows > 75, "{rows_seen} rows, {cram_rows} from CRAMs");
+    }
+
+    #[test]
+    fn the_check_at_open_reads_a_short_file_to_its_end_and_the_first_records_of_a_long_one() {
+        let mut rng = Lcg::new(0x5eed_0a75);
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let read_at = |name: String, tid: i32, pos: i64| {
+            let mut rec = Record::new();
+            rec.set(name.as_bytes(), Some(&CigarString(vec![Cigar::Match(50)])), &[b'C'; 50], &[30; 50]);
+            rec.set_tid(tid);
+            rec.set_pos(pos);
+            rec.set_mtid(-1);
+            rec.set_mpos(-1);
+            rec.set_flags(if tid < 0 { 0x4 } else { 0 });
+            rec
+        };
+        let sorted = |n: usize, rng: &mut Lcg| -> Vec<Record> {
+            let mut starts: Vec<i64> = (0..n).map(|_| rng.below(900_000) as i64).collect();
+            starts.sort_unstable();
+            starts.iter().enumerate().map(|(i, &p)| read_at(format!("r{i}"), 0, p)).collect()
+        };
+        let check = |recs: &[Record], what: &str| {
+            let path = dir.join(format!("gbcms-order-short-{what}-{tag}.bam"));
+            write_as_given(&path, &[("1", 1_000_000), ("2", 1_000)], None, recs, None, bam::CompressionLevel::Fastest);
+            let out = order::check_order_prefix(path.to_str().unwrap(), None);
+            remove_with_index(&[&path]);
+            out
+        };
+        // fewer than 10,000 records: read to the end
+        let mut short = sorted(500, &mut rng);
+        assert_eq!(check(&short, "sorted"), Ok(()));
+        let last = short[499].pos();
+        let before = short[498].pos();
+        short[499].set_pos(before - 1);
+        let fell = short[499].pos();
+        assert_eq!(
+            check(&short, "last-falls"),
+            Err(OutOfOrder::Falls { contig: "1".into(), before: short[498].pos(), after: fell, region: None }),
+            "the last of 500 records"
+        );
+        short[499].set_pos(last);
+        // unplaced records only; and after the placed ones
+        let unplaced: Vec<Record> = (0..100).map(|i| read_at(format!("u{i}"), -1, -1)).collect();
+        assert_eq!(check(&unplaced, "unplaced"), Ok(()));
+        let mut then_placed = short.clone();
+        then_placed.extend(unplaced.iter().cloned());
+        assert_eq!(check(&then_placed, "unplaced-last"), Ok(()));
+        then_placed.push(read_at("late".into(), 1, 5));
+        assert_eq!(check(&then_placed, "placed-after"), Err(OutOfOrder::AfterUnplaced { contig: "2".into(), at: 5, record: 600 }));
+        // a contig in two blocks
+        let mut split = short.clone();
+        split.insert(250, read_at("other".into(), 1, 7));
+        assert_eq!(
+            check(&split, "split"),
+            Err(OutOfOrder::Split { contig: "1".into(), at: short[250].pos(), other: "2".into(), other_at: 7 })
+        );
+        // 12,000 records: disorder past the first 10,000 is not read; within them it is
+        let mut long = sorted(12_000, &mut rng);
+        let (a, b) = (long[11_000].pos(), long[11_200].pos());
+        assert!(a < b);
+        long[11_000].set_pos(b);
+        long[11_200].set_pos(a);
+        assert_eq!(check(&long, "late-swap"), Ok(()), "past the prefix");
+        let (a, b) = (long[5_000].pos(), long[5_200].pos());
+        long[5_000].set_pos(b);
+        long[5_200].set_pos(a);
+        assert!(matches!(check(&long, "early-swap"), Err(OutOfOrder::Falls { region: None, .. })));
+    }
+
+    #[test]
+    fn the_check_at_open_reads_a_crams_first_records_with_no_reference_given() {
+        // Only the contig, the position and the flags are decoded, so check (c) gives the same
+        // result with the reference and without it. (These test CRAMs hold their reference:
+        // rust-htslib writes the header before it takes the reference, so htslib embeds it. So
+        // this test does not show that (c) loads no outside reference; the engine always gives
+        // (c) the run's reference.)
+        let mut rng = Lcg::new(0x5eed_0a76);
+        let ctx = reference(&mut rng, 20_000);
+        let fasta = temp_fasta_of("cram-noref", &[("1", &ctx)]);
+        let mut recs: Vec<Record> = (0..800)
+            .map(|i| {
+                let p = 10 * i as usize;
+                let mut rec = Record::new();
+                rec.set(format!("c{i}").as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &ctx[p..p + 100], &[30; 100]);
+                rec.set_pos(p as i64);
+                rec.set_tid(0);
+                rec.set_flags(0);
+                rec
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!("gbcms-order-cram-noref-{}.cram", std::process::id()));
+        let fa = fasta.to_str().unwrap().to_string();
+        write_as_given(&path, &[("1", 20_000)], Some("coordinate"), &recs, Some(&fasta), bam::CompressionLevel::Fastest);
+        let p = path.to_str().unwrap().to_string();
+        assert_eq!(order::check_order_prefix(&p, Some(&fa)), Ok(()));
+        assert_eq!(order::check_order_prefix(&p, None), Ok(()));
+        let r = recs.remove(600);
+        recs.insert(300, r);
+        write_as_given(&path, &[("1", 20_000)], Some("coordinate"), &recs, Some(&fasta), bam::CompressionLevel::Fastest);
+        let want = Err(OutOfOrder::Falls { contig: "1".into(), before: 6_000, after: 3_000, region: None });
+        assert_eq!(order::check_order_prefix(&p, Some(&fa)), want);
+        assert_eq!(order::check_order_prefix(&p, None), want);
+        remove_with_index(&[&path, &fasta]);
+    }
+
+    #[test]
+    fn a_truncated_bam_gives_todays_error_and_todays_records_with_the_checks() {
+        // A sorted BAM of 3,000 reads cut in the middle of a block, read through the whole file's
+        // index, with SNV rows every 5 kb. Check (c) stops at the first record that it cannot read,
+        // and passes. Every fetch, and every bin's counts, give with the checks what they give
+        // without them: the same records, or the same error. The wide read gives no error past a
+        // region's end, where the region's own fetch never reads: it opens the file again.
+        let mut rng = Lcg::new(0x5eed_0a77);
+        let ctx = reference(&mut rng, 62_000);
+        let mut starts: Vec<usize> = (0..3_000).map(|_| rng.below(60_000) as usize).collect();
+        starts.sort_unstable();
+        let mut reads: Vec<Record> = starts.iter().enumerate().map(|(i, &p)| plain_read(&format!("r{i}"), &ctx, p, 100, &[], 60)).collect();
+        let variants: Vec<Variant> = (0..12usize)
+            .map(|k| {
+                let at = 2_000 + 5_000 * k;
+                let alt = if ctx[at] == b'A' { "C" } else { "A" };
+                build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), alt)
+            })
+            .collect();
+        let decomposed = vec![None; variants.len()];
+        let path = temp_bam("cut", 100_000, &mut reads, bam::CompressionLevel::Fastest);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() * 3 / 5]).unwrap();
+        assert_eq!(order::check_order_prefix(path.to_str().unwrap(), None), Ok(()), "check (c) stops at the cut and passes");
+        // htslib keeps a read error on the reader, so each fetch gets a reader of its own. After the
+        // fetch, the same reader reads a sound region at the file's start: what the next bin on that
+        // thread would meet.
+        order::reads_on_this_thread(path.to_str().unwrap(), None);
+        let outcome = |r: Result<Vec<Record>>| r.map_err(|e| format!("{e:#}"));
+        let (mut errors, mut fine, mut reader_failing) = (0usize, 0usize, 0usize);
+        for _ in 0..400 {
+            let lo = rng.below(61_000) as i64;
+            let widest = if rng.chance(1, 2) { 100 } else { 3_000 };
+            let hi = lo + 1 + rng.below(widest) as i64;
+            let by = |checked: bool| {
+                let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+                let mut got = Vec::new();
+                let mut fetch = || order::read_fetch(&mut bam, 0, (lo, hi), &mut |r| got.push(r));
+                let first = if checked { fetch() } else { unchecked(fetch) };
+                let first = outcome(first.map(|()| got));
+                let mut sound = 0usize;
+                let then = unchecked(|| order::read_fetch(&mut bam, 0, (0, 2_000), &mut |_| sound += 1)).is_ok();
+                (first, then)
+            };
+            let before = by(false);
+            assert_eq!(by(true), before, "[{lo}, {hi})");
+            errors += usize::from(before.0.is_err());
+            fine += usize::from(before.0.is_ok());
+            reader_failing += usize::from(before.0.is_ok() && !before.1);
+        }
+        let bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+        let header = bam.header().clone();
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let (mut bin_errors, mut bins_counted) = (0, 0);
+        for (window, cap) in [(1_i64, 1_usize), (10_000, 200)] {
+            for bin in &build_genomic_bins(&variants, &header, window, cap) {
+                let count = || bin_count(&path, None, bin, &variants, &decomposed, call, (false, true), None).map_err(|e| format!("{e:#}"));
+                let before = unchecked(count);
+                assert_eq!(count(), before, "bin [{}, {})", bin.start, bin.end);
+                bin_errors += usize::from(before.is_err());
+                bins_counted += usize::from(before.is_ok());
+            }
+        }
+        eprintln!("DETECTION truncated BAM: {fine} fetches read ({reader_failing} of them left the reader failing), {errors} gave the read error; {bins_counted} bins counted, {bin_errors} gave the error: the same with the checks");
+        assert!(errors > 10 && fine > 10 && bin_errors > 0 && bins_counted > 0, "{errors} errors, {fine} read, {bin_errors} bins failed, {bins_counted} counted");
+        remove_bam(&path);
+    }
+
+    #[test]
+    fn a_queryname_header_over_records_in_position_order_counts_as_before() {
+        // `SO:queryname` with its records in position order, indexed by htslib (it reads the
+        // records, not the header): check (c) passes, and every bin counts the same with the checks
+        // as without them.
+        let mut rng = Lcg::new(0x5eed_0a78);
+        let ctx = reference(&mut rng, 30_000);
+        let (variants, decomposed, mut reads) = rows_and_reads(&mut rng, &ctx, 4);
+        reads.sort_by_key(Record::pos);
+        let path = std::env::temp_dir().join(format!("gbcms-order-qname-{}.bam", std::process::id()));
+        write_as_given(&path, &[("1", 100_000), ("2", 1_000)], Some("queryname"), &reads, None, bam::CompressionLevel::Fastest);
+        assert!(indexed(&path));
+        assert_eq!(order::check_order_prefix(path.to_str().unwrap(), None), Ok(()));
+        let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let mut rows = 0;
+        for bin in &build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS) {
+            let count = || bin_count(&path, None, bin, &variants, &decomposed, call, (false, true), None).expect("counts");
+            let before = unchecked(count);
+            assert_eq!(count(), before);
+            rows += before.0.len();
+        }
+        assert_eq!(rows, 4);
+        remove_with_index(&[&path]);
     }
 }

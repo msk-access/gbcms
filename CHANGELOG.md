@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- gbcms checks the order of the BAM/CRAM records it reads, and refuses a file whose records it
+  sees out of coordinate order. Input must be coordinate-sorted and indexed, with an index made
+  from that file; gbcms detects disorder it reads but cannot prove order. htslib's region reader
+  stops at the first record that starts at or past the region's end, so on a file out of order (or read
+  through another file's index) reads were missed with no warning. The engine now checks the
+  file's first 10,000 records when it opens it (htslib's index rule: each contig in one block,
+  starts never fall, unplaced records last; for a CRAM only the contig, position and flags are
+  decoded), and on each bin's fetch it reads on to 64 records past the first record that starts
+  at or past the bin's end and checks that no start falls. The sample fails with an error that names the file, the contig, where the order breaks
+  and the cure (`samtools sort`, then `samtools index`); its outputs are not written, the
+  other samples go on, and the run exits 1. On sorted input the counts do not change (every field
+  of every row, with the checks and without them, on random BAMs and CRAMs). On made-up files out
+  of order (each under 10,000 records) the check at open stops every one; the fetch checks alone stop 59 of 60 BAMs with two
+  starts swapped and read through their sorted twin's index, and all 20 CRAMs with a read moved
+  early and their own index. There is no option to turn the checks off. Plan:
+  `docs/harness/plans/335-source-fixes.md`.
+
 - Under the sequence judge, `gbcms_diagnostic` names what the reads the judge holds back fit
   (RJ-34; the counts are unchanged). `TIED_WITH(chrom:pos:REF>ALT:n/m)` names a listed row
   (another input row within reach) that `n` held-back reads in the row's depth fit as well as the

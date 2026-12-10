@@ -54,6 +54,7 @@ gbcms/
 │       │   ├── rna.rs           # RNA validation, strandedness, splice junctions, editing sites
 │       │   ├── mfsd.rs          # Fragment size distribution (KS test, LLR)
 │       │   ├── parquet_writer.rs # Arrow/ZSTD native Parquet
+│       │   ├── order.rs         # Sort-order checks: the first 10,000 records at open; each fetch read on 64 records past its end
 │       │   ├── fragment.rs      # Re-export shim for shared::fragment
 │       │   └── judge/           # The sequence judge, opt-in (--read-judge sequence, #304)
 │       │       ├── mod.rs       # site_for (a row's site), found indels, per-row caches (views, judged reads, scored programmes)
@@ -153,6 +154,20 @@ check reads.
   threads and bin starts are covered by `test_binning_invariance.py`.
 - `bin_window` / `bin_max_variants` are test arguments of `count_bam_binned` and
   `count_bam_binned_observations`; the pipeline passes neither.
+
+**Sort order** (`counting/order.rs`). Invariance holds on coordinate-sorted input with an index
+made from that file. On a file out of order, htslib's region reader misses records, and which
+records a bin misses depends on where the bin starts, so the engine checks the order of what it
+reads: the file's first 10,000 records once per call, before any bin (htslib's index rule; it
+reads the whole input, so no geometry changes it), and on each bin's fetch the records read in
+file order, read on to the contig's end and stopped 64 records past the first record that starts
+at or past the bin's end. A fetch hands on exactly the records that the bin's own fetch gives on
+a sorted file, so the checks change no count on valid input (Rust tests in `engine.rs`, "The
+sort-order checks"; `tests/test_sort_order_check_contract.py`). Where a check sees disorder, the
+call fails with an error that names the file. On a file out of order, whether a fetch sees the
+disorder, and which bin reports first on several threads, can depend on the bin geometry: the
+rule is that such a file is refused, not that it is refused by the same bin. The checks detect
+disorder they read; they do not prove order.
 
 **Classification** is checked against the read census (`tests/census.py`,
 `tests/test_read_census.py`): each read judged by its own bases across the event's

@@ -26,6 +26,11 @@ gbcms rna [OPTIONS] --variants <FILE> --bam <NAME:PATH>... --fasta <FILE> --outp
 `--variants`, `--fasta` and `--output-dir` are required, and so is one of `--bam` or
 `--bam-list`, as in `gbcms dna`.
 
+Each BAM/CRAM must be coordinate-sorted and indexed, as for `gbcms dna`; gbcms detects disorder
+it reads but cannot prove order. A sample whose records it sees out of coordinate order fails
+with an error that names the file, and the run exits 1
+([BAM/CRAM Requirements](../reference/input-formats.md#bamcram-requirements)).
+
 ## RNA Pipeline Overview
 
 ```mermaid

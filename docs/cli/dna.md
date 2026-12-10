@@ -33,6 +33,14 @@ gbcms dna [OPTIONS] --variants <FILE> --bam <NAME:PATH>... --fasta <FILE> --outp
     `.cram.crai` / `.crai` (CRAM) next to the alignment file.  You can also provide
     the index path explicitly via the Nextflow samplesheet `bai` column.
 
+!!! note "Coordinate-sorted and indexed"
+    Each BAM/CRAM must be coordinate-sorted and indexed, with an index made from that file.
+    gbcms detects disorder it reads but cannot prove order: it checks the first 10,000 records
+    of each file and the records of each region it reads. A sample whose records it sees out of
+    coordinate order fails with an error that names the file, its outputs are not written, the
+    other samples go on, and the run exits 1. See
+    [BAM/CRAM Requirements](../reference/input-formats.md#bamcram-requirements).
+
 ## Output Options
 
 | Option | Default | Description |

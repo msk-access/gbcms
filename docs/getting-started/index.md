@@ -53,7 +53,7 @@ flowchart TD
 | Requirement | DNA | RNA |
 |:------------|:---:|:---:|
 | Python 3.10+ | ✅ | ✅ |
-| BAM file with `.bai` index | ✅ | ✅ |
+| Coordinate-sorted BAM/CRAM with its own index (`.bai`/`.crai`) | ✅ | ✅ |
 | Reference FASTA with `.fai` index | ✅ | ✅ |
 | VCF or MAF with variant positions | ✅ | ✅ |
 | STAR-aligned BAM (NH tag) | — | ✅ |
@@ -62,6 +62,10 @@ flowchart TD
 
 !!! tip "BAM Index"
     If your BAM lacks an index: `samtools index sample.bam`
+
+    The BAM/CRAM must be coordinate-sorted and indexed; gbcms detects disorder it reads but
+    cannot prove order. A sample whose records it sees out of order fails with an error that
+    names the file: `samtools sort -o sample.sorted.bam sample.bam`, then index the sorted file.
 
 !!! tip "FASTA Index"
     If your FASTA lacks an index: `samtools faidx reference.fa`
