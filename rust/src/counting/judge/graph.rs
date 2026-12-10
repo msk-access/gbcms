@@ -23,6 +23,9 @@
 
 use super::score::{self, BAND_SLACK, COPY_K, GAP_EXTEND, GAP_OPEN, WILD};
 
+mod cert;
+mod gaps;
+
 /// The costs a read is scored with: what a read base costs against a graph base, what a
 /// read base left over at an end of the alignment costs, and a gap's opening and
 /// extension. One interface for every read technology's error model.
@@ -37,6 +40,11 @@ pub(crate) trait ErrorModel {
     /// are compared bases alone). None where costs depend on the bases otherwise.
     fn uniform_mismatch(&self) -> Option<i32> {
         None
+    }
+    /// Whether the certificate ([`cert`]) can stand in for the programme under these costs: a
+    /// mismatch and a base left over 4 (nothing where masked), a gap of k bases 6 + k.
+    fn certifies(&self) -> bool {
+        false
     }
 }
 
@@ -65,6 +73,10 @@ impl ErrorModel for ShortReads {
     #[inline]
     fn uniform_mismatch(&self) -> Option<i32> {
         Some(score::MISMATCH)
+    }
+    #[inline]
+    fn certifies(&self) -> bool {
+        true
     }
 }
 
@@ -241,7 +253,8 @@ impl GraphBuilder {
         if copy_sets.is_empty() {
             copy_sets.push(Vec::new());
         }
-        Graph { segments, bases, coord, seg_of, pred_off, preds, succ_off: succ_count, succs, shifts, grows, end_max, topological, copy_sets }
+        let gaps = gaps::Gaps::of(&segments, &bases, &coord, &shifts, &grows);
+        Graph { segments, bases, coord, seg_of, pred_off, preds, succ_off: succ_count, succs, shifts, grows, end_max, topological, copy_sets, gaps }
     }
 }
 
@@ -269,6 +282,9 @@ pub(crate) struct Graph {
     topological: bool,
     /// The rows the path of each copy of a zone takes ([`GraphBuilder::copy`]); copy 0, none.
     copy_sets: Vec<Vec<usize>>,
+    /// The places inside its span that hold no base, for the gate before the narrow band's
+    /// certificate ([`gated`]).
+    gaps: gaps::Gaps,
 }
 
 impl Graph {
@@ -288,6 +304,7 @@ impl Graph {
             + self.grows.capacity()
             + self.copy_sets.capacity() * std::mem::size_of::<Vec<usize>>()
             + self.copy_sets.iter().map(|c| c.capacity() * 8).sum::<usize>()
+            + self.gaps.heap_bytes()
     }
 
     #[inline]
@@ -624,6 +641,7 @@ fn poison(ws: &mut Workspace) {
     ws.ends.iter_mut().chain(ws.interiors.iter_mut()).for_each(|c| *c = (g() as u32, g() as u32));
     ws.stack.iter_mut().for_each(|c| *c = (g() as u32, g() as u32, g() as u8));
     ws.snap = ((g() % 2_001) as i32 - 1_000, (0..g() % 8).map(|_| (g() as u32, g() as u32)).collect());
+    ws.cert.poison(g);
 }
 
 impl Workspace {
@@ -631,7 +649,23 @@ impl Workspace {
     fn heap_bytes(&self) -> usize {
         let words = self.a.capacity() + self.e.capacity() + self.f.capacity() + self.lead.capacity() + self.col.diag.capacity() + self.col.en.capacity() + self.marks.capacity();
         let bytes = self.touched.capacity() + self.dir.capacity() + self.dpred.capacity() + self.epred.capacity();
-        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity()) * 8 + self.stack.capacity() * 12
+        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity()) * 8 + self.stack.capacity() * 12 + self.cert.heap_bytes()
+    }
+
+    /// The programme's arrays, as cells.
+    #[inline]
+    fn arrays(&self) -> Arrays<'_> {
+        Arrays { a: &self.a, e: &self.e, f: &self.f }
+    }
+
+    /// The path traced back over the cells of the kept run: the certificate's sets where it
+    /// decided the run ([`traceback_in`]), else the programme's arrays ([`traceback`]).
+    fn kept_traceback<M: ErrorModel>(&self, m: &M, read: &[u8], g: &Graph, band: &GraphBand, r: GraphRun, steps: Option<&mut PathSteps>) -> GraphPath {
+        if self.last_cert {
+            traceback_in(m, read, g, band, &self.lead, &self.cert, r, steps)
+        } else {
+            traceback(m, read, g, band, self, r, steps)
+        }
     }
 }
 
@@ -654,8 +688,12 @@ pub(crate) struct Workspace {
     stack: Vec<(u32, u32, u8)>,
     interiors: Vec<(u32, u32)>,
     /// The band that decided the last score ([`decided`]) and its run, whose values the
-    /// arrays still hold: the path is traced back from them ([`kept_path`]).
+    /// arrays still hold (the certificate's, where `last_cert`): the path is traced back from
+    /// them ([`kept_path`]).
     last: Option<(std::rc::Rc<GraphBand>, GraphRun)>,
+    last_cert: bool,
+    /// The certificate's sets ([`cert::certify`]): the last band it was run over.
+    cert: cert::Cert,
     /// The programme's best total and ends as they stood before a base's column, kept for
     /// the states laid out alike that start from it ([`decided_states`]).
     snap: (i32, Vec<(u32, u32)>),
@@ -673,12 +711,49 @@ struct Column {
     en: Vec<i32>,
 }
 
+/// A band's cells as the walks back read them ([`sources_in`], [`edge_walk`], [`traceback_in`]):
+/// A, E and F of the cell of base `v` and row `i`, index `x` of the band's cells. The
+/// programme's arrays hold every value; the certificate ([`cert`]) holds every value of its
+/// level or more, and a value below the level where the programme's is below it. The
+/// certificate's bands are walked over its sets this way; the programme's bands keep their own
+/// walks over the arrays ([`sources`], [`touches_edge`], [`traceback`]), as the walks over
+/// these cells cost more on x86. A test keeps the two walks in step over the arrays.
+pub(super) trait Cells {
+    fn a(&self, v: usize, i: u32, x: usize) -> i32;
+    fn e(&self, v: usize, i: u32, x: usize) -> i32;
+    fn f(&self, v: usize, i: u32, x: usize) -> i32;
+}
+
+/// The programme's arrays.
+struct Arrays<'w> {
+    a: &'w [i32],
+    e: &'w [i32],
+    f: &'w [i32],
+}
+
+impl Cells for Arrays<'_> {
+    #[inline(always)]
+    fn a(&self, _: usize, _: u32, x: usize) -> i32 {
+        self.a[x]
+    }
+    #[inline(always)]
+    fn e(&self, _: usize, _: u32, x: usize) -> i32 {
+        self.e[x]
+    }
+    #[inline(always)]
+    fn f(&self, _: usize, _: u32, x: usize) -> i32 {
+        self.f[x]
+    }
+}
+
 /// The rows `[i0, i1]` of base `v`'s column (rows `lo..=hi` of `n`) holding no cell with a
 /// neighbour in the read's reach that the band leaves out: the cells off the band's edge,
 /// one interval (empty where `i0 > i1`). A row is on the edge where it is the column's first
 /// (past row 1) or last (short of row n), or where a predecessor in reach lacks the row or
 /// the row above it, or a successor in reach lacks the row or the row below it.
-#[inline]
+/// Always inlined: it runs once per base on every band, and with two callers the x86 build
+/// made it a separate call (about 3% of the judge's cycles on the production cells).
+#[inline(always)]
 fn interior(g: &Graph, band: &GraphBand, v: usize, lo: u32, hi: u32, n: u32) -> (u32, u32) {
     let mut i0 = if lo > 1 { lo + 1 } else { lo };
     let mut i1 = if hi < n { hi - 1 } else { hi };
@@ -716,7 +791,7 @@ fn interior(g: &Graph, band: &GraphBand, v: usize, lo: u32, hi: u32, n: u32) -> 
 /// predecessor at a time over the rows it holds, into the column's diagonal and deletion,
 /// then the column's rows are filled in order (the insertion runs down the column). A, E
 /// and F are kept per cell, so the edge (`TRACK`, [`touches_edge`]) and the traceback
-/// ([`traceback`]) are read back from them for the cells they need ([`sources`]) instead of
+/// ([`traceback`]) are read back from them for the cells they need ([`sources_in`]) instead of
 /// being carried through every cell. Every value, the best end and the edge flag are
 /// [`run_reference`]'s, cell for cell: a maximum keeps the first predecessor reaching it,
 /// the edge flag is the OR over every tie, and the best end the first by row, then base.
@@ -921,6 +996,30 @@ struct Sources {
     a: i32,
 }
 
+/// A cell's sources ([`Sources`]), read from `cells` (the read's leftover costs `lead`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn sources_in<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, v: usize, i: u32) -> Sources {
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    let lo = band.lo[v - band.v0];
+    let idx = (band.off[v - band.v0] + i - lo) as usize;
+    let mut diag = NEG;
+    if i >= 2 {
+        for &u in g.preds(v) {
+            if let Some(x) = band.cell(u as usize, i - 1) {
+                diag = diag.max(cells.a(u as usize, i - 1, x));
+            }
+        }
+    }
+    let start = lead[i as usize - 1];
+    let sub = m.substitution(read[i as usize - 1], g.bases[v]);
+    let (d, from_a) = if diag >= start { (diag + sub, true) } else { (start + sub, false) };
+    let (fo, fe) = if i > lo { (cells.a(v, i - 1, idx - 1) - open, cells.f(v, i - 1, idx - 1) - ext) } else { (NEG, NEG) };
+    Sources { diag, d, from_a, en: cells.e(v, i, idx), fo, fe, f: cells.f(v, i, idx), a: cells.a(v, i, idx) }
+}
+
+/// A cell's sources ([`Sources`]), read from the programme's arrays: [`sources_in`] for the
+/// programme's own walks ([`touches_edge`], [`traceback`]).
 #[inline]
 fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, v: usize, i: u32) -> Sources {
     let (open, ext) = (m.gap_open(), m.gap_extend());
@@ -1045,6 +1144,130 @@ fn touches_edge<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, 
     ws.stack = stack;
     ws.interiors = interiors;
     found
+}
+
+/// [`touches_edge`] from the ends `ws` holds, over the certificate's sets (`cert`: its stand
+/// test, [`certified`]) or the programme's arrays (the tests' check that this walk keeps step
+/// with the programme's own).
+fn edge_search<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace, cert: bool) -> bool {
+    let mut marks = std::mem::take(&mut ws.marks);
+    let mut stack = std::mem::take(&mut ws.stack);
+    let mut interiors = std::mem::take(&mut ws.interiors);
+    ws.mark_gen += 1;
+    if ws.mark_gen >= 1 << 27 {
+        marks.fill(0);
+        ws.mark_gen = 1;
+    }
+    if marks.len() < band.cells {
+        marks.resize(band.cells, 0);
+    }
+    let gen = ws.mark_gen;
+    stack.clear();
+    stack.extend(ws.ends.iter().map(|&(i, v)| (i, v, EDGE_D)));
+    // per column, its cells off the edge, once asked (u32::MAX: not yet)
+    interiors.clear();
+    interiors.resize(band.v1 - band.v0, (u32::MAX, 0));
+    let found = if cert {
+        edge_walk(m, read, g, band, &ws.lead, &ws.cert, &mut marks, &mut stack, &mut interiors, gen)
+    } else {
+        edge_walk(m, read, g, band, &ws.lead, &ws.arrays(), &mut marks, &mut stack, &mut interiors, gen)
+    };
+    ws.marks = marks;
+    ws.stack = stack;
+    ws.interiors = interiors;
+    found
+}
+
+/// The kinds of the edge search's nodes: D, E, F and A of a cell.
+const EDGE_D: u8 = 1;
+const EDGE_E: u8 = 2;
+const EDGE_F: u8 = 4;
+const EDGE_A: u8 = 8;
+
+/// The edge search's walk from the nodes on `stack`, over `cells` ([`touches_edge`]).
+#[allow(clippy::too_many_arguments)]
+fn edge_walk<M: ErrorModel, C: Cells>(
+    m: &M,
+    read: &[u8],
+    g: &Graph,
+    band: &GraphBand,
+    lead: &[i32],
+    cells: &C,
+    marks: &mut [u32],
+    stack: &mut Vec<(u32, u32, u8)>,
+    interiors: &mut [(u32, u32)],
+    gen: u32,
+) -> bool {
+    let n = read.len() as u32;
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    while let Some((i, v, kind)) = stack.pop() {
+        let vu = v as usize;
+        let (lo, hi) = (band.lo[vu - band.v0], band.hi[vu - band.v0]);
+        let idx = (band.off[vu - band.v0] + i - lo) as usize;
+        let held = if marks[idx] >> 4 == gen { marks[idx] & 15 } else { 0 };
+        if held & u32::from(kind) != 0 {
+            continue;
+        }
+        marks[idx] = gen << 4 | held | u32::from(kind);
+        let slot = &mut interiors[vu - band.v0];
+        if slot.0 == u32::MAX {
+            *slot = interior(g, band, vu, lo, hi, n);
+        }
+        let (i0, i1) = *slot;
+        if i < i0 || i > i1 {
+            return true;
+        }
+        let c = sources_in(m, read, g, band, lead, cells, vu, i);
+        match kind {
+            EDGE_D => {
+                if c.from_a {
+                    for &u in g.preds(vu) {
+                        if band.cell(u as usize, i - 1).is_some_and(|x| cells.a(u as usize, i - 1, x) == c.diag) && c.diag > NEG / 2 {
+                            stack.push((i - 1, u, EDGE_A));
+                        }
+                    }
+                }
+            }
+            EDGE_E => {
+                for &u in g.preds(vu) {
+                    if let Some(x) = band.cell(u as usize, i) {
+                        let (eo, ee) = (cells.a(u as usize, i, x) - open, cells.e(u as usize, i, x) - ext);
+                        let val = eo.max(ee);
+                        if val == c.en {
+                            if eo == val {
+                                stack.push((i, u, EDGE_A));
+                            }
+                            if ee == val {
+                                stack.push((i, u, EDGE_E));
+                            }
+                        }
+                    }
+                }
+            }
+            EDGE_F => {
+                if i > lo {
+                    if c.fo == c.f {
+                        stack.push((i - 1, v, EDGE_A));
+                    }
+                    if c.fe == c.f {
+                        stack.push((i - 1, v, EDGE_F));
+                    }
+                }
+            }
+            _ => {
+                if c.d == c.a {
+                    stack.push((i, v, EDGE_D));
+                }
+                if c.en == c.a {
+                    stack.push((i, v, EDGE_E));
+                }
+                if c.f == c.a {
+                    stack.push((i, v, EDGE_F));
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The programme as first written, cell by cell: the reference [`run`] is checked against
@@ -1448,6 +1671,107 @@ fn run_tracked<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, w
     GraphRun { clipped: touches_edge(m, read, g, band, ws), ..r }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the certificate off (every band by the programme), and the bands it decided.
+    pub(crate) static CERT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CERT_DECIDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the gate off (the certificate on every band it certifies), and the bands the
+    /// gate sent to the programme.
+    pub(crate) static GATE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static GATE_SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the shift rule off (the certificate on every narrow band, [`widened`]), and
+    /// the narrow bands the rule sent to the programme.
+    pub(crate) static WIDE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static WIDE_SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests only: `f` run with the certificate off (every band by the programme).
+#[cfg(test)]
+pub(crate) fn cert_off<T>(f: impl FnOnce() -> T) -> T {
+    CERT_OFF.with(|c| c.set(true));
+    let out = f();
+    CERT_OFF.with(|c| c.set(false));
+    out
+}
+
+/// Whether the certificate ([`cert`]) stands in for the programme of `g` under `m`.
+#[inline]
+fn certifies<M: ErrorModel>(m: &M, g: &Graph) -> bool {
+    let on = m.certifies() && g.topological;
+    #[cfg(test)]
+    let on = on && !CERT_OFF.with(std::cell::Cell::get);
+    on
+}
+
+/// The gate before the narrow band's certificate: whether the read has fewer than
+/// [`gaps::ABSENT_MAX`] unexplained absent bases on `g` ([`gaps::Gaps::under`]). Where it has
+/// more, the certificate would leave the band open, so the programme runs the band at once.
+/// Either gives the band's same result; the gate only picks which runs.
+#[inline]
+fn gated(read: &GraphRead, g: &Graph) -> bool {
+    let on = g.gaps.under(read.seq, &read.rp, gaps::ABSENT_MAX);
+    #[cfg(test)]
+    let on = on || GATE_OFF.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if !on {
+        GATE_SENT.with(|c| c.set(c.get() + 1));
+    }
+    on
+}
+
+/// The least shift at which the certificate runs on the narrow band: the bases the band widens
+/// by past [`BAND_SLACK`] for the length changes near the read ([`bands`]). Where none widens
+/// it, the certificate's fill costs what the programme's costs (the programme takes the columns
+/// of a state laid out alike, [`decided_states`]), and the walks back over its cells (the stand
+/// test's edge walk, the kept path) cost more than over the programme's arrays; so the
+/// programme runs the band. Either gives the band's same result; the rule only picks which runs.
+/// The value is measured: on deep IMPACT and ACCESS samples a lower one made the judge slower.
+const CERT_SHIFT_MIN: i64 = 16;
+
+/// Whether the certificate runs on the narrow band of half-width `half` ([`CERT_SHIFT_MIN`]).
+#[inline]
+fn widened(half: i64) -> bool {
+    let on = half - BAND_SLACK >= CERT_SHIFT_MIN;
+    #[cfg(test)]
+    let on = on || WIDE_OFF.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if !on {
+        WIDE_SENT.with(|c| c.set(c.get() + 1));
+    }
+    on
+}
+
+/// What the certificate says of a band: it stands, with the run (the programme's own); it
+/// falls; or it leaves the band to the programme.
+enum Certified {
+    Stands(GraphRun),
+    Falls,
+    Open,
+}
+
+/// The certificate's answer for `band` with the floor `floor`. A score of [`cert::LEVEL`] or
+/// more is the programme's, so the band's stand test is the programme's: the edge flag searched
+/// over the certificate where the score reaches the floor, the copy check as ever. A score below
+/// the level is below a floor of the level or more (the band falls); below a lower floor it is
+/// open. Where the band stands, `ws` keeps the certificate for the path ([`kept_path`]).
+fn certified<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, band: &GraphBand, ws: &mut Workspace, floor: i32) -> Certified {
+    match cert::certify(m, read.seq, g, band, ws) {
+        Some(r) => {
+            let stands = r.score >= floor && !edge_search(m, read.seq, g, band, ws, true) && (r.score == 0 || !copy_off_band(read.seq, g, band));
+            if stands {
+                #[cfg(test)]
+                CERT_DECIDED.with(|c| c.set(c.get() + 1));
+                Certified::Stands(r)
+            } else {
+                Certified::Falls
+            }
+        }
+        None if floor >= cert::LEVEL => Certified::Falls,
+        None => Certified::Open,
+    }
+}
+
 /// [`decided`] for each of a site's state graphs at once (`graphs[k]`, its workspace
 /// `wss[k]`, which keeps its deciding run for [`kept_path`]): every state's narrow band,
 /// then the wider band of those it did not decide, then the full programme of the rest. A
@@ -1461,6 +1785,7 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
     let mut out: Vec<Option<(i32, Option<i64>)>> = vec![None; k];
     for ws in wss.iter_mut() {
         ws.last = None;
+        ws.last_cert = false;
         #[cfg(test)]
         poison(ws);
     }
@@ -1468,7 +1793,10 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
         return vec![(0, None); k];
     }
     let planned: Vec<((i64, i64), [i64; 2])> = graphs.iter().map(|g| bands(g, read)).collect();
+    // per state, whether the programme ran at this step (its arrays hold this step's band)
+    let mut filled = vec![false; k];
     for step in (if read.full { 2 } else { 0 })..3 {
+        filled.fill(false);
         // a state that skips its bands runs the full programme alone
         let runs: Vec<bool> = out.iter().enumerate().map(|(i, o)| o.is_none() && !(step < 2 && skips_bands(graphs[i], read))).collect();
         // this step's band per state; a state laid out as the one it shares from has its band
@@ -1496,7 +1824,24 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
             stepped[i] = Some(band.clone());
             let (head, rest) = wss.split_at_mut(i);
             let ws = &mut rest[0];
-            let start = from[i].map(|s| (&head[s], snap_at[s].unwrap_or(0)));
+            // the certificate first on a narrow band the length changes near the read widen (past
+            // the narrow band it decides few bands), where the gate lets it; the programme where
+            // it leaves the band open or the rule or the gate sends the band on, and on the wider
+            // band and the full programme
+            if step == 0 && certifies(m, g) && widened(halves[0]) && gated(read, g) {
+                match certified(m, read, g, &band, ws, floor_for(BAND_SLACK, read)) {
+                    Certified::Stands(r) => {
+                        out[i] = Some((r.score, half));
+                        ws.last = Some((band, r));
+                        ws.last_cert = true;
+                        continue;
+                    }
+                    Certified::Falls => continue,
+                    Certified::Open => {}
+                }
+            }
+            // columns are taken over only from a state whose programme ran at this step
+            let start = from[i].filter(|&s| filled[s]).map(|s| (&head[s], snap_at[s].unwrap_or(0)));
             let r = if !g.topological {
                 if step < 2 {
                     run_reference::<M, true, false>(m, read.seq, g, &band, ws)
@@ -1506,6 +1851,7 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
             } else {
                 run_from::<M, false>(m, read.seq, g, &band, ws, start, snap_at[i])
             };
+            filled[i] = true;
             let stands = match step {
                 0 | 1 => {
                     let floor = floor_for([BAND_SLACK, WIDE_SLACK][step], read);
@@ -1529,6 +1875,7 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
 /// programme), which [`path`] traces in.
 pub(crate) fn decided<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mut Workspace) -> (i32, Option<i64>) {
     ws.last = None;
+    ws.last_cert = false;
     #[cfg(test)]
     poison(ws);
     if read.seq.is_empty() {
@@ -1536,9 +1883,23 @@ pub(crate) fn decided<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mu
     }
     let (trim, halves) = bands(g, read);
     let steps = if read.full || skips_bands(g, read) { 0 } else { 2 };
-    for (half, slack) in halves.into_iter().zip([BAND_SLACK, WIDE_SLACK]).take(steps) {
+    // the certificate first on the narrow band only, where the length changes near the read
+    // widen it and the gate lets it; the programme past it
+    let cert = certifies(m, g) && widened(halves[0]) && gated(read, g);
+    for (step, (half, slack)) in halves.into_iter().zip([BAND_SLACK, WIDE_SLACK]).take(steps).enumerate() {
         let band = GraphBand::reading(g, read, Some(half), trim);
         let floor = floor_for(slack, read);
+        if step == 0 && cert {
+            match certified(m, read, g, &band, ws, floor) {
+                Certified::Stands(r) => {
+                    ws.last = Some((std::rc::Rc::new(band), r));
+                    ws.last_cert = true;
+                    return (r.score, Some(half));
+                }
+                Certified::Falls => continue,
+                Certified::Open => {}
+            }
+        }
         let r = if g.topological { run_tracked(m, read.seq, g, &band, ws, floor) } else { run_reference::<M, true, false>(m, read.seq, g, &band, ws) };
         if !r.clipped && r.score >= floor && (r.score == 0 || !copy_off_band(read.seq, g, &band)) {
             if g.topological {
@@ -1590,7 +1951,7 @@ pub(crate) struct GraphPath {
 /// graph not laid out in order), [`path`] runs it.
 pub(crate) fn kept_path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Option<i64>, ws: &Workspace) -> GraphPath {
     match &ws.last {
-        Some((band, r)) => traceback(m, read.seq, g, band, ws, *r, None),
+        Some((band, r)) => ws.kept_traceback(m, read.seq, g, band, *r, None),
         None => path(m, read, g, half, &mut Workspace::default()),
     }
 }
@@ -1604,7 +1965,7 @@ pub(crate) fn kept_path_steps<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph,
         Some((band, r)) => {
             let n = read.seq.len();
             let mut steps = PathSteps { score: r.score, steps: vec![Step::LeftOver; n], skipped_after: vec![0u32; n] };
-            let p = traceback(m, read.seq, g, band, ws, *r, Some(&mut steps));
+            let p = ws.kept_traceback(m, read.seq, g, band, *r, Some(&mut steps));
             (p, Some(steps))
         }
         None => (path(m, read, g, half, &mut Workspace::default()), None),
@@ -1694,6 +2055,79 @@ fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws:
                 let first = g.preds(v as usize).iter().copied().find_map(|u| {
                     let x = band.cell(u as usize, i)?;
                     let (eo, ee) = (ws.a[x] - open, ws.e[x] - ext);
+                    (eo.max(ee) == c.en).then_some((u, ee > eo))
+                });
+                let Some((u, extends)) = first else { break };
+                state = if extends { 2 } else { 1 };
+                v = u;
+            }
+            _ => {
+                if let Some(s) = steps.as_deref_mut() {
+                    s.steps[i as usize - 1] = Step::Inserted;
+                }
+                state = if c.fe > c.fo { 3 } else { 1 };
+                i -= 1;
+            }
+        }
+    }
+    let mut rows: Vec<usize> = visited.iter().filter_map(|&v| g.segment_of(v as usize).row).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let copy = visited.iter().map(|&v| g.segment_of(v as usize).copy).find(|&c| c != 0).unwrap_or(0);
+    let reach = g.reach_of(&visited);
+    GraphPath { score: r.score, rows, copy, reach }
+}
+
+/// [`traceback`] over `cells` (the read's leftover costs `lead`): the certificate's bands' walk.
+#[allow(clippy::too_many_arguments)]
+fn traceback_in<M: ErrorModel, C: Cells>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, r: GraphRun, mut steps: Option<&mut PathSteps>) -> GraphPath {
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    let mut visited: Vec<u32> = Vec::new();
+    let Some((mut i, mut v)) = r.end else {
+        return GraphPath { score: r.score, rows: Vec::new(), copy: 0, reach: (i64::MAX, i64::MIN) };
+    };
+    // states: 0 D, 1 A, 2 E, 3 F
+    let mut state = 0u8;
+    while i > 0 {
+        if band.cell(v as usize, i).is_none() {
+            break;
+        }
+        let c = sources_in(m, read, g, band, lead, cells, v as usize, i);
+        match state {
+            0 => {
+                visited.push(v);
+                if let Some(s) = steps.as_deref_mut() {
+                    s.steps[i as usize - 1] = Step::At(v);
+                }
+                if !c.from_a || i == 1 {
+                    break;
+                }
+                // the first predecessor reaching the diagonal
+                let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| cells.a(u as usize, i - 1, x) == c.diag));
+                let Some(u) = first else { break };
+                v = u;
+                i -= 1;
+                state = 1;
+            }
+            1 => {
+                state = if c.d == c.a {
+                    0
+                } else if c.en == c.a {
+                    2
+                } else {
+                    3
+                }
+            }
+            2 => {
+                visited.push(v);
+                // graph base v skipped after read base i - 1
+                if let Some(s) = steps.as_deref_mut() {
+                    s.skipped_after[i as usize - 1] += 1;
+                }
+                // the first predecessor reaching the deletion, and whether it extends one
+                let first = g.preds(v as usize).iter().copied().find_map(|u| {
+                    let x = band.cell(u as usize, i)?;
+                    let (eo, ee) = (cells.a(u as usize, i, x) - open, cells.e(u as usize, i, x) - ext);
                     (eo.max(ee) == c.en).then_some((u, ee > eo))
                 });
                 let Some((u, extends)) = first else { break };
@@ -2288,6 +2722,338 @@ pub(crate) mod tests {
         assert_eq!((p0.score, p0.rows), (p1.score, p1.rows));
     }
 
+    /// The certificate against both programmes over one band (`ws`: the column programme's
+    /// arrays; the cell programme's, with its edge flag and directions, beside them): it
+    /// certifies exactly where the score is its level or more, and there gives the score, its
+    /// end, every cell scoring it in the programme's order, the edge flag, every cell's A, E and
+    /// F of the level or more (below the level where the programme's is), and the path and its
+    /// steps traced back, as the programmes do. `wc` holds the certificate. Whether it certified.
+    fn same_certificate(read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace, wc: &mut Workspace, case: u64) -> bool {
+        let mut w0 = Workspace::default();
+        let r0 = run_reference::<ShortReads, true, true>(&ShortReads, read, g, band, &mut w0);
+        let r1 = run::<ShortReads, false>(&ShortReads, read, g, band, ws);
+        let flag = touches_edge(&ShortReads, read, g, band, ws);
+        assert_eq!((r0.score, r0.end, r0.clipped), (r1.score, r1.end, flag), "the programmes, case {case}");
+        let Some(rc) = cert::certify(&ShortReads, read, g, band, wc) else {
+            assert!(r0.score < cert::LEVEL, "case {case}: no certificate for a score of {}", r0.score);
+            return false;
+        };
+        assert!(r0.score >= cert::LEVEL, "case {case}: a certificate for a score of {}", r0.score);
+        assert_eq!((rc.score, rc.end, rc.clipped), (r0.score, r0.end, false), "score and end, case {case}");
+        assert_eq!(wc.ends, ws.ends, "every cell scoring it, case {case}");
+        assert_eq!(edge_search(&ShortReads, read, g, band, wc, true), r0.clipped, "edge flag, case {case}");
+        let (open, ext) = (ShortReads.gap_open(), ShortReads.gap_extend());
+        for v in band.v0..band.v1 {
+            let (lo, hi) = (band.lo[v - band.v0], band.hi[v - band.v0]);
+            // the cell programme keeps no F: F by its rule, over the cell programme's A
+            let mut f = NEG;
+            for i in lo..=hi {
+                let x = band.cell(v, i).expect("a cell of the band");
+                f = if i > lo { (w0.a[band.cell(v, i - 1).expect("the cell above")] - open).max(f - ext) } else { NEG };
+                let cells = [("A", w0.a[x], ws.a[x], wc.cert.a(v, i, x)), ("E", w0.e[x], ws.e[x], wc.cert.e(v, i, x)), ("F", f, ws.f[x], wc.cert.f(v, i, x))];
+                for (what, reference, column, got) in cells {
+                    assert_eq!(reference, column, "{what} of base {v} row {i}, case {case}");
+                    if reference >= cert::LEVEL {
+                        assert_eq!(got, reference, "{what} of base {v} row {i}, case {case}");
+                    } else {
+                        assert!(got < cert::LEVEL, "{what} of base {v} row {i}: {got} for {reference}, case {case}");
+                    }
+                }
+            }
+        }
+        let n = read.len();
+        let fresh = || PathSteps { score: r0.score, steps: vec![Step::LeftOver; n], skipped_after: vec![0u32; n] };
+        let p0 = traceback_reference(g, band, &w0, r0);
+        let (mut s1, mut sc) = (fresh(), fresh());
+        let p1 = traceback(&ShortReads, read, g, band, ws, r1, Some(&mut s1));
+        let pc = traceback_in(&ShortReads, read, g, band, &wc.lead, &wc.cert, rc, Some(&mut sc));
+        assert_eq!((pc.score, &pc.rows, pc.copy, pc.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path, case {case}");
+        assert_eq!((p1.score, &p1.rows, p1.copy, p1.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path of the columns, case {case}");
+        assert_eq!(sc, s1, "steps, case {case}");
+        true
+    }
+
+    /// What the certificate cases reached: certified, not certified, certified and touching the
+    /// band's edge, certified with the read left over whole as good (no end), columns of more
+    /// than one word, a base outside A, C, G, T and N in the read or in a column of the band,
+    /// such a base of the graph in a column past the first word of rows; bands the certificate
+    /// says nothing of that fall at a floor of the level or more.
+    #[derive(Default, Debug)]
+    struct CertSeen {
+        certified: usize,
+        open: usize,
+        clipped: usize,
+        no_end: usize,
+        words: usize,
+        other: usize,
+        odd_words: usize,
+        fell: usize,
+    }
+
+    fn certificate_case(read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace, wc: &mut Workspace, case: u64, seen: &mut CertSeen) {
+        let certified = same_certificate(read, g, band, ws, wc, case);
+        same_stand(read, g, band, ws, wc, case, seen);
+        if certified {
+            let odd = |b: u8| !b"ACGTN".contains(&b);
+            let held = |v: usize| band.lo[v - band.v0] <= band.hi[v - band.v0];
+            seen.certified += 1;
+            seen.clipped += usize::from(edge_search(&ShortReads, read, g, band, wc, true));
+            seen.no_end += usize::from(run::<ShortReads, false>(&ShortReads, read, g, band, ws).end.is_none());
+            seen.words += usize::from((band.v0..band.v1).any(|v| held(v) && band.lo[v - band.v0] / 64 != band.hi[v - band.v0] / 64));
+            seen.other += usize::from(read.iter().any(|&b| odd(b)) || (band.v0..band.v1).any(|v| held(v) && odd(g.bases[v])));
+            seen.odd_words += usize::from((band.v0..band.v1).any(|v| held(v) && odd(g.bases[v]) && band.hi[v - band.v0] >= 64));
+        } else {
+            seen.open += 1;
+        }
+    }
+
+    /// The certificate's answer for a band ([`certified`]) against the programme's stand test
+    /// (its run, the edge flag where the score reaches the floor, the copy check), on floors
+    /// about the level: a band stands on the certificate where it
+    /// stands on the programme, with the programme's run, and the certificate leaves a band to
+    /// the programme only where it scores below the level and the floor is below it too.
+    fn same_stand(read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace, wc: &mut Workspace, case: u64, seen: &mut CertSeen) {
+        let gr = GraphRead { seq: read, rp: Vec::new(), span: (0, 0), free_shift: 0, full: false, long: true, lies_in: None };
+        for floor in [0, -4, cert::LEVEL, cert::LEVEL - 1, -16] {
+            let r = run_tracked(&ShortReads, read, g, band, ws, floor);
+            let stands = !r.clipped && r.score >= floor && (r.score == 0 || !copy_off_band(read, g, band));
+            match certified(&ShortReads, &gr, g, band, wc, floor) {
+                Certified::Stands(rc) => {
+                    assert!(stands, "floor {floor}: the certificate stands where the programme falls, case {case}");
+                    assert_eq!((rc.score, rc.end, rc.clipped), (r.score, r.end, r.clipped), "floor {floor}: the run, case {case}");
+                }
+                Certified::Falls => {
+                    assert!(!stands, "floor {floor}: the certificate falls where the programme stands, case {case}");
+                    seen.fell += usize::from(r.score < cert::LEVEL);
+                }
+                Certified::Open => assert!(r.score < cert::LEVEL && floor < cert::LEVEL, "floor {floor}: open at a score of {}, case {case}", r.score),
+            }
+        }
+    }
+
+    #[test]
+    fn the_certificate_is_the_programme_at_its_level_on_random_graphs_reads_and_bands() {
+        // Random graphs and reads (substitutions, indels, masked bases on either side, bases
+        // outside A, C, G, T and N, reads masked nearly whole, junk ends, reads placed off their
+        // path), bands from none to the full, small and of a site's size (reads across a word of
+        // rows), and a zone laid out twice with copies barred: the certificate is the programmes'
+        // run at its level, and says nothing below it; its answer for a band is the programme's
+        // stand test. One pair of workspaces throughout.
+        let mut st = 0xce27_1f1c_a7e0_0001u64;
+        let (mut ws, mut wc) = (Workspace::default(), Workspace::default());
+        let mut seen = CertSeen::default();
+        let odd = |st: &mut u64| b"RaYc"[roll(st, 4) as usize];
+        for case in 0..6000u64 {
+            let mut g = random_graph(&mut st);
+            let (mut read, rp) = random_read(&g, &mut st);
+            if roll(&mut st, 12) == 0 {
+                let v = roll(&mut st, g.len() as u64) as usize;
+                g.bases[v] = odd(&mut st);
+            }
+            if roll(&mut st, 12) == 0 {
+                let k = roll(&mut st, read.len() as u64) as usize;
+                read[k] = odd(&mut st);
+            }
+            if roll(&mut st, 25) == 0 {
+                let keep = roll(&mut st, 3) as usize;
+                read.iter_mut().skip(keep).for_each(|b| *b = WILD);
+            }
+            let half = match roll(&mut st, 5) {
+                0 => None,
+                _ => Some(roll(&mut st, 24) as i64),
+            };
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let trim = match roll(&mut st, 4) {
+                0 => (i64::MIN / 4, i64::MAX / 4),
+                _ => (lo - roll(&mut st, 70) as i64, hi + 1 + roll(&mut st, 70) as i64),
+            };
+            let band = GraphBand::new(&g, &rp, half, trim);
+            certificate_case(&read, &g, &band, &mut ws, &mut wc, case, &mut seen);
+        }
+        // a site's size: reads across a word of rows (63 to 129 bases and longer), three bands each
+        for case in 0..150u64 {
+            let g = random_graph_of(&mut st, 700, 40);
+            let (read, rp) = loop {
+                let (read, rp) = random_read_of(&g, &mut st, 200);
+                if case % 3 != 0 || [63, 64, 65, 127, 128, 129].contains(&read.len()) || roll(&mut st, 40) == 0 {
+                    break (read, rp);
+                }
+            };
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            for half in [Some(16), Some(40 + roll(&mut st, 40) as i64), None] {
+                let band = GraphBand::new(&g, &rp, half, (lo - 170, hi + 170));
+                certificate_case(&read, &g, &band, &mut ws, &mut wc, 10_000 + case, &mut seen);
+            }
+        }
+        // reads of 60 to 200 bases along a path with at most two changes (scores the level
+        // reaches, over rows past a word), placed a few bases off, three bands each
+        for case in 0..300u64 {
+            let mut g = random_graph_of(&mut st, 700, 40);
+            let mut v = roll(&mut st, (g.len() / 3).max(1) as u64) as usize;
+            let mut path = vec![v];
+            while !g.succs(v).is_empty() {
+                v = g.succs(v)[roll(&mut st, g.succs(v).len() as u64) as usize] as usize;
+                path.push(v);
+            }
+            let take = (60 + roll(&mut st, 141) as usize).min(path.len());
+            let mut read: Vec<u8> = path[..take].iter().map(|&v| if g.bases[v] == WILD { b"ACGT"[roll(&mut st, 4) as usize] } else { g.bases[v] }).collect();
+            for _ in 0..roll(&mut st, 3) {
+                let k = roll(&mut st, read.len() as u64) as usize;
+                read[k] = base(&mut st);
+            }
+            // a base outside A, C, G, T and N on the path past the first word of rows, the
+            // read's base there the same or not
+            if take > 70 && roll(&mut st, 3) == 0 {
+                let k = 64 + roll(&mut st, (take - 64) as u64) as usize;
+                g.bases[path[k]] = odd(&mut st);
+                if roll(&mut st, 2) == 0 {
+                    read[k] = g.bases[path[k]];
+                }
+            }
+            let shift = roll(&mut st, 7) as i64 - 3;
+            let mut last = i64::MIN;
+            let rp: Vec<i64> = path[..take].iter().map(|&v| {
+                last = last.max(g.coord[v] + shift);
+                last
+            }).collect();
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            for half in [Some(16), Some(40 + roll(&mut st, 40) as i64), None] {
+                let band = GraphBand::new(&g, &rp, half, (lo - 170, hi + 170));
+                certificate_case(&read, &g, &band, &mut ws, &mut wc, 15_000 + case, &mut seen);
+            }
+        }
+        // a zone laid out twice, a read held to one copy (the other barred) or free
+        let (g, reference, _, _) = two_copies_of_a_zone();
+        for case in 0..400u64 {
+            let s = roll(&mut st, 12) as usize;
+            let e = (s + 8 + roll(&mut st, 12) as usize).min(reference.len());
+            let mut read = reference[s..e].to_vec();
+            for _ in 0..roll(&mut st, 3) {
+                let k = roll(&mut st, read.len() as u64) as usize;
+                read[k] = base(&mut st);
+            }
+            let rp: Vec<i64> = (s as i64..e as i64).collect();
+            let lies_in = match roll(&mut st, 4) {
+                0 => None,
+                1 => Some((vec![7], Vec::new())),
+                2 => Some((Vec::new(), Vec::new())),
+                _ => Some((vec![9], Vec::new())),
+            };
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (s as i64, e as i64), free_shift: 0, full: false, long: true, lies_in };
+            let half = (roll(&mut st, 3) != 0).then(|| roll(&mut st, 6) as i64);
+            let band = GraphBand::reading(&g, &gr, half, (s as i64 - 30, e as i64 + 30));
+            certificate_case(&read, &g, &band, &mut ws, &mut wc, 20_000 + case, &mut seen);
+        }
+        let CertSeen { certified, open, clipped, no_end, words, other, odd_words, fell } = seen;
+        assert!(certified > 3_000 && open > 2_000 && clipped > 300 && no_end > 100 && words > 300 && other > 200 && odd_words > 100 && fell > 4_000, "{seen:?}");
+    }
+
+    #[test]
+    fn the_generic_walks_over_the_arrays_keep_step_with_the_programmes_own_walks() {
+        // The programme's bands are walked by their own code ([`sources`], [`touches_edge`],
+        // [`traceback`]); the certificate's by the walks over any cells ([`edge_walk`],
+        // [`traceback_in`]). Over the programme's arrays the two give the same edge flag, path
+        // and steps, on random graphs and reads and on reads across a word of rows.
+        let mut st = 0x9a1c_5e7e_0b5e_7e01u64;
+        let mut ws = Workspace::default();
+        let (mut clipped, mut inside, mut ended) = (0usize, 0usize, 0usize);
+        for case in 0..4000u64 {
+            let (g, read, rp, half, trim) = if case % 10 == 9 {
+                let g = random_graph_of(&mut st, 700, 40);
+                let (read, rp) = random_read_of(&g, &mut st, 200);
+                let (lo, hi) = (rp[0], *rp.last().unwrap());
+                let half = [Some(16), Some(40 + roll(&mut st, 40) as i64), None][roll(&mut st, 3) as usize];
+                (g, read, rp, half, (lo - 170, hi + 170))
+            } else {
+                let g = random_graph(&mut st);
+                let (read, rp) = random_read(&g, &mut st);
+                let (lo, hi) = (rp[0], *rp.last().unwrap());
+                let half = (roll(&mut st, 5) != 0).then(|| roll(&mut st, 24) as i64);
+                let trim = if roll(&mut st, 4) == 0 { (i64::MIN / 4, i64::MAX / 4) } else { (lo - roll(&mut st, 70) as i64, hi + 1 + roll(&mut st, 70) as i64) };
+                (g, read, rp, half, trim)
+            };
+            let band = GraphBand::new(&g, &rp, half, trim);
+            let r = run::<ShortReads, false>(&ShortReads, &read, &g, &band, &mut ws);
+            let own = touches_edge(&ShortReads, &read, &g, &band, &mut ws);
+            assert_eq!(edge_search(&ShortReads, &read, &g, &band, &mut ws, false), own, "edge flag, case {case}");
+            if own {
+                clipped += 1;
+            } else {
+                inside += 1;
+            }
+            let n = read.len();
+            let fresh = || PathSteps { score: r.score, steps: vec![Step::LeftOver; n], skipped_after: vec![0u32; n] };
+            let (mut s0, mut s1) = (fresh(), fresh());
+            let p0 = traceback(&ShortReads, &read, &g, &band, &ws, r, Some(&mut s0));
+            let p1 = traceback_in(&ShortReads, &read, &g, &band, &ws.lead, &ws.arrays(), r, Some(&mut s1));
+            assert_eq!((p0.score, &p0.rows, p0.copy, p0.reach), (p1.score, &p1.rows, p1.copy, p1.reach), "path, case {case}");
+            assert_eq!(s0, s1, "steps, case {case}");
+            ended += usize::from(r.end.is_some());
+        }
+        assert!(clipped > 300 && inside > 1_500 && ended > 3_000, "clipped {clipped}, inside {inside}, ended {ended}");
+    }
+
+    #[test]
+    fn every_pair_of_bytes_costs_in_the_certificate_what_it_costs_in_the_programme() {
+        // The certificate builds in the short reads' costs (a mismatch 4, nothing where either
+        // base is masked or the bytes are the same; a base left over 4, nothing where masked; a
+        // gap of k bases 6 + k), not only their constants: a graph base of every byte against a
+        // read base of every byte, in the read's first row, in its second after a base left
+        // over, and in a row past the first word, is the programme's cell for cell.
+        assert_eq!((ShortReads.gap_open(), ShortReads.gap_extend()), (7, 1), "a gap's costs");
+        let (mut ws, mut wc) = (Workspace::default(), Workspace::default());
+        let mut certified = 0usize;
+        for h in 0..=255u8 {
+            let mut b = GraphBuilder::default();
+            b.segment(None, (0, 1), vec![h]);
+            let g = b.finish();
+            for r in 0..=255u8 {
+                for read in [vec![r], vec![r, r], [vec![WILD; 69], vec![r]].concat()] {
+                    let rp = vec![0i64; read.len()];
+                    let band = GraphBand::new(&g, &rp, None, (i64::MIN / 4, i64::MAX / 4));
+                    assert_eq!((band.lo[0], band.hi[0]), (1, read.len() as u32), "the band holds every row");
+                    certified += usize::from(same_certificate(&read, &g, &band, &mut ws, &mut wc, u64::from(h) << 8 | u64::from(r)));
+                }
+            }
+        }
+        assert_eq!(certified, 3 * 256 * 256, "every case scores the level or more");
+    }
+
+    #[test]
+    fn the_certificate_holds_an_end_on_a_words_last_row_and_a_start_at_its_level() {
+        // Two edges random cases seldom reach, each the programmes' run ([`same_certificate`]).
+        // (1) The only best end on the last row of a word, the first row whose read left over
+        // reaches the level: a read whose first 63 (127) bases are the graph's and whose last two
+        // fall past it (-8). (2) The only cell of the level or more from a start of the level
+        // exactly (two read bases left over before it, -8), in a column after every column with an
+        // earlier start and past every successor of a column with a cell of the level or more: the
+        // score -8 comes from that start alone. Each base of (2) holds its own read base's row.
+        let mut st = 0x5eed_ed9e_0000_0001u64;
+        let mut seq = |len: usize| -> Vec<u8> { (0..len).map(|_| b"ACGT"[roll(&mut st, 4) as usize]).collect() };
+        let trim = (i64::MIN / 4, i64::MAX / 4);
+        let (mut ws, mut wc) = (Workspace::default(), Workspace::default());
+        for len in [63usize, 127] {
+            let hap = seq(len);
+            let g = linear(&hap);
+            let read: Vec<u8> = hap.iter().chain(b"AC").copied().collect();
+            let rp: Vec<i64> = (0..read.len() as i64).collect();
+            let band = GraphBand::new(&g, &rp, None, trim);
+            assert!(same_certificate(&read, &g, &band, &mut ws, &mut wc, len as u64), "certified, {len}");
+            assert_eq!(wc.ends, vec![(len as u32, len as u32 - 1)], "the one end, on row {len}");
+            assert_eq!(cert::certify(&ShortReads, &read, &g, &band, &mut wc).map(|r| r.score), Some(cert::LEVEL));
+        }
+        let hap = seq(30);
+        let g = linear(&hap);
+        for junk in [*b"TT", *b"GA", [hap[0], hap[1]]] {
+            let read: Vec<u8> = junk.iter().chain(&hap[10..22]).copied().collect();
+            let rp: Vec<i64> = [0, 1].into_iter().chain(10..22).collect();
+            let band = GraphBand::new(&g, &rp, Some(0), trim);
+            assert_eq!((band.lo[10], band.hi[10], band.lo[2], band.hi[2]), (3, 3, 3, 2), "base 10 holds row 3 alone; bases 2 to 9 none");
+            assert!(same_certificate(&read, &g, &band, &mut ws, &mut wc, 1_000), "certified, {junk:?}");
+            assert_eq!(cert::certify(&ShortReads, &read, &g, &band, &mut wc).map(|r| (r.score, r.end)), Some((cert::LEVEL, Some((14, 21)))));
+        }
+    }
+
     /// develop's two walks back over a kept run, the references the one walk is held to: the
     /// path (develop's `traceback`, a walk of its own) and the steps (develop's `kept_steps`, a
     /// second walk over the same cells).
@@ -2416,26 +3182,33 @@ pub(crate) mod tests {
         }
     }
 
-    /// The path and steps of one walk against develop's two walks over the same kept run: every
-    /// field, and the capacity of every list (a kept programme's bytes are charged to the
-    /// thread's budget by them). Counts what the case exercised: (inserted, skipped, left over,
-    /// rows on the path).
-    fn same_walks(gr: &GraphRead, g: &Graph, half: Option<i64>, ws: &Workspace, case: u64, seen: &mut [usize; 4]) {
-        let (p1, s1) = kept_path_steps(&ShortReads, gr, g, half, ws);
-        let (p0, s0) = (develop::kept_path(&ShortReads, gr, g, half, ws), develop::kept_steps(&ShortReads, gr, g, ws));
-        assert_eq!((p1.score, &p1.rows, p1.copy, p1.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path, case {case}");
-        assert_eq!(p1.rows.capacity(), p0.rows.capacity(), "path rows' capacity, case {case}");
-        assert_eq!(s1, s0, "steps, case {case}");
-        if let (Some(a), Some(b)) = (&s1, &s0) {
-            assert_eq!((a.steps.capacity(), a.skipped_after.capacity()), (b.steps.capacity(), b.skipped_after.capacity()), "steps' capacity, case {case}");
+    /// The path and steps of one walk against develop's two walks over the kept run's arrays
+    /// (`ws0`, the read run with the certificate off): the one walk over the same run (`ws0`),
+    /// and over the run with the certificate on (`ws`, which reads its sets where it decided
+    /// the run); every field, and the capacity of every list (a kept programme's bytes are
+    /// charged to the thread's budget by them). Counts what the case exercised: (inserted,
+    /// skipped, left over, rows on the path).
+    #[allow(clippy::too_many_arguments)]
+    fn same_walks(gr: &GraphRead, g: &Graph, half: Option<i64>, ws: &Workspace, ws0: &Workspace, case: u64, seen: &mut [usize; 4]) {
+        let (p0, s0) = (develop::kept_path(&ShortReads, gr, g, half, ws0), develop::kept_steps(&ShortReads, gr, g, ws0));
+        for (on, w) in [("certificate on", ws), ("certificate off", ws0)] {
+            let (p1, s1) = kept_path_steps(&ShortReads, gr, g, half, w);
+            assert_eq!((p1.score, &p1.rows, p1.copy, p1.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path, {on}, case {case}");
+            assert_eq!(p1.rows.capacity(), p0.rows.capacity(), "path rows' capacity, {on}, case {case}");
+            assert_eq!(s1, s0, "steps, {on}, case {case}");
+            if let (Some(a), Some(b)) = (&s1, &s0) {
+                assert_eq!((a.steps.capacity(), a.skipped_after.capacity()), (b.steps.capacity(), b.skipped_after.capacity()), "steps' capacity, {on}, case {case}");
+            }
+            // the path alone is develop's too
+            let p2 = kept_path(&ShortReads, gr, g, half, w);
+            assert_eq!((p2.score, &p2.rows, p2.copy, p2.reach, p2.rows.capacity()), (p0.score, &p0.rows, p0.copy, p0.reach, p0.rows.capacity()), "path alone, {on}, case {case}");
+        }
+        if let Some(a) = &s0 {
             seen[0] += usize::from(a.steps.contains(&Step::Inserted));
             seen[1] += usize::from(a.skipped_after.iter().any(|&k| k > 0));
             seen[2] += usize::from(a.steps.contains(&Step::LeftOver));
         }
-        seen[3] += usize::from(!p1.rows.is_empty());
-        // the path alone is develop's too
-        let p2 = kept_path(&ShortReads, gr, g, half, ws);
-        assert_eq!((p2.score, &p2.rows, p2.copy, p2.reach, p2.rows.capacity()), (p0.score, &p0.rows, p0.copy, p0.reach, p0.rows.capacity()), "path alone, case {case}");
+        seen[3] += usize::from(!p0.rows.is_empty());
     }
 
     #[test]
@@ -2443,17 +3216,20 @@ pub(crate) mod tests {
         // Random graphs and reads (substitutions, indels, masked bases, junk ends, reads placed
         // off their path), small and of a site's size, each graph alone and with states laid
         // out alike (their runs share first columns): the path and steps read off one walk are
-        // develop's path and steps, read off two.
+        // develop's path and steps, read off two over the programme's arrays (the read run with
+        // the certificate off), with the certificate on and off.
         let mut st = 0x0ddb_a11c_afe5_0001u64;
         let mut seen = [0usize; 4];
-        let mut ws = Workspace::default();
+        let (mut ws, mut ws0) = (Workspace::default(), Workspace::default());
         for case in 0..6000u64 {
             let (g, take) = if case % 40 == 0 { (random_graph_of(&mut st, 700, 40), 160) } else { (random_graph(&mut st), 60) };
             let (read, rp) = random_read_of(&g, &mut st, take);
             let (lo, hi) = (rp[0], *rp.last().unwrap());
             let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift: 0, full: roll(&mut st, 8) == 0, long: true, lies_in: None };
             let (_, half) = decided(&ShortReads, &gr, &g, &mut ws);
-            same_walks(&gr, &g, half, &ws, case, &mut seen);
+            let (_, half0) = cert_off(|| decided(&ShortReads, &gr, &g, &mut ws0));
+            assert_eq!(half, half0, "band, case {case}");
+            same_walks(&gr, &g, half, &ws, &ws0, case, &mut seen);
         }
         for case in 0..800u64 {
             let g0 = random_graph_of(&mut st, 200, 6);
@@ -2476,9 +3252,12 @@ pub(crate) mod tests {
             let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift: 0, full: false, long: true, lies_in: None };
             let refs: Vec<&Graph> = graphs.iter().collect();
             let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            let mut wss0: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
             let all = decided_states(&ShortReads, &gr, &refs, &shares, &mut wss);
+            let all0 = cert_off(|| decided_states(&ShortReads, &gr, &refs, &shares, &mut wss0));
+            assert_eq!(all, all0, "scores and bands, case {case}");
             for (k, g) in graphs.iter().enumerate() {
-                same_walks(&gr, g, all[k].1, &wss[k], 10_000 + case, &mut seen);
+                same_walks(&gr, g, all[k].1, &wss[k], &wss0[k], 10_000 + case, &mut seen);
             }
         }
         // a graph not laid out in order keeps no run: the path from a programme run again, no steps
@@ -2493,7 +3272,9 @@ pub(crate) mod tests {
         let gr = GraphRead { seq: b"ACGTA", rp: (0..5).collect(), span: (0, 5), free_shift: 0, full: false, long: true, lies_in: None };
         let (_, half) = decided(&ShortReads, &gr, &g, &mut ws);
         assert!(ws.last.is_none());
-        same_walks(&gr, &g, half, &ws, 99_999, &mut seen);
+        let (_, half0) = cert_off(|| decided(&ShortReads, &gr, &g, &mut ws0));
+        assert_eq!(half, half0);
+        same_walks(&gr, &g, half, &ws, &ws0, 99_999, &mut seen);
         let [inserted, skipped, left, rows] = seen;
         assert!(inserted > 500 && skipped > 500 && left > 1_000 && rows > 2_000, "inserted {inserted}, skipped {skipped}, left over {left}, rows {rows}");
     }

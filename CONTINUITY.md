@@ -4,7 +4,7 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-09_
 
 ## Resume here — #334 merged (2026-12-01 12:40)
 
@@ -21,7 +21,7 @@ decided the same day ("yes, level ratio, max 1.5x"; "we should always aim for fa
 where the judge is more accurate and cannot reach that, its ratio stays level as rows, BAMs and depth grow, at most
 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. Today's cells reach 2.2 to 5.0.
 The #334 trial worktrees are retired: patches and an index in `d334/patches/` (`WORKTREES_RETIRED.md`).
-Next: "Next — 6.8.0" below: #335 speed (M4 done 2026-12-01; source fix B done 2026-12-02; S3b under way;
+Next: "Next — 6.8.0" below: #335 speed (M4 done 2026-12-01; source fix B done 2026-12-02; S3b in its PR 2026-12-09;
 S5 after fix A; S3c; then pf77/pf78 with the operator's yes), #333 the RNA
 judge (plan `docs/harness/plans/333-rna-judge.md` §7), #334 acceptance, #331 the default flip, the release.
 
@@ -73,10 +73,17 @@ of every row is identical on every set, and the whole `--verbose` log too (from 
   - Done: source fix B (F2-a, decided 2026-11-18 as D6, with D7; register RJ-37), 2026-12-02: each copy
     of a read gets its own call at every memory budget. The gate gives 0 differences on all 18 arms against
     develop 03b4376e; CPU time and peak memory are unchanged within noise.
-  - Next: S3b in the read call (started 2026-12-02, on top of source fix B), its certificate built to
-    L = -8 (indel reads settle 70-73% at L = -8, 15-16% at L = -6). Proposed after it: S5 after source
-    fix A (A7, D5), rebased and gated again; S3c after S3b; then pf77 and pf78 on HPC (the operator's yes
-    first). HG002 SV (deletions of 50 bases or more) stays slow after S3b: no #335 option targets that class.
+  - Done: S3b in the read call (branch `feature/335-s3b-read-call`, commit 635d4086, PR opened
+    2026-12-09). A bit-set certificate cut at L = -8 settles a widened narrow band when the shift is 16
+    bases or more past the slack (`CERT_SHIFT_MIN`); a gate sends reads with 3 or more unexplained graph
+    gaps to the programme; the programme keeps develop's own walks; `interior` is always inlined. No count
+    changes: the 18-arm local gate gives 0 differences; HPC pf92 (8 production cells, both paths, 3
+    repeats) 0 rows differ on 441,000 MAF lines per path. CPU against develop: local HG002 insertions
+    0.75, tandem repeats 0.76, panel 0.90; HPC judge path 0.980 to 1.009, rules path 0.980 to 1.017
+    (pf93, 12 repeats on the one cell that read 1.038 in 3: 1.001). The production cells stay level.
+  - Next: S5 after source fix A (A7, D5), rebased and gated again; S3c; then pf77 and pf78 on HPC (the
+    operator's yes first). The floor gap at the deep ACCESS and 9- and 10-BAM cells (2.2 to 5.0) is still
+    open. HG002 SV (deletions of 50 bases or more) stays slow: no #335 option targets that class.
   - Measured: M5 (local shares, `plan2/measure/MEASURE.md`): the site build is 45-58% of the judge on
     HG002 and a deep panel (14% at ACCESS on HPC). M6 (pf75): one sample keeps its 4 CPUs 86-98% busy on
     the judge path, 53-94% on the rules path.

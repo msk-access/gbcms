@@ -59,6 +59,9 @@ gbcms/
 │       │       ├── mod.rs       # site_for (a row's site), found indels, per-row caches (views, judged reads, scored programmes)
 │       │       ├── haplotypes.rs # Site: its states and contexts, the rules that admit them
 │       │       ├── graph.rs     # The graph scorer: one programme per site state
+│       │       ├── graph/       # The graph scorer's parts
+│       │       │   ├── cert.rs  # The certificate: a narrow band's programme to -8 as bit sets (exact there)
+│       │       │   └── gaps.rs  # The gate before it: a read's bases where the state's graph holds none
 │       │       ├── score.rs     # Per-haplotype affine aligner (the alignments a call is read on)
 │       │       └── decide.rs    # The call (margin, fit, telling bases) as a ClassifyResult
 │       ├── annotation/          # v5.0.0: GTF-informed annotation
