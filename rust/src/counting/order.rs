@@ -11,12 +11,23 @@
 //!   file, in file order, follow htslib's own index rule ([`PrefixRule`]).
 //! - **Check (d), on each fetch** ([`read_fetch`]): among the records that one fetch returns, a
 //!   start never falls. This includes the records that the caller then drops.
-//! - **The wide read**, on each fetch ([`read_fetch`]): the fetch reads from the region's start to
-//!   the contig's end. It hands on each record that starts before the region's end. At the first
-//!   record that starts at or past the region's end (where the region's own fetch stops), it reads
-//!   [`LOOK_AHEAD`] more records, and check (d) reads them too. So a record moved early in the
-//!   file, which the region's own fetch never reaches, can show the disorder. On a sorted file the
-//!   wide read hands on the same records, in the same order, as the region's own fetch.
+//! - **The wide read**, on each fetch ([`read_fetch`]): the fetch reads on past the region's end.
+//!   It hands on each record that starts before the region's end. At the first record that starts
+//!   at or past the region's end (where the region's own fetch stops), it reads [`LOOK_AHEAD`] more
+//!   records, and check (d) reads them too. So a record moved early in the file, which the
+//!   region's own fetch never reaches, can show the disorder. On a sorted file the wide read hands
+//!   on the same records, in the same order, as the region's own fetch.
+//!
+//!   The wide read reaches the first of [`WIDE_STEPS`] bases past the region's end. Where that
+//!   read ends with `LOOK_AHEAD` records or fewer past the region's end, before the contig's end,
+//!   it reads again as a check only (it hands on nothing): to the next step past the region's end,
+//!   and so on, then to the contig's end. A read to the contig's end makes htslib gather the index
+//!   entries of the rest of the contig, on each fetch; on a BAM with reads along the whole contig
+//!   that costs more time than the records it reads. The records of each step are a subsequence
+//!   of the next step's records (the same first file offset, fewer index chunks, an earlier end).
+//!   Where the index was written from the file's records in coordinate order (the file itself, or
+//!   a sorted copy of it), a step that reads `LOOK_AHEAD + 1` records past the region's end reads
+//!   the records that a read to the contig's end reads there.
 //!
 //! On a coordinate-sorted file no check fires, so the counts do not change. All checks always
 //! run; there is no option to turn them off. Only the tests can turn them off
@@ -32,6 +43,47 @@ pub(crate) const ORDER_PREFIX: usize = 10_000;
 /// How many more records the wide read reads after the first record that starts at or past a
 /// region's end.
 pub(crate) const LOOK_AHEAD: usize = 64;
+
+/// How many bases past a region's end the wide read reaches: its first read, then each next read
+/// where the one before holds too few records past the region's end. A last read reaches the
+/// contig's end. No steps: the first read reaches the contig's end.
+pub(crate) const WIDE_STEPS: &[i64] = &[1 << 20, 1 << 24];
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: other steps for the wide read on this thread.
+    static STEPS_FOR_TESTS: std::cell::Cell<Option<&'static [i64]>> = const { std::cell::Cell::new(None) };
+    /// Tests only: how many reads the wide read made on this thread.
+    pub(crate) static WIDE_READS_FOR_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The wide read's steps.
+#[cfg(not(test))]
+fn wide_steps() -> &'static [i64] {
+    WIDE_STEPS
+}
+
+/// The wide read's steps: [`WIDE_STEPS`], or a test's own.
+#[cfg(test)]
+fn wide_steps() -> &'static [i64] {
+    STEPS_FOR_TESTS.with(std::cell::Cell::get).unwrap_or(WIDE_STEPS)
+}
+
+/// Tests only: runs `f` with the wide read's steps at `steps` on this thread.
+#[cfg(test)]
+pub(crate) fn with_steps_for_tests<T>(steps: &'static [i64], f: impl FnOnce() -> T) -> T {
+    let before = STEPS_FOR_TESTS.with(|s| s.replace(Some(steps)));
+    let out = f();
+    STEPS_FOR_TESTS.with(|s| s.set(before));
+    out
+}
+
+/// Tests only: a part of a file name that tells a test's own steps apart (empty at
+/// [`WIDE_STEPS`]), so that a test run at two steps writes two sets of files.
+#[cfg(test)]
+pub(crate) fn steps_tag_for_tests() -> String {
+    STEPS_FOR_TESTS.with(std::cell::Cell::get).map(|s| s.iter().map(|w| format!("-{w}")).collect::<String>()).map(|s| format!("-steps{s}")).unwrap_or_default()
+}
 
 #[cfg(test)]
 thread_local! {
@@ -287,29 +339,57 @@ fn reopen(bam: &mut bam::IndexedReader) -> Result<()> {
 /// damaged, before a check sees the disorder, it can skip or repeat records; such a file's counts
 /// are wrong without the checks too. A read error in the look-ahead leaves htslib's own lines on
 /// stderr, and the count goes on.
+///
+/// On a file out of order that no check stops, `each` gets the region's own records and can get
+/// more: those of the wide read's first step. A record that a stale index puts past the first
+/// step's end is not given, where a read to the contig's end could give it.
+///
+/// The wide read's further steps ([`check_further`]) hand on nothing. A record that one of them
+/// cannot read opens the file again and ends the check; a further fetch that cannot be made ends
+/// the check. Neither gives an error.
 pub(crate) fn read_fetch(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), each: &mut dyn FnMut(Record)) -> Result<()> {
     if !checks_on() {
         return read_own(bam, tid, (lo, hi), false, 0, each);
     }
     let contig_end = bam.header().target_len(tid).and_then(|l| i64::try_from(l).ok()).unwrap_or(hi);
-    if contig_end > hi {
-        return match read_wide(bam, tid, (lo, hi), contig_end, each)? {
-            Wide::Read => Ok(()),
-            Wide::UnreadablePast => reopen(bam),
-            Wide::UnreadableWithin(handed) => {
-                reopen(bam)?;
-                read_own(bam, tid, (lo, hi), true, handed, each)
-            }
-            Wide::NoFetch => read_own(bam, tid, (lo, hi), true, 0, each),
-        };
+    if contig_end <= hi {
+        return read_own(bam, tid, (lo, hi), true, 0, each);
     }
-    read_own(bam, tid, (lo, hi), true, 0, each)
+    let (first, further) = wide_steps().split_first().map_or((i64::MAX, &[][..]), |(w, rest)| (*w, rest));
+    let end = hi.saturating_add(first).min(contig_end);
+    match read_wide(bam, tid, (lo, hi), end, each)? {
+        Wide::Read(past) if past <= LOOK_AHEAD && end < contig_end => check_further(bam, tid, (lo, hi), further, contig_end),
+        Wide::Read(_) => Ok(()),
+        Wide::UnreadablePast => reopen(bam),
+        Wide::UnreadableWithin(handed) => {
+            reopen(bam)?;
+            read_own(bam, tid, (lo, hi), true, handed, each)
+        }
+        Wide::NoFetch => read_own(bam, tid, (lo, hi), true, 0, each),
+    }
+}
+
+/// The wide read's further steps, as a check only: for each step in `steps`, then for the
+/// contig's end, a read of `[lo, end)` that hands on nothing, until a read holds more than
+/// [`LOOK_AHEAD`] records past `hi` or reaches the contig's end. A record that a step cannot read
+/// opens the file again and ends the check; a fetch that a step cannot make ends the check.
+fn check_further(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), steps: &[i64], contig_end: i64) -> Result<()> {
+    let ends = steps.iter().map(|w| hi.saturating_add(*w).min(contig_end)).chain(std::iter::once(contig_end));
+    for end in ends {
+        match read_wide(bam, tid, (lo, hi), end, &mut |_: Record| {})? {
+            Wide::Read(past) if past <= LOOK_AHEAD && end < contig_end => {}
+            Wide::Read(_) | Wide::NoFetch => return Ok(()),
+            Wide::UnreadablePast | Wide::UnreadableWithin(_) => return reopen(bam),
+        }
+    }
+    Ok(())
 }
 
 /// How a wide read ended, where it gave no order error.
 enum Wide {
-    /// It read to its own stop.
-    Read,
+    /// It read to its own stop, with this many records at or past the region's end (more than
+    /// [`LOOK_AHEAD`] where it stopped after the look-ahead).
+    Read(usize),
     /// It could not read a record past the region's end, where the region's own fetch never
     /// reads. The look-ahead ends there.
     UnreadablePast,
@@ -348,11 +428,13 @@ fn read_own(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), checke
     Ok(())
 }
 
-/// The wide read: it fetches `[lo, contig_end)` and gives `each` each record that starts before
-/// `hi`. At the first record that starts at or past `hi` (where the region's own fetch stops), it
-/// reads [`LOOK_AHEAD`] more records. Check (d) reads every record that it reads.
-fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), contig_end: i64, each: &mut dyn FnMut(Record)) -> Result<Wide> {
-    if bam.fetch((tid, lo, contig_end)).is_err() {
+/// One read of the wide read: it fetches `[lo, end)` and gives `each` each record that starts
+/// before `hi`. At the first record that starts at or past `hi` (where the region's own fetch
+/// stops), it reads [`LOOK_AHEAD`] more records. Check (d) reads every record that it reads.
+fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), end: i64, each: &mut dyn FnMut(Record)) -> Result<Wide> {
+    #[cfg(test)]
+    WIDE_READS_FOR_TESTS.with(|n| n.set(n.get() + 1));
+    if bam.fetch((tid, lo, end)).is_err() {
         return Ok(Wide::NoFetch);
     }
     let (mut last, mut handed, mut past) = (i64::MIN, 0usize, 0usize);
@@ -376,7 +458,7 @@ fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), conti
             each(record);
         }
     }
-    Ok(Wide::Read)
+    Ok(Wide::Read(past))
 }
 
 #[cfg(test)]

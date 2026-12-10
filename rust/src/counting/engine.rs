@@ -6771,6 +6771,11 @@ mod tests {
 
     use crate::shared::bam_utils::oracle::{pair, random_cigar, record};
 
+    /// The part of a test file's name that tells this process and the wide read's steps apart.
+    fn file_tag() -> String {
+        format!("{}{}", std::process::id(), order::steps_tag_for_tests())
+    }
+
     /// Runs `f` with the checks off on this thread, as before the checks.
     fn unchecked<T>(f: impl FnOnce() -> T) -> T {
         order::CHECKS_OFF_FOR_TESTS.with(|c| c.set(true));
@@ -6814,7 +6819,7 @@ mod tests {
 
     /// A FASTA of `contigs` (name, bases), with its index, in the temporary folder.
     fn temp_fasta_of(tag: &str, contigs: &[(&str, &[u8])]) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.fa", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.fa", file_tag()));
         let (mut fa, mut fai, mut at) = (Vec::new(), String::new(), 0usize);
         for (name, seq) in contigs {
             let head = format!(">{name}\n");
@@ -6843,7 +6848,7 @@ mod tests {
     /// the temporary folder, with contigs `1` of `len` bases and `2` of 1,000 bases, at `level`.
     fn temp_bam(tag: &str, len: i64, records: &mut [Record], level: bam::CompressionLevel) -> std::path::PathBuf {
         records.sort_by_key(Record::pos);
-        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.bam", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-{}.bam", file_tag()));
         write_as_given(&path, &[("1", len), ("2", 1_000)], None, records, None, level);
         assert!(indexed(&path), "an index");
         path
@@ -7010,7 +7015,7 @@ mod tests {
         let (pi, pj) = (reads[i].pos(), reads[j].pos());
         reads[i].set_pos(pj);
         reads[j].set_pos(pi);
-        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-unsorted-{}.bam", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-{tag}-unsorted-{}.bam", file_tag()));
         write_as_given(&path, &[("1", 100_000), ("2", 1_000)], None, reads, None, bam::CompressionLevel::Uncompressed);
         std::fs::copy(sorted.with_extension("bam.bai"), path.with_extension("bam.bai")).expect("the index");
         let size = |p: &std::path::Path| std::fs::metadata(p).expect("a file").len();
@@ -7240,7 +7245,7 @@ mod tests {
         // its first 10,000 records.
         let mut rng = Lcg::new(0x5c2a_7c02);
         let dir = std::env::temp_dir();
-        let tag = std::process::id();
+        let tag = file_tag();
         let len = 60_000i64;
         let mut d = Detection::default();
         let (mut short_files, mut short_in_two_windows) = (0, 0);
@@ -7306,7 +7311,7 @@ mod tests {
         // missed reads. Check (c) stops every file at open (all in the prefix).
         let mut rng = Lcg::new(0x5c2a_7c03);
         let dir = std::env::temp_dir();
-        let tag = std::process::id();
+        let tag = file_tag();
         let len = 20_000usize;
         let ctx = reference(&mut rng, len);
         let fasta = temp_fasta("order-cram", &ctx);
@@ -7423,7 +7428,7 @@ mod tests {
         let fasta = temp_fasta_of("probe", &[("c1", &c1), ("c2", &c2)]);
         let contigs = [("c1", 20_000i64), ("c2", 20_000)];
         let dir = std::env::temp_dir();
-        let tag = std::process::id();
+        let tag = file_tag();
         let sorted = probe_reads(&c1, &c2);
         let file = |name: &str| dir.join(format!("gbcms-order-probe-{name}-{tag}"));
         // the BAM: uncompressed blocks, one layout
@@ -7555,7 +7560,7 @@ mod tests {
         for trial in 0..12 {
             let recs = sorted_records(&mut rng, spans);
             let cram = trial % 3 == 2;
-            let path = std::env::temp_dir().join(format!("gbcms-order-sorted-{trial}-{}.{}", std::process::id(), if cram { "cram" } else { "bam" }));
+            let path = std::env::temp_dir().join(format!("gbcms-order-sorted-{trial}-{}.{}", file_tag(), if cram { "cram" } else { "bam" }));
             let level = if trial % 2 == 0 { bam::CompressionLevel::Fastest } else { bam::CompressionLevel::Uncompressed };
             write_as_given(&path, &[("1", lens[0]), ("2", lens[1])], Some("coordinate"), &recs, cram.then_some(fasta.as_path()), level);
             assert!(indexed(&path));
@@ -7617,7 +7622,7 @@ mod tests {
             rec.set_tid(1);
             recs.push(rec);
         }
-        let path = std::env::temp_dir().join(format!("gbcms-order-slices-{}.cram", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-slices-{}.cram", file_tag()));
         write_as_given(&path, &[("1", lens[0]), ("2", lens[1])], Some("coordinate"), &recs, Some(fasta.as_path()), bam::CompressionLevel::Fastest);
         assert!(indexed(&path));
         assert_eq!(order::check_order_prefix(path.to_str().unwrap(), fasta.to_str()), Ok(()), "check (c)");
@@ -7672,7 +7677,7 @@ mod tests {
             let two = reference(&mut rng, 1_000);
             let fasta_path = temp_fasta_of(&format!("counts{trial}"), &[("1", &padded), ("2", &two)]);
             let fasta = crate::normalize::fasta::CachedFasta::open(fasta_path.to_str().unwrap()).expect("the FASTA");
-            let cram_path = std::env::temp_dir().join(format!("gbcms-order-counts{trial}-{}.cram", std::process::id()));
+            let cram_path = std::env::temp_dir().join(format!("gbcms-order-counts{trial}-{}.cram", file_tag()));
             write_as_given(&cram_path, &[("1", 100_000), ("2", 1_000)], Some("coordinate"), &reads, Some(&fasta_path), bam::CompressionLevel::Fastest);
             assert!(indexed(&cram_path));
             assert_eq!(order::check_order_prefix(bam_path.to_str().unwrap(), None), Ok(()), "check (c), BAM");
@@ -7704,7 +7709,7 @@ mod tests {
     fn the_check_at_open_reads_a_short_file_to_its_end_and_the_first_records_of_a_long_one() {
         let mut rng = Lcg::new(0x5eed_0a75);
         let dir = std::env::temp_dir();
-        let tag = std::process::id();
+        let tag = file_tag();
         let read_at = |name: String, tid: i32, pos: i64| {
             let mut rec = Record::new();
             rec.set(name.as_bytes(), Some(&CigarString(vec![Cigar::Match(50)])), &[b'C'; 50], &[30; 50]);
@@ -7789,7 +7794,7 @@ mod tests {
                 rec
             })
             .collect();
-        let path = std::env::temp_dir().join(format!("gbcms-order-cram-noref-{}.cram", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-cram-noref-{}.cram", file_tag()));
         let fa = fasta.to_str().unwrap().to_string();
         write_as_given(&path, &[("1", 20_000)], Some("coordinate"), &recs, Some(&fasta), bam::CompressionLevel::Fastest);
         let p = path.to_str().unwrap().to_string();
@@ -7881,7 +7886,7 @@ mod tests {
         let ctx = reference(&mut rng, 30_000);
         let (variants, decomposed, mut reads) = rows_and_reads(&mut rng, &ctx, 4);
         reads.sort_by_key(Record::pos);
-        let path = std::env::temp_dir().join(format!("gbcms-order-qname-{}.bam", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gbcms-order-qname-{}.bam", file_tag()));
         write_as_given(&path, &[("1", 100_000), ("2", 1_000)], Some("queryname"), &reads, None, bam::CompressionLevel::Fastest);
         assert!(indexed(&path));
         assert_eq!(order::check_order_prefix(path.to_str().unwrap(), None), Ok(()));
@@ -7896,5 +7901,239 @@ mod tests {
         }
         assert_eq!(rows, 4);
         remove_with_index(&[&path]);
+    }
+
+    /// The wide read's steps for the tests at small steps: its first read reaches 4 kb past the
+    /// region's end, its second 16 kb, its third the contig's end.
+    const SMALL_STEPS: &[i64] = &[4_000, 16_000];
+
+    /// No steps: the wide read reads to the contig's end at once.
+    const TO_THE_END: &[i64] = &[];
+
+    /// What a fetch of `region` on contig 0 gives at `steps`: the names of the records that it
+    /// hands on, or (`Err`) the order error; and how many reads the wide read made.
+    fn fetched_at(bam: &mut bam::IndexedReader, region: (i64, i64), steps: &'static [i64]) -> (Result<Vec<Vec<u8>>, ()>, usize) {
+        order::WIDE_READS_FOR_TESTS.with(|n| n.set(0));
+        let mut got = Vec::new();
+        let out = order::with_steps_for_tests(steps, || order::read_fetch(bam, 0, region, &mut |r| got.push(r.qname().to_vec())));
+        let reads = order::WIDE_READS_FOR_TESTS.with(std::cell::Cell::get);
+        (if order_error(&out) { Err(()) } else { Ok(got) }, reads)
+    }
+
+    /// What the region's own fetch of `region` on contig 0 hands on, by name, with no check.
+    fn own_fetch(bam: &mut bam::IndexedReader, region: (i64, i64)) -> Vec<Vec<u8>> {
+        let mut got = Vec::new();
+        unchecked(|| order::read_fetch(bam, 0, region, &mut |r| got.push(r.qname().to_vec()))).expect("the fetch");
+        got
+    }
+
+    /// Whether `part` lies in `whole` in the same order (a subsequence).
+    fn among(part: &[Vec<u8>], whole: &[Vec<u8>]) -> bool {
+        let mut rest = whole.iter();
+        part.iter().all(|p| rest.any(|w| w == p))
+    }
+
+    /// A read of 100 bases named `q<i>` (names of one width) at `pos` on contig 0.
+    fn read_at(i: usize, pos: i64) -> Record {
+        let mut rec = Record::new();
+        rec.set(format!("q{i:06}").as_bytes(), Some(&CigarString(vec![Cigar::Match(100)])), &[b'A'; 100], &[30; 100]);
+        rec.set_pos(pos);
+        rec.set_tid(0);
+        rec.set_mapq(60);
+        rec.set_flags(0);
+        rec
+    }
+
+    #[test]
+    fn the_wide_read_reads_further_only_where_its_first_read_holds_64_records_or_fewer_past_the_region() {
+        // A sorted BAM on a 1 Mb contig: 30 reads that start in the region [10,000, 10,100); `n`
+        // reads that start in the 4 kb past its end; where `far`, 100 reads 10-14 kb past its end;
+        // then a read every 50 kb to the contig's end. At small steps the first read holds the `n`
+        // records past the region. With 65 it is enough. With 64 the second read runs; it holds
+        // more than 64 where `far`, and where not, the third read runs, to the contig's end. Each
+        // time the fetch hands on the region's own records, and a read to the contig's end reads
+        // once.
+        let region = (10_000i64, 10_100i64);
+        for (n, far, reads) in [(65usize, false, 1usize), (65, true, 1), (64, true, 2), (64, false, 3), (0, false, 3)] {
+            let mut recs: Vec<Record> = (0..30).map(|k| read_at(k, region.0 + 3 * k as i64)).collect();
+            recs.extend((0..n).map(|k| read_at(100 + k, region.1 + 50 * k as i64)));
+            if far {
+                recs.extend((0..100).map(|k| read_at(200 + k, region.1 + 10_000 + 40 * k as i64)));
+            }
+            recs.extend((0..18).map(|k| read_at(300 + k, 100_000 + 50_000 * k as i64)));
+            let path = temp_bam(&format!("steps-{n}-{far}"), 1_000_000, &mut recs, bam::CompressionLevel::Fastest);
+            let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+            let own = own_fetch(&mut bam, region);
+            assert_eq!(own.len(), 30);
+            assert_eq!(fetched_at(&mut bam, region, SMALL_STEPS), (Ok(own.clone()), reads), "{n} past, far {far}");
+            assert_eq!(fetched_at(&mut bam, region, TO_THE_END), (Ok(own), 1), "{n} past, far {far}");
+            drop(bam);
+            remove_bam(&path);
+        }
+    }
+
+    #[test]
+    fn the_wide_read_goes_to_the_contig_end_at_once_where_its_first_step_reaches_it() {
+        // A sorted BAM with reads every 500 bases on the last 20 kb of a 100 kb contig, so a few
+        // records lie past each region. Where the region's end plus the first step (4 kb) is the
+        // contig's end or past it, the wide read reads once, to the contig's end. One base short of
+        // it, it reads again, once, to the contig's end. A region that ends at the contig's end has
+        // no wide read. Each fetch hands on the region's own records.
+        let len = 100_000i64;
+        let mut recs: Vec<Record> = (0..40).map(|k| read_at(k, 80_000 + 500 * k as i64)).collect();
+        let path = temp_bam("contig-end", len, &mut recs, bam::CompressionLevel::Fastest);
+        let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+        for (hi, reads) in [(len - 4_001, 2usize), (len - 4_000, 1), (len - 3_999, 1), (len, 0)] {
+            let region = (hi - 2_000, hi);
+            let own = own_fetch(&mut bam, region);
+            assert!(!own.is_empty());
+            assert_eq!(fetched_at(&mut bam, region, SMALL_STEPS), (Ok(own), reads), "region end {hi}");
+        }
+        drop(bam);
+        remove_bam(&path);
+    }
+
+    #[test]
+    fn at_small_steps_every_fetch_hands_on_and_stops_as_the_read_to_the_contig_end() {
+        // Files out of order in four ways (two starts swapped, near or far apart; one record moved
+        // late or early, by up to 40 or 2,000 records), with a read every 100 or 2,000 bases on
+        // average, each read through its sorted twin's index (uncompressed blocks, records of one
+        // size). Eight fetches per file, around the moved records and anywhere. At steps of 1 kb
+        // and 4 kb, of 4 kb and 16 kb, and of 16 kb alone, each fetch stops where the read to the contig's end
+        // stops. Where neither stops, the records it hands on hold the region's own records and
+        // lie among those that the read to the contig's end hands on (it can hand on fewer: a
+        // record that the stale index puts past a step's end). On the sorted twin, each gives the
+        // region's own records.
+        let mut rng = Lcg::new(0x5eed_0a79);
+        let dir = std::env::temp_dir();
+        let tag = file_tag();
+        let n = 1_500usize;
+        let (mut fetches, mut stopped, mut further, mut fewer) = (0usize, 0usize, 0usize, 0usize);
+        for (kind, spacing, far) in [(0u8, 100u64, false), (0, 2_000, true), (1, 100, true), (1, 2_000, false), (2, 100, false), (2, 2_000, true), (3, 100, true), (3, 2_000, false)] {
+            let span = spacing * n as u64;
+            let len = span as i64 + 50_000;
+            for trial in 0..20 {
+                let mut starts: Vec<i64> = (0..n).map(|_| rng.below(span) as i64).collect();
+                starts.sort_unstable();
+                let mut recs: Vec<Record> = starts.iter().enumerate().map(|(i, &p)| read_at(i, p)).collect();
+                let sorted = dir.join(format!("gbcms-order-w2-a-{kind}-{spacing}-{trial}-{tag}.bam"));
+                write_as_given(&sorted, &[("1", len)], Some("coordinate"), &recs, None, bam::CompressionLevel::Uncompressed);
+                assert!(indexed(&sorted));
+                let reach = if far { 2_000 } else { 40 };
+                let i = rng.below((n - 1) as u64) as usize;
+                let j = (i + 1 + rng.below(reach) as usize).min(n - 1);
+                let (pi, pj) = (recs[i].pos(), recs[j].pos());
+                match kind {
+                    0 => {
+                        recs[i].set_pos(pj);
+                        recs[j].set_pos(pi);
+                    }
+                    1 => recs[i..=j].rotate_left(1),
+                    2 => recs[i..=j].rotate_right(1),
+                    _ => {
+                        recs[i].set_pos(pj);
+                        recs[j].set_pos(pi);
+                        let k = rng.below((n - 1) as u64) as usize;
+                        recs[k..=(k + 1 + rng.below(reach) as usize).min(n - 1)].rotate_right(1);
+                    }
+                }
+                let path = dir.join(format!("gbcms-order-w2-b-{kind}-{spacing}-{trial}-{tag}.bam"));
+                write_as_given(&path, &[("1", len)], Some("coordinate"), &recs, None, bam::CompressionLevel::Uncompressed);
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), std::fs::metadata(&sorted).unwrap().len(), "one layout");
+                std::fs::copy(format!("{}.bai", sorted.display()), format!("{}.bai", path.display())).expect("the index");
+                let mut bam = bam::IndexedReader::from_path(&path).expect("the file");
+                let mut twin = bam::IndexedReader::from_path(&sorted).expect("the sorted twin");
+                for f in 0..8 {
+                    let centre = match f % 4 {
+                        0 => pi,
+                        1 => pj,
+                        2 => rng.below(span) as i64,
+                        _ => starts[rng.below(n as u64) as usize],
+                    };
+                    let lo = (centre - rng.below(3_000) as i64).max(0);
+                    let hi = (centre + 1 + rng.below(3_000) as i64).min(len);
+                    let (whole, _) = fetched_at(&mut bam, (lo, hi), TO_THE_END);
+                    let own = own_fetch(&mut bam, (lo, hi));
+                    for steps in [&[1_000, 4_000][..], SMALL_STEPS, &[16_000]] {
+                        let (got, reads) = fetched_at(&mut bam, (lo, hi), steps);
+                        let at = format!("{kind} {spacing} trial {trial} [{lo}, {hi}) at {steps:?}");
+                        assert_eq!(got.is_err(), whole.is_err(), "{at}");
+                        if let (Ok(got), Ok(whole)) = (&got, &whole) {
+                            assert!(among(&own, got) && among(got, whole), "{at}: {} own, {} handed on, {} to the end", own.len(), got.len(), whole.len());
+                            fewer += usize::from(got != whole);
+                        }
+                        further += usize::from(reads > 1);
+                    }
+                    let own = own_fetch(&mut twin, (lo, hi));
+                    for steps in [&[1_000, 4_000][..], SMALL_STEPS, &[16_000], TO_THE_END] {
+                        assert_eq!(fetched_at(&mut twin, (lo, hi), steps).0, Ok(own.clone()), "the twin, [{lo}, {hi}) at {steps:?}");
+                    }
+                    fetches += 1;
+                    stopped += usize::from(whole.is_err());
+                }
+                drop((bam, twin));
+                remove_with_index(&[&sorted, &path]);
+            }
+        }
+        eprintln!(
+            "DETECTION small steps: {fetches} fetches, {stopped} stopped by the read to the contig's end, the same at small steps; \
+             {further} reads at small steps read further; {fewer} handed on fewer records than the read to the contig's end"
+        );
+        assert!(stopped > 100 && further > 100, "{stopped} stopped, {further} read further");
+    }
+
+    #[test]
+    fn at_small_steps_an_unsorted_bam_with_two_rows_apart_stops_where_it_was_counted_with_no_word() {
+        order::with_steps_for_tests(SMALL_STEPS, an_unsorted_bam_with_two_rows_apart_stops_where_it_was_counted_with_no_word);
+    }
+
+    #[test]
+    fn at_small_steps_an_unsorted_bam_with_two_reads_of_one_row_swapped_stops_before_the_row_is_counted() {
+        order::with_steps_for_tests(SMALL_STEPS, an_unsorted_bam_with_two_reads_of_one_row_swapped_stops_before_the_row_is_counted);
+    }
+
+    #[test]
+    fn at_small_steps_the_order_check_reads_the_records_that_the_read_filter_drops() {
+        order::with_steps_for_tests(SMALL_STEPS, the_order_check_reads_the_records_that_the_read_filter_drops);
+    }
+
+    #[test]
+    fn at_small_steps_sixty_bams_with_two_starts_swapped_stop_as_with_the_read_to_the_contig_end() {
+        order::with_steps_for_tests(SMALL_STEPS, sixty_bams_with_two_starts_swapped_stop_by_whole_bins_save_where_the_stale_index_hides_the_moved_record);
+    }
+
+    #[test]
+    fn at_small_steps_twenty_crams_with_a_read_moved_early_and_their_own_index_stop() {
+        order::with_steps_for_tests(SMALL_STEPS, twenty_crams_with_a_read_moved_early_and_their_own_index_stop);
+    }
+
+    #[test]
+    fn at_small_steps_the_reviews_probe_layouts_stop_and_their_sorted_twins_never_fire() {
+        order::with_steps_for_tests(SMALL_STEPS, the_reviews_probe_layouts_stop_and_their_sorted_twins_never_fire);
+    }
+
+    #[test]
+    fn at_small_steps_a_sorted_bam_or_cram_hands_on_the_same_records_with_the_checks_and_none_fires() {
+        order::with_steps_for_tests(SMALL_STEPS, a_sorted_bam_or_cram_hands_on_the_same_records_with_the_checks_and_none_fires);
+    }
+
+    #[test]
+    fn at_small_steps_a_sorted_cram_of_several_slices_hands_on_the_same_records_across_slice_ends_and_gaps() {
+        order::with_steps_for_tests(SMALL_STEPS, a_sorted_cram_of_several_slices_hands_on_the_same_records_across_slice_ends_and_gaps);
+    }
+
+    #[test]
+    fn at_small_steps_a_bins_counts_with_the_checks_are_its_counts_without_them_on_a_sorted_bam_or_cram() {
+        order::with_steps_for_tests(SMALL_STEPS, a_bins_counts_with_the_checks_are_its_counts_without_them_on_a_sorted_bam_or_cram);
+    }
+
+    #[test]
+    fn at_small_steps_a_truncated_bam_gives_todays_error_and_todays_records_with_the_checks() {
+        order::with_steps_for_tests(SMALL_STEPS, a_truncated_bam_gives_todays_error_and_todays_records_with_the_checks);
+    }
+
+    #[test]
+    fn at_small_steps_a_queryname_header_over_records_in_position_order_counts_as_before() {
+        order::with_steps_for_tests(SMALL_STEPS, a_queryname_header_over_records_in_position_order_counts_as_before);
     }
 }
