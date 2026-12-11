@@ -113,7 +113,7 @@ flowchart LR
 ```
 
 !!! tip "Performance: Genomic Binning"
-    The counting engine (`counting/engine.rs`) groups variants into **~10kb genomic bins** before BAM traversal. Each bin issues **one** `bam.fetch()` call instead of one per variant, reducing I/O dramatically for clustered inputs (e.g., a MAF with hundreds of variants on the same gene). See [Architecture → Genomic Binning](../reference/architecture.md#genomic-binning).
+    The counting engine (`counting/engine.rs`) groups variants into **~10kb genomic bins** before BAM traversal. Each bin is read **once** (a BAM by the merged regions its rows read, a CRAM whole) instead of once per variant, reducing I/O dramatically for clustered inputs (e.g., a MAF with hundreds of variants on the same gene). See [Architecture → Genomic Binning](../reference/architecture.md#genomic-binning).
 
     To observe binning at runtime:
     ```bash

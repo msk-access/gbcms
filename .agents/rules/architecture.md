@@ -115,7 +115,7 @@ gbcms/
 6. **Fragment counting always on**: Quality-weighted consensus; discards counted in DPF not RDF/ADF.
 7. **Windowed indel detection**: ±5bp scan expanding to `max(5, repeat_span + 2)`.
 8. **Dual alignment backends**: PairHMM (the CLI default, `--alignment-backend pairhmm`; `hmm` is an alias; WFA2 triage runs in front of it) or Smith-Waterman (`sw`, opt-in). They are the residual fallback behind the exact-carrier and junction rules (counting-engine skill).
-9. **Genomic binning**: ~10kb bins, one `bam.fetch()` per bin, max 200 variants/bin.
+9. **Genomic binning**: ~10kb bins, one fetch per bin (a BAM by the regions its rows read, a CRAM whole), max 200 variants/bin.
 10. **COITree for annotation**: Platform-portable metadata access via `Borrow` trait (nosimd vs NEON/AVX backends). The index is built per run from the GTF (plain or gzip/BGZF; ~2 s for a whole Ensembl GTF, ~6.5 s for GENCODE comprehensive; each line's feature and chromosome read before anything else is parsed); there is no disk cache (the 6.6.0 build-gtf-cache command and its cache-dir option are gone).
 11. **Diagnostic flags**: `gbcms_diagnostic` and `gbcms_rescue` are strongly-typed Rust fields, not dynamic attributes.
 12. **Statistics stay in Rust** (KS, LLR, Fisher in `counting/mfsd.rs` and `shared/stats.rs`); there is no scipy dependency. The exact KS p-value is a self-contained Rust DP, checked against SciPy reference values baked into the tests as literals.
@@ -136,10 +136,35 @@ repeat_span + 2)`, the anchor's included, and its guard window
 reach (300 bases) each side of its REF span, the fragments the guard's placed-apart
 check reads.
 
+**The fetch is a set of regions per bin** (BAM; a CRAM bin is read whole). Each member's
+and decomposed twin's reach (`engine::row_reach`: the read and guard windows, the
+observed-allele scan, the exact-carrier guard's two tallies, the junction guard's two
+walks, each from the function its rule takes its own interval from) is cut to the bin,
+and the pieces are merged within 2 kb (`fetch_regions`). The regions are read one at a
+time with the bin's iterator, each through the sort-order checks (`order::read_fetch`,
+below); a record starting before the end of the region before is dropped (that region gave
+it). For a coordinate-sorted BAM read through its own index, the cache is the whole bin's
+less the records that meet no region (none of which a rule reads), in the same order (proof:
+the doc comment of
+`count_bin_shared`). The bins do not change, so
+the rule above still holds; a rule interval that depends on a read would break the
+construction, and none does. A new rule that walks the cache adds its interval function
+to `row_reach`: in a debug build `ReadCache::meeting` asserts that each interval, cut to
+the bin, lies inside one fetched region.
+
 **How it is checked.**
 - `build_genomic_bins` property test (Rust): every variant in exactly one bin whose
   fetch holds its read window and its guard window, over random clusters × window
-  {1, 7, 100, 10k} × cap {1, 2, 3, 200}.
+  {1, 7, 100, 10k} × cap {1, 2, 3, 200}; and, for prepared rows of every kind and their
+  twins, the bin's regions sorted, apart, inside the bin, and holding every rule interval.
+- Fetch oracles (Rust, BAMs written and indexed in the test): the regions give the whole
+  bin's records that meet them, once and in order; a bin's counts and observations are
+  the same from its regions as from the whole bin (rules and sequence judge, DNA and RNA);
+  regions that give records out of order stop the bin with the sort-order error, as the
+  whole bin does; a corrupt record outside every reach is not handed on, and one inside
+  stops the bin as before. Count-level tests place reads that
+  meet only the guard window, only the junction site, or only the read window's edge base,
+  and fail in any build if the reach loses that interval.
 - `tests/test_binning_invariance.py`: the geometries above on synthetic DNA pairs
   (plain; BAQ + UMI + mFSD; siblings, a decomposed twin, overlapping mates), clip
   carriers aligned past a long anchor (the one read shape in which an under-fetched
@@ -160,13 +185,13 @@ made from that file. On a file out of order, htslib's region reader misses recor
 records a bin misses depends on where the bin starts, so the engine checks the order of what it
 reads: the file's first 10,000 records once per call, before any bin (htslib's index rule; it
 reads those records in file order, from the file's start, with no bins, so no geometry changes it;
-it stops early at the file's end or at a record it cannot read), and on each bin's fetch the
-records read in file order, read on past the bin's end and stopped 64 records past the first
-record that starts at or past the bin's end (fewer where a record past the bin's end cannot be
+it stops early at the file's end or at a record it cannot read), and on each fetch (a BAM bin's
+regions, one at a time; a CRAM bin whole) the records read in file order, read on past the
+fetch's end and stopped 64 records past the first record that starts at or past the fetch's end (fewer where a record past the fetch's end cannot be
 read: the read on ends there, and the file is opened again, as htslib keeps the read error on the
 reader; where that open fails, the call fails with the open's error, a limit accepted on 2026-12-11,
 plan `335-source-fixes.md` §13). The read on goes in steps (`WIDE_STEPS`), each next step a check only,
-up to the contig's end, so that htslib does not gather the index of the whole contig on each fetch. A fetch hands on exactly the records that the bin's own fetch gives on
+up to the contig's end, so that htslib does not gather the index of the whole contig on each fetch. A fetch hands on exactly the records that htslib's own fetch of the same region gives on
 a sorted file, so the checks change no count on valid input (Rust tests in `engine.rs`, "The
 sort-order checks"; `tests/test_sort_order_check_contract.py`). Where a check sees disorder, the
 call fails with an error that names the file. On a file out of order, whether a fetch sees the

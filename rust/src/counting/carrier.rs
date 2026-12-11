@@ -2679,6 +2679,16 @@ fn windows_on(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout) -> O
 
 /// [`windows_on`], the event grown through runs where `grow` (RJ-36), else not grown through them.
 fn windows_laid(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout, grow: bool) -> Option<Windows> {
+    let w = windows_built(v, start, reference, layout, grow)?;
+    if let Some(j) = w.masked_hold {
+        trace!("carrier: masks leave no base telling the alleles apart in the windows → both read on {} bases", w.pair.0.hold - j);
+    }
+    Some(w)
+}
+
+/// [`windows_laid`] without its trace line (where masks leave no base telling the alleles
+/// apart, `masked_hold` says how many bases both windows read on past them).
+fn windows_built(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout, grow: bool) -> Option<Windows> {
     let ev = if grow { event_for_windows(start, &reference, v)? } else { event(start, &reference, v)? };
     // the reference must hold the event's flank (one base past a grown run at its end)
     let (flank_l, flank_r) = window_flanks(&ev, reference.len())?;
@@ -2772,7 +2782,6 @@ fn windows_laid(v: &Variant, start: i64, reference: Vec<u8>, layout: &Layout, gr
             if !held {
                 return None;
             }
-            trace!("carrier: masks leave no base telling the alleles apart in the windows → both read on {} bases", e);
             if tail { (lo - e, hi, alt_hi, j + e, Some(j)) } else { (lo, hi + e, alt_hi + e, j + e, Some(j)) }
         }
     };
@@ -3209,6 +3218,53 @@ fn spans(record: &Record, (s0, s1): (i64, i64)) -> bool {
 /// `ref_end > min(s0, s1 - 1)`, an empty or reversed span included.
 fn indel_tally_interval((s0, s1): (i64, i64)) -> (i64, i64) {
     (s0.min(s1.saturating_sub(1)), s1.max(s0.saturating_add(1)))
+}
+
+/// The event the guard reads around ([`guard_built`]), with its prepared reference and the
+/// reference's genome start: for a variant this rule judges whose reference holds the event
+/// grown through its repeats with a base each side. The scan beside the event starts past
+/// the repeat it was grown through (for an MNP too, so a read written with its block shifted
+/// is still read, and its reach still meets the windows' flank); inside the repeat, the
+/// molecules placed by their bases tell what both alleles carry and, for an MNP, its phased
+/// neighbours. None otherwise. A function of the row alone.
+fn guard_event(v: &Variant) -> Option<(i64, Vec<u8>, Event)> {
+    if !judges(v) {
+        return None;
+    }
+    let (start, reference) = prepared_reference(v)?;
+    let ev = event(start, &reference, v)?;
+    if ev.lo == 0 || ev.hi >= reference.len() {
+        return None;
+    }
+    Some((start, reference, ev))
+}
+
+/// The [`tally_interval`] of the guard's main tally for `ev` on a reference starting at
+/// `start`: reads aligned at the flank base before the grown event and at the one after it.
+fn main_tally_interval(start: i64, ev: &Event) -> (i64, i64) {
+    tally_interval(start + (ev.lo - 1) as i64, start + ev.hi as i64)
+}
+
+/// The windows' span `[s0, s1)` the guard's indel tally counts around (its
+/// [`indel_tally_interval`] is what it reads): the plain windows' (`Layout::default()`), a
+/// function of the row alone. `traced`: with the windows' trace line ([`windows_on`]), as the
+/// guard builds them; a bin's fetch takes the span before any read is judged, writing none.
+fn indel_tally_span(v: &Variant, traced: bool) -> Option<(i64, i64)> {
+    let (start, reference) = prepared_reference(v)?;
+    let plain = Layout::default();
+    let w = if traced { windows_on(v, start, reference, &plain) } else { windows_built(v, start, reference, &plain, true) };
+    w.map(|w| w.span())
+}
+
+/// The genome intervals the guard ([`guard_for`], [`guard_for_judge`]) reads of a bin's cache
+/// for `v` beyond its read window (its placed reads) and its guard window (the reads placed
+/// apart): its main tally's and its indel tally's, each from the function the tally takes it
+/// from, so a bin's fetch holding these holds every read the guard reads. None where the guard
+/// reads no such tally.
+pub(crate) fn guard_tally_reach(v: &Variant) -> [Option<(i64, i64)>; 2] {
+    let main = guard_event(v).map(|(start, _, ev)| main_tally_interval(start, &ev));
+    let indel = if judges(v) { indel_tally_span(v, false).map(indel_tally_interval) } else { None };
+    [main, indel]
 }
 
 /// A variant's [`Guard`], found from its reads on first use: only the exact-carrier
@@ -3954,12 +4010,8 @@ fn guard_built<R: Reads + ?Sized>(
     siblings: &[Variant],
     for_judge: bool,
 ) -> Option<Guard> {
-    if !judges(v) {
-        return None;
-    }
     let pure = matches!(super::window::allele_kind(&v.ref_allele, &v.alt_allele), Some(AlleleKind::Insertion | AlleleKind::Deletion));
-    let (start, reference) = prepared_reference(v)?;
-    let ev = event(start, &reference, v)?;
+    let (start, reference, ev) = guard_event(v)?;
     // The rules' windows grow through runs (RJ-36): the scan reaches as far past the event as the
     // growth and the guard's reach (the guard zone itself is the event's, not grown through runs).
     let (grow_l, grow_r) = if for_judge {
@@ -3968,13 +4020,6 @@ fn guard_built<R: Reads + ?Sized>(
         event_for_windows(start, &reference, v).map_or((0, 0), |gw| (ev.lo.saturating_sub(gw.lo), gw.hi.saturating_sub(ev.hi)))
     };
     let scan_cap = GUARD_REACH + grow_l.max(grow_r);
-    // The scan beside the event starts past the repeat it was grown through (for an
-    // MNP too, so a read written with its block shifted is still read, and its reach
-    // still meets the windows' flank); inside the repeat, the molecules placed by their
-    // bases tell what both alleles carry and, for an MNP, its phased neighbours.
-    if ev.lo == 0 || ev.hi >= reference.len() {
-        return None;
-    }
     let reach_l = (GUARD_REACH + grow_l).min(ev.lo);
     let reach_r = (GUARD_REACH + grow_r).min(reference.len() - ev.hi);
     let alt_core = &ev.hap[ev.lo..(ev.hi as i64 + ev.d) as usize];
@@ -4004,7 +4049,8 @@ fn guard_built<R: Reads + ?Sized>(
     // one tally per fragment: overlapping mates are one molecule's evidence
     let mut fragments: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
     // the run of the cache that can hold a read aligned at g(ev.lo - 1) and at g(ev.hi)
-    let (tally_lo, tally_hi) = tally_interval(g(ev.lo - 1), g(ev.hi));
+    // (the interval a bin's fetch holds for the row)
+    let (tally_lo, tally_hi) = main_tally_interval(start, &ev);
     for record in read_cache.meeting(tally_lo, tally_hi) {
         if !counted(record) {
             continue;
@@ -4241,7 +4287,7 @@ fn guard_built<R: Reads + ?Sized>(
     // recurring are background (a germline indel beside the event), every other one
     // another allele.
     let mut indels = Vec::new();
-    if let Some(span) = windows(v, &Layout::default()).map(|w| w.span()) {
+    if let Some(span) = indel_tally_span(v, true) {
         let mut carrying: HashMap<(i64, i64), std::collections::HashSet<&[u8]>> = HashMap::new();
         let mut spanning: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         // A read counts here only where it spans the windows or writes an indel inside
