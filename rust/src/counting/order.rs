@@ -47,7 +47,11 @@ pub(crate) const LOOK_AHEAD: usize = 64;
 /// How many bases past a region's end the wide read reaches: its first read, then each next read
 /// where the one before holds too few records past the region's end. A last read reaches the
 /// contig's end. No steps: the first read reaches the contig's end.
-pub(crate) const WIDE_STEPS: &[i64] = &[1 << 20, 1 << 24];
+///
+/// One step of 16 Mb. A smaller first step costs more on deep panels with few reads between the
+/// targets: there the next read goes over all of the bin's records again. A larger first step
+/// makes htslib gather more of the index on each fetch.
+pub(crate) const WIDE_STEPS: &[i64] = &[1 << 24];
 
 #[cfg(test)]
 thread_local! {

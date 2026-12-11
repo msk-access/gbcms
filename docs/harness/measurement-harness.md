@@ -168,6 +168,13 @@ Each was traced once; do not trace it again.
   effect, through 41 `cis` delins siblings.
 - **BH q-values move with the row set's p-values** (invariant 1): `asjd_qval` can change at rows whose counts do
   not change.
+- **Slices hide a cost that grows with the index** (#335, HPC pf94 and pf95, 2026-12-10, plan
+  `335-source-fixes.md` §12.7 and §12.9). The local arms' BAMs are slices around the rows, so their index is small.
+  A cost per fetch that grows with the index span (an index query to the contig's end, or a larger read past the
+  bin) shows only on whole BAMs: the HPC production cells or a synthetic whole-contig BAM. A7's rules-path cost
+  (up to 1.15 of develop's CPU on HPC) did not show on the local production-like arms. The other way round, a slice
+  holds few reads past a bin, so a read in steps falls back more often on a slice than on a whole BAM: time a
+  change to the order check's wide read on HPC, not on the local arms alone.
 - **The RNA scorer's VAF is ALT/DP, not the decided VAF** (#334, HG002 RNA 2026-11-26, plan §7 15:08).
   `score_hg333.py`'s `vaf_med` and `dvaf_med` divide ALT by DP, and DP includes "neither" reads. So an option that
   makes a read depth only lowers them, even when AD/(RD+AD) (`vaf`) moves toward the expected value. The SNV arm
