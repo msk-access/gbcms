@@ -81,11 +81,12 @@ of every row is identical on every set, and the whole `--verbose` log too (from 
     repeats) 0 rows differ on 441,000 MAF lines per path. CPU against develop: local HG002 insertions
     0.75, tandem repeats 0.76, panel 0.90; HPC judge path 0.980 to 1.009, rules path 0.980 to 1.017
     (pf93, 12 repeats on the one cell that read 1.038 in 3: 1.001). The production cells stay level.
-  - In review, PR #458: source fix A (A7, D5) with the wide read in one step of 16 Mb (D10), branch
-    `fix/335-order-check` (worktree `.claude/worktrees/335-a7`; plan `335-source-fixes.md` §8, §12.9). The
-    18-arm gate gives 0 differences; HPC pf95 0 rows differ in 450 MAF comparisons. Three rules-path cells over
-    1.03 of develop's CPU are accepted (IMPACT 1,000 x 1 at 1.069; two cells at about 1.03; decided
-    2026-12-10). Next for it: the review's findings, then the merge to develop on the operator's yes.
+  - Merged to develop on 2026-12-11, PR #458: source fix A (A7, D5) with the wide read in one step of 16 Mb
+    (D10) (plan `335-source-fixes.md` §8, §12.9). The 18-arm gate gives 0 differences; HPC pf95 0 rows differ
+    in 450 MAF comparisons. Three rules-path cells over 1.03 of develop's CPU are accepted (IMPACT 1,000 x 1 at
+    1.069; two cells at about 1.03; decided 2026-12-10). The review's last finding, a failed reopen after a
+    look-ahead read error, is an accepted limit with two stronger tests (O3, decided 2026-12-11; plan §13),
+    branch `fix/335-reopen-test` (worktree `.claude/worktrees/335-a7`).
   - Next: S5 after source fix A (A7, D5), rebased and gated again; S3c; then pf77 and pf78 on HPC (the
     operator's yes first). The floor gap at the deep ACCESS and 9- and 10-BAM cells (2.2 to 5.0) is still
     open. HG002 SV (deletions of 50 bases or more) stays slow: no #335 option targets that class.

@@ -163,7 +163,9 @@ reads those records in file order, from the file's start, with no bins, so no ge
 it stops early at the file's end or at a record it cannot read), and on each bin's fetch the
 records read in file order, read on past the bin's end and stopped 64 records past the first
 record that starts at or past the bin's end (fewer where a record past the bin's end cannot be
-read: the read on ends there). The read on goes in steps (`WIDE_STEPS`), each next step a check only,
+read: the read on ends there, and the file is opened again, as htslib keeps the read error on the
+reader; where that open fails, the call fails with the open's error, a limit accepted on 2026-12-11,
+plan `335-source-fixes.md` §13). The read on goes in steps (`WIDE_STEPS`), each next step a check only,
 up to the contig's end, so that htslib does not gather the index of the whole contig on each fetch. A fetch hands on exactly the records that the bin's own fetch gives on
 a sorted file, so the checks change no count on valid input (Rust tests in `engine.rs`, "The
 sort-order checks"; `tests/test_sort_order_check_contract.py`). Where a check sees disorder, the

@@ -7835,9 +7835,15 @@ mod tests {
         assert_eq!(order::check_order_prefix(path.to_str().unwrap(), None), Ok(()), "check (c) stops at the cut and passes");
         // htslib keeps a read error on the reader, so each fetch gets a reader of its own. After the
         // fetch, the same reader reads a sound region at the file's start: what the next bin on that
-        // thread would meet.
+        // thread would meet. Where that read gives records, they are a fresh reader's records.
         order::reads_on_this_thread(path.to_str().unwrap(), None);
         let outcome = |r: Result<Vec<Record>>| r.map_err(|e| format!("{e:#}"));
+        let sound_region = |bam: &mut bam::IndexedReader| {
+            let mut got = Vec::new();
+            outcome(unchecked(|| order::read_fetch(bam, 0, (0, 2_000), &mut |r| got.push(r))).map(|()| got))
+        };
+        let fresh = sound_region(&mut bam::IndexedReader::from_path(&path).expect("the BAM")).expect("a sound region");
+        assert!(!fresh.is_empty());
         let (mut errors, mut fine, mut reader_failing) = (0usize, 0usize, 0usize);
         for _ in 0..400 {
             let lo = rng.below(61_000) as i64;
@@ -7849,15 +7855,16 @@ mod tests {
                 let mut fetch = || order::read_fetch(&mut bam, 0, (lo, hi), &mut |r| got.push(r));
                 let first = if checked { fetch() } else { unchecked(fetch) };
                 let first = outcome(first.map(|()| got));
-                let mut sound = 0usize;
-                let then = unchecked(|| order::read_fetch(&mut bam, 0, (0, 2_000), &mut |_| sound += 1)).is_ok();
-                (first, then)
+                (first, sound_region(&mut bam))
             };
             let before = by(false);
             assert_eq!(by(true), before, "[{lo}, {hi})");
+            if let Ok(then) = &before.1 {
+                assert_eq!(then, &fresh, "the next fetch after [{lo}, {hi})");
+            }
             errors += usize::from(before.0.is_err());
             fine += usize::from(before.0.is_ok());
-            reader_failing += usize::from(before.0.is_ok() && !before.1);
+            reader_failing += usize::from(before.0.is_ok() && before.1.is_err());
         }
         let bam = bam::IndexedReader::from_path(&path).expect("the BAM");
         let header = bam.header().clone();
@@ -7970,6 +7977,76 @@ mod tests {
             drop(bam);
             remove_bam(&path);
         }
+    }
+
+    #[test]
+    fn a_damaged_block_that_only_the_wide_reads_second_step_reaches_leaves_the_bin_and_the_reader_as_before() {
+        // A sorted BAM on a 1 Mb contig: 30 reads in the region [10,000, 10,100), 10 reads in the
+        // 4 kb past its end, then 120 reads of 1,000 bases from 15 kb on, about 40 to a BGZF block.
+        // The file is cut inside the first block that holds none of the first 40 reads. At small
+        // steps the first read sees 10 records past the region, so the second read runs; it cannot
+        // read a record in the cut block, 64 records past the region or fewer. The fetch hands on
+        // the region's own records, with no error. The reader that met the damage then reads as a
+        // fresh reader, where a reader that keeps the damage fails every later fetch.
+        let region = (10_000i64, 10_100i64);
+        let long_at = |i: usize, pos: i64| {
+            let mut rec = Record::new();
+            rec.set(format!("q{i:06}").as_bytes(), Some(&CigarString(vec![Cigar::Match(1_000)])), &[b'A'; 1_000], &[30; 1_000]);
+            rec.set_pos(pos);
+            rec.set_tid(0);
+            rec.set_mapq(60);
+            rec.set_flags(0);
+            rec
+        };
+        let mut recs: Vec<Record> = (0..30).map(|k| read_at(k, region.0 + 3 * k as i64)).collect();
+        recs.extend((0..10).map(|k| read_at(100 + k, region.1 + 50 * k as i64)));
+        recs.extend((0..120).map(|k| long_at(200 + k, 15_000 + 50 * k as i64)));
+        let path = temp_bam("damage-further", 1_000_000, &mut recs, bam::CompressionLevel::Fastest);
+        // The virtual offset at which each record starts, in file order; the first long read is
+        // record 40.
+        let starts: Vec<i64> = {
+            let mut reader = bam::Reader::from_path(&path).expect("the BAM");
+            let (mut rec, mut at) = (Record::new(), Vec::new());
+            loop {
+                let offset = reader.tell();
+                match reader.read(&mut rec) {
+                    Some(Ok(())) => at.push(offset),
+                    None => break,
+                    Some(Err(e)) => panic!("{e}"),
+                }
+            }
+            at
+        };
+        assert_eq!(starts.len(), 160);
+        let block_of = |i: usize| starts[i] >> 16;
+        let first_cut = (41..starts.len()).find(|&i| block_of(i) > block_of(40)).expect("a later block");
+        assert!(first_cut >= 42 && first_cut - 40 <= 54, "record {first_cut} starts the cut block: the first long read whole, the cut 64 records past the region or fewer");
+        // The cut keeps the block's 18-byte header and 2 bytes of its data.
+        let bytes = std::fs::read(&path).unwrap();
+        let cut = block_of(first_cut) as usize + 20;
+        assert!(cut < bytes.len());
+        std::fs::write(&path, &bytes[..cut]).unwrap();
+        order::reads_on_this_thread(path.to_str().unwrap(), None);
+        let fresh = |region| own_fetch(&mut bam::IndexedReader::from_path(&path).expect("the BAM"), region);
+        let own = fresh(region);
+        assert_eq!(own.len(), 30);
+        let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+        order::WIDE_READS_FOR_TESTS.with(|n| n.set(0));
+        let mut got = Vec::new();
+        let out = order::with_steps_for_tests(SMALL_STEPS, || order::read_fetch(&mut bam, 0, region, &mut |r| got.push(r.qname().to_vec())));
+        let reads = order::WIDE_READS_FOR_TESTS.with(std::cell::Cell::get);
+        assert_eq!((out.map_err(|e| format!("{e:#}")), got, reads), (Ok(()), own, 2), "the bin's own records, no error, and two reads");
+        for next in [region, (region.1, region.1 + 1_000)] {
+            let mut got = Vec::new();
+            let then = unchecked(|| order::read_fetch(&mut bam, 0, next, &mut |r| got.push(r.qname().to_vec())));
+            assert_eq!(then.map(|()| got).map_err(|e| format!("{e:#}")), Ok(fresh(next)), "the next fetch, [{}, {})", next.0, next.1);
+        }
+        let mut kept = bam::IndexedReader::from_path(&path).expect("the BAM");
+        let mut seen = 0usize;
+        assert!(unchecked(|| order::read_fetch(&mut kept, 0, (region.0, region.1 + 16_000), &mut |_| seen += 1)).is_err(), "the damage gives a read error");
+        assert!(unchecked(|| order::read_fetch(&mut kept, 0, region, &mut |_| seen += 1)).is_err(), "htslib keeps the error on the reader");
+        drop((bam, kept));
+        remove_bam(&path);
     }
 
     #[test]
