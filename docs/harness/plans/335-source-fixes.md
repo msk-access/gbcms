@@ -201,6 +201,11 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
   does not name; with A1 alone, every fetch that missed records (§3) unless another fetch returns the
   moved record; a CRAM's moved record past the first 10,000 records unless a fetch returns it. M7 read
   only the first 10,000 records of each production BAM; M9 reads them in whole.
+- A with W2 (§12; D10 chose it, at one step of 16 Mb): its reads are a subsequence of A7's. In a file whose own index
+  matches its disorder (htslib cannot write one), a chunk of a bin past the window that lies early in the
+  file is in A7's query and not in W2's, so A7 can stop a fetch that W2 does not; that fetch misses no
+  record. On a disordered file that no check stops, W2 can hand on fewer records than A7 (review 3: 56 of
+  400 fetches at a 4 kb window, 0 at 64 kb and 1 Mb).
 - B: F2's corner in BAMs we have not counted (M7 found 0 in 19 production DNA BAMs, keyed on raw records;
   HG002's copies are exact); RNA, which the judge does not read in 6.8.0; time and memory until M11.
 
@@ -266,6 +271,19 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
   Recommended: keep today's rule; the error names the file, and a broken input set should stop the run.
   The other option: finish the other samples, then fail (a new exit code and a config change).
 
+- **D10 (A, the wide read's cost; 2026-12-10), after review 3 of §12:** W2, the wide read in steps: to
+  1 Mb past the bin end, then 16 Mb, then the contig end, each next step only where the one before holds
+  fewer than 65 records past the bin end (recommended; §12.5); or keep A7 as it is and accept its cost.
+  R (read on from where htslib stopped) is not offered: it stops less than A7 (§12.4) and needs unsafe
+  calls.
+- **D10 is W2 in steps; build it and measure it (decided 2026-12-10).** The build's first
+  measurement (§12.8) puts the steps (1 Mb, 16 Mb) back to the operator.
+- **The steps are chosen on the HPC production cells, not on the local arms (§12.7) (decided 2026-12-10).**
+- **W2 has one step of 16 Mb, then the contig's end (`WIDE_STEPS = &[1 << 24]`), on pf95 and pf96 (§12.9)
+  (decided 2026-12-10).** Its rules-path cells over 1.03 of develop's CPU are accepted:
+  IMPACT 1,000 rows x 1 BAM (1.069 over 9 repeats), IMPACT 20,000 x 1 (1.029) and ACCESS 5,000 x 9 (1.032). R
+  (read on in the file) stays not offered: it stops less than A7 (§12.4).
+
 - **Decided (operator, 2026-11-18: "Yes, both"):** D5, A7 (A1 plus the wide read); D6, F2-a with its register entry, and
   the operator's OK to remove `a_records_key_is_develops_in_its_bytes_and_its_capacity` and to drop the `drop_view` part of
   `a_call_takes_the_view_its_site_was_read_from_and_only_that_one`; D7, outputs fixed while the entries the budget holds may
@@ -311,9 +329,211 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
   not run, shows the same spread (CPU 0.911; peak memory 0.68-1.24 per run), so these differences are the
   noise of two lanes on one machine: no change in time or memory is measured.
   The HG002 row: §3, M11. No push and no PR until the work is sure.
+- 2026-12-10: D5 stays A7 (decided 2026-12-10). A7 built on `fix/335-order-check` from develop
+  9cb125bc (worktree `.claude/worktrees/335-a7`), committed locally (b6e402bb) after the whole qa-check.
+  The 18-arm gate against develop's release code (build `fi16` against `oa7b`): **0 differences**. Local
+  timing: no arm of 5 s or more over 1.03. HPC pf94 (the 8 production cells, both paths, 3 repeats; the
+  control `o335fi16` in the same tasks): 0 rows differing in 300 MAF comparisons, every run exit 0 (no check
+  fired); the judge path at most 1.025 of develop's CPU; the rules path over 1.03 in 5 of 8 cells (up to
+  1.145). The cause and the candidates: §12. D10 is new.
+- 2026-12-10: §12 research (the survey of other tools and of htslib's iterator, Fable; the cost and detection
+  scripts); revision 1 of §12; review 3 (Fable, 8 findings; verdict revise: W2 gains nothing on isolated sites
+  of a sparse contig, R stops less than A7, the fallback's condition and error rules, the tests); revision 2
+  (W2 in steps of 1 Mb and 16 Mb; R not offered; §6 and §12.6 effects). D10 waits for the operator.
+- 2026-12-10: W2 built in `order.rs` at steps of 1 Mb and 16 Mb, committed locally (32eef659) after the whole
+  qa-check (§12.8). Two frozen builds, `w2a` (1 Mb, 16 Mb) and `w2b` (16 Mb): the 18-arm gate against develop's
+  release code `fi16`, **0 differences** for each; local timing, 220 MAFs identical. HPC pf95 (the 8 production
+  cells, both paths, 3 repeats; develop, A7, `w2a` and `w2b` in the same tasks): 0 rows differing in 450 MAF
+  comparisons, every run exit 0. pf96 (16 Mb's three cells over 1.03, 6 more repeats). §12.9. D10's steps
+  decided: one step of 16 Mb; `WIDE_STEPS` set to `&[1 << 24]`.
 
 ## 11. Cost log
 
 - Research: survey (Fable) 0.21 M tokens; code (Opus) 0.39 M; S3b design (Opus) 0.36 M; review of
   revision 1 (Fable) 0.25 M; review of revision 2 (Fable) 0.28 M. HPC: M7 (1 job, 18 min). Local: M8
   (two gate runs of the 7 judge arms, about 95 min each).
+- §12 (2026-12-10): survey (Fable) 0.18 M tokens; review 3 (Fable) 0.20 M. HPC: pf94 (6 jobs and 24 array
+  tasks; the longest task 18 min); one read of its logs. Local: the synthetic scripts, a few minutes each.
+- §12.8-12.9 (2026-12-10): HPC: pf95 (2 builds, 24 array tasks, the longest 23.5 min; a gather and two MAF
+  comparisons); pf96 (18 array tasks of under 1 min and a gather). Local: two frozen builds, timing of both
+  (about 2 h), two 18-arm gates (about 3 h).
+
+## 12. The wide read's cost on production BAMs (2026-12-10)
+
+### 12.1 What pf94 showed
+A7's extra CPU over develop, median of 3 repeats (HPC pf94; the control `o335fi16` in the same tasks shows no
+change, at most 1.023):
+
+| cell | rules path | judge path |
+|:--|--:|--:|
+| IMPACT 20,000 rows x 1 BAM | 1.145 (+5.4 s) | 1.007 (+3.0 s) |
+| IMPACT 5,000 x 10 | 1.072 (+17.5 s) | 1.013 (+14.5 s) |
+| ACCESS 20,000 x 1 | 1.056 (+1.5 s) | 1.006 (+4.0 s) |
+| ACCESS 5,000 x 9 | 1.039 (+3.4 s) | 1.005 (+5.0 s) |
+
+The same seconds land on both paths. The judge path hides them only while it is slow: when #335 brings it near
+the rules path's time, they are 5-12% of it (an estimate). The local arms did not show the cost: their BAMs are
+slices (§12.7).
+
+### 12.2 The cause: the index query to the contig end
+The wide read asks htslib for `[bin start, contig end)`. `hts_itr_query` then collects, sorts and merges the
+index chunks of every bin from the bin start to the contig end (`hts.c`, htslib 1.19.1, the version that
+hts-sys 2.2.1 bundles), on every fetch, before it reads one record. A production BAM has off-target reads along
+every contig, so its index has bins along the whole contig.
+- A synthetic BAM with one 249 Mb contig, a read every 1 kb and 2,000 sites of 200 reads
+  (`harness/plan670/perf/a7/cost/fetch_cost.py`, public): A7 adds 203 us per fetch to develop's 56 us. The
+  query alone adds 178 us (88%); the 64-record look-ahead adds 18 us (9%). Review 3 measured the query at
+  +176 us of +199.
+- The query cost follows the contig length left after the bin: 275 us with 248 Mb left, 2.4 us with 2 Mb left.
+- HPC: fetches = bins x BAMs (the engine's own bin count in the pf94 logs: IMPACT 891, 3,407 and 8,667 bins for
+  1,000, 5,000 and 20,000 rows; ACCESS 678, 1,984 and 3,333). A7's extra CPU is 190-620 us per fetch on the
+  rules path and 350-430 us on the judge path: the size the query gives on slower cores and real indexes.
+- Not the cause (review 3): check (c) runs once per sample; check (d) is one compare per record; CSI indexes
+  take the same path; the reopen runs only after a read error.
+
+### 12.3 The candidates
+Each hands on the same records as the region's own fetch on a sorted file, so no count changes. A7 checks 65
+records past the bin end: the first one (where the region's own fetch stops) and 64 more.
+- **W1, a fixed bound:** fetch `[bin start, bin end + W)`; the look-ahead ends at `bin end + W`.
+- **W2, a bound in steps, then A7:** W1 at 1 Mb. Where that read ends with fewer than 65 records past the bin
+  end (`past <= LOOK_AHEAD`) and before the contig end, the read again to 16 Mb, then to the contig end, each as
+  a check only (it hands on nothing). Each step's reads are a subsequence of the next step's (the same first
+  file offset, a subset of the chunks, an earlier end; review 3).
+- **R, read on:** the region's own fetch, then 64 records read on in the file with no index query, from the
+  record where htslib's iterator stopped (left in the caller's record buffer; `hts_itr_next`). Needs
+  `sam_read1` on the reader's `htsFile` (unsafe); BAM only (a CRAM decoder stops at its range end).
+
+### 12.4 Measurements (public synthetic data, this Mac; pysam's htslib 1.21)
+Cost, extra us per fetch over develop's 56 us (`cand_cost.py`; fetches in random order):
+
+| candidate | a read every 1 kb, 2,000 sites | every 10 kb, 2,000 sites | every 30 kb, 100 sites |
+|:--|--:|--:|--:|
+| A7 | +212 | +343 | +201 |
+| W1, 16 kb | +10 | +7 | +4 |
+| W1, 1 Mb | +24 | +23 | +16 |
+| W2, 1 Mb then the contig end | +25 | +23 | +190 (71 of 100 fetches fall back) |
+| **W2, 1 Mb, 16 Mb, then the contig end** | **+24** | **+24** | **+81** (71 fall back to 16 Mb, none further) |
+| R (without the stop record) | +16 | +15 | +16 |
+
+W2 gains nothing over A7 where few records lie within the first window (isolated sites on a sparse contig);
+the 16 Mb step keeps the gain to about 60%.
+
+Detection (`cand_reach.py`, fixed seeds; the engine tests' method: sorted reads in uncompressed blocks, two
+starts swapped, the file read through its sorted twin's index; one 3 Mb contig; 150 files and 1,200 bin
+fetches per layout). The number is the fetches that miss records and are stopped:
+
+| candidate | 1 kb, near swap | 1 kb, far swap | 20 kb, near swap | 20 kb, far swap |
+|:--|--:|--:|--:|--:|
+| check (d) alone | 157 | 12 | 7 | 11 |
+| A7 | 730 | 616 | 613 | 591 |
+| W1, 64 kb | 730 | 73 | 87 | 89 |
+| W1, 1 Mb | 730 | 404 | 613 | 421 |
+| W2, every form | **730** | **616** | **613** | **591** |
+| R without the stop record | 564 | 62 | 66 | 53 |
+
+Review 3 ran six kinds of disorder (near and far swaps, one record moved late, one moved early, a shuffled
+window, four swaps) at four densities, with 30% spliced records (gaps up to 300 kb) and a third of bin ends on a
+16 kb index boundary, windows 4 kb, 64 kb and 1 Mb, 9,600 fetches per run, twice: A7 stopped and W2 did not, 0;
+W2 stopped and A7 did not, 0. On the sorted twins W2 handed on the region's own records in order, with no stop.
+
+R is weaker than A7 even with the stop record (review 3, an exact emulation from the file position): in the
+20 kb layout, 56 of 400 fetches that A7 stops (29 of them miss records) with a shuffled window, 72 (42) with four
+swaps. The iterator's "no more chunks" end comes from its `max_off` clip, which a stale index places in the
+sorted twin's layout, so a record moved late lies past it. R is not offered.
+
+### 12.5 Recommendation: W2 in steps (1 Mb, 16 Mb, the contig end)
+The steps were changed to one step of 16 Mb on the HPC results (§12.9); the rest of this section holds.
+- Detection equal to A7's in every layout measured (here and in review 3).
+- rust-htslib's safe API only; one path for BAM and CRAM (a CRAM's reads under a bounded range are a prefix of
+  its reads to the contig end: `cram_decode.c`, review 3; not run).
+- Cost about +24 us per fetch where the first window holds 65 records; about +81 us on isolated sites of a very
+  sparse contig. On HPC about 1-1.5% at most in the pf94 cells if few fetches fall back; the fallback rate on
+  real BAMs is not known. pf95 (the job kind of pf94) measures it through the time: a fetch that falls back to
+  the contig end costs A7's time.
+- The fallback's rules (review 3):
+  - it hands on nothing, so a record it cannot read means reopen, then Ok (never `read_own` with a skip count);
+  - its own fetch failing means Ok;
+  - after `UnreadablePast` in the bounded read there is no fallback (A7 stops at the same record);
+  - in the bounded read, `UnreadableWithin` and `NoFetch` stay as today;
+  - where `bin end + W` reaches the contig end, the read goes to the contig end at once.
+- Tests:
+  - a test-only window override (as `CHECKS_OFF_FOR_TESTS`), and every A7 test run again at a small window (the
+    existing tests' contigs are 100-220 kb, so at 1 Mb they run only "W2 is A7");
+  - exactly 64 and 65 records past the bin end; `bin end + W` at the contig end, one below and one above;
+  - a truncated block inside the window, and one only the fallback reads;
+  - a CRAM longer than the window, sorted, and one with a read moved early and its own `.crai`;
+  - a spliced (RNA) layout;
+  - a whole-contig BAM where the window holds 65 records and a sparse one where both steps run, the records equal
+    with and without the checks;
+  - the detection layouts of §12.4 ported to Rust, W2's stops equal to A7's.
+- Timing: the local arms; synthetic whole-contig BAMs (records that compress like real ones: the synthetic ones
+  take about 6 bytes each, so the look-ahead's inflate cost is understated); HPC pf95 on the 8 production cells.
+  RNA and the sparsest BAM kinds (collapsed cfDNA) on whole BAMs are not in the HPC kit: they need the operator.
+
+### 12.6 Known effects
+- On a disordered file that no check stops, W2 can hand on fewer records than A7 (§6). No rule covers counts on
+  broken files.
+- `cand_reach.py`'s first run seeded from Python's string hash, which changes per process; the numbers above are
+  from fixed seeds.
+
+### 12.7 A known effect for the harness
+The local arms' BAMs are slices around the rows, so their index is small. A cost that grows with the index
+(a query that spans a contig) shows only on whole BAMs: HPC production cells or a synthetic whole-contig BAM.
+
+### 12.8 The build's first findings (2026-12-10)
+- Built in `order.rs` as a list of steps (`WIDE_STEPS`), with a test-only override. Tests: the A7 tests run
+  again at steps of 4 kb and 16 kb (all pass with A7's numbers); the step and contig-end tests (64 and 65
+  records past; the first step at, one below and one above the contig's end); and an equivalence test over
+  four kinds of disorder at two densities: 1,280 fetches, 429 stopped by the read to the contig's end, each
+  stopped at steps of 1 and 4 kb, of 4 and 16 kb, and of 16 kb alone; where none stops, the records handed on
+  hold the region's own records and lie among A7's (4 of 3,840 handed on fewer, the §6 effect).
+- **A fallback re-reads the whole bin** (it reads from the bin's start). Where bins are deep and reads past
+  them sparse, that costs more than A7's query, and A7's query is cheap there (a small index). Extra us per
+  fetch (`cand_cost.py`, pysam):
+
+| synthetic BAM | A7 | W2: 1 Mb, 16 Mb, end | W2: 4 Mb, end | W2: 16 Mb, end |
+|:--|--:|--:|--:|--:|
+| a read every 1 kb, 2,000 sites of 200 | +221 | +21 | +26 | +51 |
+| every 10 kb, 2,000 sites of 200 | +353 | +19 | +25 | +49 |
+| every 30 kb, 100 sites of 200 | +204 | +84 (71 fall back) | +21 | +35 |
+| every 100 kb, 100 sites of 3,000 | +149 | +621 (71) | +193 (14) | +98 (0) |
+| every 1 Mb, 30 sites of 3,000 | +31 | +660 (27 of 30) | +410 (15) | +112 (3) |
+
+  W2 at 16 Mb then the contig end is the one shape that is not far worse than A7 in any layout; it costs
+  about 30 us more than 1 Mb where reads are dense. htslib's block cache would make a re-read cheap, but it
+  copies every block on the normal path; not taken.
+
+### 12.9 HPC pf95 and pf96: the steps decided (2026-12-10)
+- pf95: the 8 production cells, both paths, 3 repeats; develop (`dv9cb1`), A7 (`o335oa7b`), W2 at 1 Mb then
+  16 Mb (`o335w2a`) and W2 at 16 Mb (`o335w2b`) in the same task, their order rotated by repeat. 0 rows differing
+  in 450 MAF comparisons (75 per build and path); every run exit 0, so no check fired.
+- Rules path, CPU against develop (the median over the repeats):
+
+| cell | A7 | W2: 1 Mb, 16 Mb, end | W2: 16 Mb, end |
+|:--|--:|--:|--:|
+| IMPACT 1,000 rows x 1 BAM | 1.121 | 1.041 | 1.091 |
+| IMPACT 5,000 x 1 | 1.041 | 0.959 | 1.010 |
+| IMPACT 20,000 x 1 | 1.147 | 1.025 | 1.038 |
+| IMPACT 5,000 x 10 | 1.080 | 1.020 | 1.024 |
+| ACCESS 1,000 x 1 | 1.015 | 0.990 | 1.016 |
+| ACCESS 5,000 x 1 | 1.036 | 0.974 | 0.972 |
+| ACCESS 20,000 x 1 | 1.012 | 1.026 | 0.990 |
+| ACCESS 5,000 x 9 | 1.039 | 1.078 | 1.031 |
+| the 8 cells' CPU summed | 1.069 | 1.027 | 1.023 |
+
+- Judge path: all three at 0.960-1.023 of develop's CPU. Peak memory is over 1.10 on ACCESS 5,000 x 9 (judge)
+  for all three (1.15-1.23); develop's own repeats there span 2,410-2,794 MB and pf94's control reached 1.056,
+  so it does not tell the shapes apart.
+- pf96: 16 Mb's three cells over 1.03, 6 more repeats beside develop on the same node. With pf95's 3 repeats:
+  IMPACT 1,000 x 1 1.069 (over 1.03 in 7 of 9 repeats; about 0.7 s on a 10 s run, about 0.8 ms per fetch);
+  IMPACT 20,000 x 1 1.029 (5 of 9); ACCESS 5,000 x 9 1.032 (the paired median 1.022; 3 of 9).
+- Local (frozen builds against develop's release code): the 18-arm gate, 0 differences for each shape; 220
+  timed MAFs identical. At 5 s or more, 16 Mb has no arm over 1.03; 1 Mb then 16 Mb has one (the IMPACT
+  20,000-row slice, judge path, 1.082).
+- Why one step of 16 Mb: the two assays want opposite steps. On IMPACT the cost is the index query, so a smaller
+  first step costs less. On ACCESS the cost is the fallback, which reads the deep bin again (1 Mb then 16 Mb:
+  1.078 on ACCESS 5,000 x 9, in all 3 repeats), so no fallback costs least. 16 Mb almost never falls back, has
+  the lowest sum, and has no local arm over 1.03. On a coordinate-sorted file with its own index every list of steps
+  hands on the same records (§12.3), so there the choice changes time only. On a file out of order that no
+  check stops, a list can hand on fewer records than the read to the contig's end (§12.6; 4 of 3,840 fetches
+  in §12.8). The decision and the accepted cells: §8.

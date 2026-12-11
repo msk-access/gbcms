@@ -158,7 +158,16 @@ samtools faidx reference.fa
 ## BAM/CRAM Requirements
 
 - Must have corresponding index (`.bam.bai` or `.bai` for BAM; `.cram.crai` or `.crai` for CRAM)
-- Coordinate-sorted
+- Coordinate-sorted and indexed, with an index made from this file. gbcms detects disorder it reads
+  but cannot prove order. It reads each region through the index, and htslib's region reader stops
+  at the first record that starts at or past the region's end, so on a file out of order it would miss
+  reads with no warning. gbcms checks the file's first 10,000 records when it opens it, and the
+  records of each region it reads (it reads on up to 64 records past the region's end; a record it
+  cannot read there ends the read on early). Where it sees
+  records out of coordinate order, that sample fails with an error that names the file, the
+  contig and where the order breaks; the other samples go on, and the run exits 1 (see
+  [Troubleshooting](../resources/troubleshooting.md)). A file that passes these checks is not
+  proven sorted: sort with `samtools sort` and index with `samtools index`.
 - Chromosome naming is auto-reconciled: `chr`-prefix differences (`chr1` ↔ `1`) and
   mitochondrial aliases (`M` / `chrM` / `chrMT` / `MT`) between the BAM and the variant file
   are normalized automatically. Only a contig with **no** match in the BAM is skipped — and
