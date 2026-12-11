@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through another file's index) reads were missed with no warning. The engine now checks the
   file's first 10,000 records when it opens it (htslib's index rule: each contig in one block,
   starts never fall, unplaced records last; for a CRAM only the contig, position and flags are
-  decoded), and on each bin's fetch it reads on to 64 records past the first record that starts
+  decoded), and on each bin's fetch it reads on up to 64 records past the first record that starts
   at or past the bin's end and checks that no start falls. The sample fails with an error that names the file, the contig, where the order breaks
   and the cure (`samtools sort`, then `samtools index`); its outputs are not written, the
   other samples go on, and the run exits 1. On sorted input the counts do not change (every field

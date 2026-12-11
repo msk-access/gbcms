@@ -66,7 +66,8 @@ Common issues and solutions for gbcms. Issues are grouped by phase — work top-
     the first record that starts at or past the region's end. On a file whose records are out of
     coordinate order it would miss reads with no warning, so gbcms checks the order of what it
     reads: the file's first 10,000 records when it opens it, and the records of each region (it
-    reads on 64 records past the region's end). Where it sees disorder, that sample fails with
+    reads on up to 64 records past the region's end; a record it cannot read there ends the read on
+    early). Where it sees disorder, that sample fails with
     this error, which names the file, the contig and where the order breaks. The other samples go on,
     and the run exits 1 (in Nextflow the run stops after the running tasks finish).
 
@@ -77,6 +78,9 @@ Common issues and solutions for gbcms. Issues are grouped by phase — work top-
     samtools sort -o sample.sorted.bam sample.bam
     samtools index sample.sorted.bam
     ```
+    Then point the run at the new files: in a Nextflow samplesheet, set `bam` to `sample.sorted.bam`
+    and set `bai` to its new index, or leave `bai` empty so that the pipeline finds it. A `bai` that
+    still names the old index makes the next run fail the same way.
 
     gbcms detects disorder it reads but cannot prove order: a file that passes its checks is not
     proven sorted. `samtools index` refuses a BAM out of order; it can index a CRAM out of order.

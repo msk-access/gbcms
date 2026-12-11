@@ -276,12 +276,11 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
   fewer than 65 records past the bin end (recommended; §12.5); or keep A7 as it is and accept its cost.
   R (read on from where htslib stopped) is not offered: it stops less than A7 (§12.4) and needs unsafe
   calls.
-- **Decided (operator, 2026-12-10): D10 is W2 in steps; build it and measure it.** The build's first
+- **D10 is W2 in steps; build it and measure it (decided 2026-12-10).** The build's first
   measurement (§12.8) puts the steps (1 Mb, 16 Mb) back to the operator.
-- **Decided (operator, 2026-12-10): the steps are chosen on the HPC production cells, not on the local arms
-  (§12.7).**
-- **Decided (operator, 2026-12-10): W2 has one step of 16 Mb, then the contig's end (`WIDE_STEPS =
-  &[1 << 24]`), on pf95 and pf96 (§12.9).** Its rules-path cells over 1.03 of develop's CPU are accepted:
+- **The steps are chosen on the HPC production cells, not on the local arms (§12.7) (decided 2026-12-10).**
+- **W2 has one step of 16 Mb, then the contig's end (`WIDE_STEPS = &[1 << 24]`), on pf95 and pf96 (§12.9)
+  (decided 2026-12-10).** Its rules-path cells over 1.03 of develop's CPU are accepted:
   IMPACT 1,000 rows x 1 BAM (1.069 over 9 repeats), IMPACT 20,000 x 1 (1.029) and ACCESS 5,000 x 9 (1.032). R
   (read on in the file) stays not offered: it stops less than A7 (§12.4).
 
@@ -330,7 +329,7 @@ knee (`mod.rs:95-98`) was measured with the verdict map charged; M11 measures it
   not run, shows the same spread (CPU 0.911; peak memory 0.68-1.24 per run), so these differences are the
   noise of two lanes on one machine: no change in time or memory is measured.
   The HG002 row: §3, M11. No push and no PR until the work is sure.
-- 2026-12-10: D5 kept as A7 (the operator: "Keep A7"). A7 built on `fix/335-order-check` from develop
+- 2026-12-10: D5 stays A7 (decided 2026-12-10). A7 built on `fix/335-order-check` from develop
   9cb125bc (worktree `.claude/worktrees/335-a7`), committed locally (b6e402bb) after the whole qa-check.
   The 18-arm gate against develop's release code (build `fi16` against `oa7b`): **0 differences**. Local
   timing: no arm of 5 s or more over 1.03. HPC pf94 (the 8 production cells, both paths, 3 repeats; the
@@ -534,5 +533,7 @@ The local arms' BAMs are slices around the rows, so their index is small. A cost
 - Why one step of 16 Mb: the two assays want opposite steps. On IMPACT the cost is the index query, so a smaller
   first step costs less. On ACCESS the cost is the fallback, which reads the deep bin again (1 Mb then 16 Mb:
   1.078 on ACCESS 5,000 x 9, in all 3 repeats), so no fallback costs least. 16 Mb almost never falls back, has
-  the lowest sum, and has no local arm over 1.03. Every list of steps is exact (§12.3), so the choice changes
-  time only. The decision and the accepted cells: §8.
+  the lowest sum, and has no local arm over 1.03. On a coordinate-sorted file with its own index every list of steps
+  hands on the same records (§12.3), so there the choice changes time only. On a file out of order that no
+  check stops, a list can hand on fewer records than the read to the contig's end (§12.6; 4 of 3,840 fetches
+  in §12.8). The decision and the accepted cells: §8.
