@@ -32,7 +32,7 @@ parallelism. Module map: `.agents/rules/architecture.md`.
    bases, not placement), and never infer what a wrong input "should" be. Explain mismatches via
    `gbcms_status_reason` / `gbcms_diagnostic`. Opt-in rescues (`--rescue-mnp`) are the only exception.
 
-## Counting tests (assert in every counting test)
+## Counting tests (assert in every counting test; to add, change or audit a test: `.agents/rules/testing.md`)
 ```python
 assert counts.dp  >= counts.rd  + counts.ad      # DP includes 'neither'
 assert counts.dpf >= counts.rdf + counts.adf     # DPF includes discarded fragments
@@ -67,7 +67,7 @@ Intent, PHI, cBioPortal and HPC rules: `.agents/rules/security.md`.
 
 ## Pointers
 
-- Deep rules: `.agents/rules/{architecture,code-quality,decision-protocol,git-conventions,security}.md`;
+- Deep rules: `.agents/rules/{architecture,code-quality,decision-protocol,git-conventions,security,testing}.md`;
   skills: `.agents/skills/<name>/SKILL.md` (mirrored to `.claude/skills/`), by outcome.
 - Where we left off: `CONTINUITY.md`. Durable facts: `.agents/memory/MEMORY.md`. Measurement harness:
   `docs/harness/measurement-harness.md`; harness plan and philosophy: `docs/harness/00-plan.md`.

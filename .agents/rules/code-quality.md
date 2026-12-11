@@ -124,7 +124,7 @@ shell write (`open(p, "w")`, `>`) once replaced an existing contract's tests uns
 ## Test Suite
 
 Keep tests minimal and high-signal: each is a maintenance contract, and a fix that removes duplication
-is better than added code. Counts drift; get them from the tools (`python -m pytest --collect-only -q | tail -1`,
+is better than added code. How to add, replace and audit a test: `.agents/rules/testing.md`. Counts drift; get them from the tools (`python -m pytest --collect-only -q | tail -1`,
 `cd rust && cargo test`) and never write them down. Find a file with `ls tests`; the
 families:
 
