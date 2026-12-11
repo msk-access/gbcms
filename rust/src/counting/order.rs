@@ -337,7 +337,10 @@ fn reopen(bam: &mut bam::IndexedReader) -> Result<()> {
 /// The errors stay as they were. A read error that the region's own fetch meets is given as that
 /// fetch gives it (`count_bin_shared: error reading BAM record`). The wide read gives no error
 /// that the region's own fetch does not meet: where it meets a record that it cannot read, the
-/// file is opened again ([`reads_on_this_thread`]). If that record comes before the region's
+/// file is opened again ([`reads_on_this_thread`]). One limit: where that open fails (the file
+/// was moved, or no file descriptor is free), the fetch gives the open's error, and the run stops
+/// where the region's own fetch would have read on. It needs a damaged file and a failed open at
+/// once, and it changes no count. If that record comes before the region's
 /// end, the region's own fetch then reads on after the records already given to `each`. That
 /// skip count holds where the records are in order. On a file that is both out of order and
 /// damaged, before a check sees the disorder, it can skip or repeat records; such a file's counts
@@ -350,7 +353,7 @@ fn reopen(bam: &mut bam::IndexedReader) -> Result<()> {
 ///
 /// The wide read's further steps ([`check_further`]) hand on nothing. A record that one of them
 /// cannot read opens the file again and ends the check; a further fetch that cannot be made ends
-/// the check. Neither gives an error.
+/// the check. Neither gives an error, save the failed open above.
 pub(crate) fn read_fetch(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), each: &mut dyn FnMut(Record)) -> Result<()> {
     if !checks_on() {
         return read_own(bam, tid, (lo, hi), false, 0, each);

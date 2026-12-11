@@ -537,3 +537,142 @@ The local arms' BAMs are slices around the rows, so their index is small. A cost
   hands on the same records (§12.3), so there the choice changes time only. On a file out of order that no
   check stops, a list can hand on fewer records than the read to the contig's end (§12.6; 4 of 3,840 fetches
   in §12.8). The decision and the accepted cells: §8.
+
+## 13. A failed reopen after a look-ahead read error (decided 2026-12-11: O3, with tests)
+
+Found by the outside review of PR #458 (CodeRabbit, finding on `order.rs:315`). Reviewed once (Fable,
+2026-12-11: revise; 8 findings, all taken below). Not a count rule: on a file that gbcms can read, no count
+changes under any option. It is the error contract of source fix A.
+
+### 13.1 The class
+
+The wide read (the look-ahead) reads past a bin's end. Where it meets a record that it cannot read (a
+damaged or truncated block), htslib keeps a BGZF read error on the reader: `bgzf_read_block` returns -1
+while `errcode` is set (`bgzf.c:998`), and a seek does not clear it. So today `read_fetch` opens the file
+again, at three places:
+- past the bin's end, the bin's own records all read (`Wide::UnreadablePast`, `order.rs:367`);
+- in a further step, a check only (`check_further`, `order.rs:386`);
+- before the bin's end (`Wide::UnreadableWithin`, `order.rs:369`), then the bin's own fetch reads on. The
+  own fetch can end where its index chunks end, before the damage (`order.rs:400-401`), so here too the
+  error can be the look-ahead's alone.
+
+`reopen` opens the new reader while the old one still holds its file descriptor (`order.rs:310-319`).
+Where that open fails (no free descriptor, the file removed or not reachable, a CRAM reference that cannot
+be set), the error goes up through `count_bin_shared` (`engine.rs:1224`) and the sample fails. Develop
+counts that bin: its fetch reads the bin only (`origin/develop`, `engine.rs:1188`).
+
+Principle: the look-ahead never gives an error that the region's own fetch does not give. The doc comment
+of `read_fetch` (`order.rs:337-345`) already promises this; a failed reopen breaks it.
+
+Scope: the open fails only with no free descriptor or with the file gone. The run opens the file once per
+Rayon job already (`map_init` calls `init` once per job, `rayon-1.12.0/src/iter/mod.rs:642`;
+`engine.rs:730-745`), so a run short of descriptors is likely to fail at the next job's open on develop too
+(where a next job starts; not an equivalence).
+
+CRAM: the source suggests that CRAM keeps no read error. `cram_read_container` sets `fd->err = 0` and
+`fd->eof = 0` on each call (`cram_io.c:3796-3797`), and the range seek frees the container and clears `eof`
+(`cram_index.c:598-605`). No test reads a truncated CRAM yet. If CRAM keeps no error, its reopen is
+needless, and a failed reopen is the only way a CRAM gets the new error.
+
+### 13.2 What already touches it
+
+- Plan §6, "A7's rule on errors" (the reopen came from the prototype; the truncated-BAM test fails without
+  it). §12.3: R was not offered, in part because it needs `unsafe` calls. The crate has no `unsafe` block
+  today.
+- Code: `order.rs` `REOPEN` (`:299`), `reads_on_this_thread`, `reopen`, `read_fetch`, `check_further`;
+  `engine.rs` the worker's `init` (`:730-745`) and `count_bin_shared` (`:1164`; its only use of the reader is
+  `read_fetch` at `:1224`).
+- Tests: `a_truncated_bam_gives_todays_error_and_todays_records_with_the_checks` (`engine.rs:7813`) and its
+  small-step twin; its next-fetch check compares only `is_ok()` (`:7853`). No truncated-CRAM test.
+- Calls that hold the reader: `read_fetch` once in production (`:1224`) and 10 times in tests; the helpers
+  `seen_in` (`:7165`), `fetched_at` (`:7915`) and `own_fetch` (`:7924`); one test reads `bam.header()`
+  (`:7863`).
+- rust-htslib 1.0.1: `IndexedReader` has no close; only its `Drop` closes the file (`bam/mod.rs:1032`); each
+  open loads the index again. hts-sys 2.2.1 has a generated setter for the BGZF error (`BGZF::set_errcode`).
+- Harness rule: time a change to the wide read on HPC, not on the local arms alone
+  (`measurement-harness.md:176-177`).
+- `REJECTED.md`: no entry on the reopen.
+
+### 13.3 Options
+
+- **O1, defer the reopen with a thread-local flag.** A look-ahead-only error marks the reader as failed and
+  returns the bin; the next `read_fetch` on that thread opens the file first. The flag belongs to the thread,
+  not the reader: a flag set by job A's last bin is still set when job B's `init` gives that thread a fresh
+  reader, so B opens the file again for nothing (and can fail there) unless `reads_on_this_thread` clears the
+  flag. The open still needs a spare descriptor. The within path keeps its open at once.
+- **O2, a reader slot (recommended).** A small type in `order.rs` owns the reader as an `Option`, with the
+  file name and the CRAM reference, and replaces `REOPEN`. A look-ahead-only error (past the end, or in a
+  further step) drops the reader at once (its descriptor and index are freed) and returns the bin. The next
+  fetch that needs a reader opens the file first (`read_fetch` reads the header before the fetch, so the
+  slot fills first). In the within path the slot drops, then opens at once (the bin needs it). The
+  `count_bin_shared` signature, the worker's `init`, the 10 test calls and the 3 helpers move to the slot.
+  Conditions: 1 on every fetch (an empty slot opens the file), 3 on error paths (the drop on a look-ahead
+  error, the drop then open in the within path, a new error text at a bin: "Failed to open BAM/CRAM" without
+  "BAM init failed"). Peak memory falls on a reopen (the old index is freed before the new one loads). Limit:
+  an open by name that fails, in the within path or at the next fetch, fails that bin, where develop counts
+  it from its open descriptor.
+- **O3, leave as is.** Reply on the PR that a failure needs both a damaged file and a failed open.
+- **O4, clear the BGZF error in place (BAM only).** On a look-ahead-only error, clear the reader's `errcode`
+  through `htsfile()` and the generated setter; the next fetch's seek resets the block state
+  (`bgzf_seek_common`) and `hseek` empties the buffer and clears `at_eof` (`hfile.c:471-476`). No open by
+  name, no spare descriptor, no thread-local, and the within path needs no open either: the own fetch meets
+  the damage again where it reads it. Hazards: the crate's first `unsafe` block (a dereference of the
+  `htsFile` union), tied to htslib's error semantics. CRAM needs no clear if 13.4's CRAM test confirms; else
+  CRAM takes O2.
+
+Recommendation: O2. It closes the class with safe code; its one limit needs both a damaged file and a
+failed open by name. O4 is the only option with no residual, but it adds the crate's first `unsafe` code,
+which §12.3 counted against R. If the operator takes O4, its test (13.4) runs before any other work; if it
+is rejected, `REJECTED.md` records why.
+
+Decision: O3, with the tests of 13.4 that hold on today's code: the further-step case and the next fetch's
+records (decided 2026-12-11). A failure needs a damaged file and a failed open by name at once; it stops
+the run with the open's error and never changes a count. The limit is written in `order.rs` (`read_fetch`)
+and `architecture.md` ("Sort order"). O2 is the fix if a real case appears. No option is rejected, so
+`REJECTED.md` gets no entry.
+
+### 13.4 Measurement, fixed before the runs
+
+Tests first (they fail on today's code where marked):
+- Three named BAM cases, each with a test-only counter that proves the drop (or, for O4, the clear)
+  happened, as `WIDE_READS_FOR_TESTS` does:
+  - past the end: a truncated BAM copy, a reader opened, the file renamed away (an open by name fails), a
+    fetch whose look-ahead meets the cut. Today: an error (fails). After: the unchecked fetch's records and
+    Ok. The file renamed back: the next fetch gives a fresh reader's records.
+  - a further step: the same with `with_steps_for_tests` at a small step, 64 or fewer records past the bin
+    in the first step, and the cut in a later step (today `:386`; fails).
+  - within: the cut before the bin's end where the own fetch ends before it. After O2, with the file
+    away: the open error (the named limit, asserted); with the file back: the unchecked fetch's records.
+    After O4: the unchecked fetch's records with the file away.
+- A truncated-CRAM case: whether a fetch after the look-ahead's error, on the same reader, gives a fresh
+  reader's records with no reopen. It decides CRAM's path.
+- The truncated-BAM test compares the next fetch's records, not only `is_ok()`.
+- Taken under O3 (2026-12-11), without the rename-away: the further-step case
+  (`a_damaged_block_that_only_the_wide_reads_second_step_reaches_leaves_the_bin_and_the_reader_as_before`:
+  the bin's own records, no error, two reads, then a fresh reader's records on the same reader; it fails with
+  the reopen in `check_further` taken out), and the next fetch's records in the truncated-BAM test. The
+  rename-away cases, the CRAM case and the timing belong to O2 or O4 and did not run.
+- Rename-away is deterministic on macOS and Linux (the open descriptor stays valid; `hts_open` by name
+  fails). CI has no Windows leg.
+- Counts: the whole qa-check; the 18-arm local gate against develop, 0 differences.
+- Speed: local timing of the standard arms (rules and judge paths), no arm of 5 s or more over 1.03. O2 adds
+  a check on every fetch, so, as the harness rule says, one HPC rules-path cell: IMPACT 1,000 rows x 1 BAM,
+  9 repeats against develop's build (the cell most sensitive to the wide read). O4 changes no path that a
+  readable file takes; its HPC run is the operator's call.
+
+### 13.5 Stop rule
+
+Stop and return to the operator on any count difference on a readable file, on more conditions than the
+chosen option declares, on a timing arm over 1.03, or where O4's test shows that a cleared reader does not
+give a fresh reader's records.
+
+### 13.6 State
+
+- 2026-12-11: researched; drafted; reviewed once (Fable: revise; 8 findings taken); the operator chooses
+  O2, O4, O1 or O3. No build yet.
+- 2026-12-11: PR #458 merged to develop. O3 taken with the tests above, on branch `fix/335-reopen-test` from
+  develop. No engine change, so no 18-arm gate and no timing.
+
+### 13.7 Cost log
+
+- Review rounds: 1 (Fable, 2026-12-11). Builds: 1 (the qa-check's). HPC batches: 0.
