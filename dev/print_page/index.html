@@ -6504,7 +6504,7 @@ Use mouse to pan and zoom
 </div>
 <hr>
 <h2 aria-level="3" id="reference-architecture-genomic-binning">Genomic Binning<a class="headerlink" href="#reference-architecture-genomic-binning" title="Permanent link">¶</a></h2>
-<p>To minimise <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> I/O, the Rust engine groups co-located variants into <strong>genomic bins</strong> before counting. A single <code>bam.fetch()</code> is issued per bin, and reads fetched for that region are classified against <strong>all variants in the bin</strong> in one pass. For clustered inputs (e.g. a <abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> with hundreds of variants on the same gene) this reduces <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> seeks from O(N) per-variant to O(B) per-bin — typically 5-20× fewer I/O operations.</p>
+<p>To minimise <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> I/O, the Rust engine groups co-located variants into <strong>genomic bins</strong> before counting. Each bin is read once (a <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> by the regions its variants' rules read, merged within 2 kb and each through the index; a CRAM over the whole bin), and the reads fetched are classified against <strong>all variants in the bin</strong> in one pass. For clustered inputs (e.g. a <abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> with hundreds of variants on the same gene) this reduces <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> seeks from O(N) per-variant to O(B) per-bin — typically 5-20× fewer I/O operations.</p>
 <p>This design mirrors the original C++ <abbr title="Get Base Count Multi Sample - Multi-BAM variant counting tool">GBCMS</abbr> <code>--max_block_size</code> / <code>--max_block_dist</code> architecture, re-implemented as a pure Rust streaming algorithm.</p>
 <div class="panzoom-box" data-key="none" id="reference-architecture-panzoom0" oncontextmenu="return false;">
     
@@ -16095,7 +16095,7 @@ testing; gbcms reports the exact p of the observed table.</p>
 </div>
 <hr>
 <h2 aria-level="3" id="reference-counting-metrics-complete-output-column-reference">Complete Output Column Reference<a class="headerlink" href="#reference-counting-metrics-complete-output-column-reference" title="Permanent link">¶</a></h2>
-<p>The core counting fields of the <code>BaseCounts</code> struct returned by <code>count_bam_binned()</code> — the binned counting entry point that groups variants into ~10kb genomic bins for a single <code>bam.fetch()</code> per bin before classifying reads. See <a href="#reference-architecture-genomic-binning">Architecture → Genomic Binning</a> for how bins are built. (The gated <abbr title="Mutant Fragment Size Distribution - Insert-size analysis for REF vs ALT fragments">mFSD</abbr>, RNA, and ASJD fields — plus QC fields like <code>mq0_count</code>, <code>alt_dist_end_median</code>/<code>ref_dist_end_median</code>, and <code>non_discriminating_locus</code> — are documented in their own sections above and in the <a href="#reference-output-formats">output-formats reference</a>.)</p>
+<p>The core counting fields of the <code>BaseCounts</code> struct returned by <code>count_bam_binned()</code> — the binned counting entry point that groups variants into ~10kb genomic bins, each read once, before classifying reads. See <a href="#reference-architecture-genomic-binning">Architecture → Genomic Binning</a> for how bins are built. (The gated <abbr title="Mutant Fragment Size Distribution - Insert-size analysis for REF vs ALT fragments">mFSD</abbr>, RNA, and ASJD fields — plus QC fields like <code>mq0_count</code>, <code>alt_dist_end_median</code>/<code>ref_dist_end_median</code>, and <code>non_discriminating_locus</code> — are documented in their own sections above and in the <a href="#reference-output-formats">output-formats reference</a>.)</p>
 <table>
 <thead>
 <tr>
@@ -16828,7 +16828,7 @@ absent from the <abbr title="Binary Alignment Map - Compressed sequence alignmen
 <tr>
 <td style="text-align: left;">Parallelism</td>
 <td style="text-align: left;">OpenMP block-based</td>
-<td style="text-align: left;"><a href="#reference-architecture-genomic-binning">Rayon per-bin</a> — variants grouped into ~10kb windows, 1 <code>bam.fetch()</code> per bin</td>
+<td style="text-align: left;"><a href="#reference-architecture-genomic-binning">Rayon per-bin</a> — variants grouped into ~10kb windows, each bin read once</td>
 </tr>
 <tr>
 <td style="text-align: left;">RNA mode</td>
@@ -18889,7 +18889,7 @@ Use mouse to pan and zoom
 </div>
 <div class="admonition tip">
 <p class="admonition-title">Performance: Genomic Binning</p>
-<p>The counting engine (<code>counting/engine.rs</code>) groups variants into <strong>~10kb genomic bins</strong> before <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> traversal. Each bin issues <strong>one</strong> <code>bam.fetch()</code> call instead of one per variant, reducing I/O dramatically for clustered inputs (e.g., a <abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> with hundreds of variants on the same gene). See <a href="#reference-architecture-genomic-binning">Architecture → Genomic Binning</a>.</p>
+<p>The counting engine (<code>counting/engine.rs</code>) groups variants into <strong>~10kb genomic bins</strong> before <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> traversal. Each bin is read <strong>once</strong> (a <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> by the merged regions its rows read, a CRAM whole) instead of once per variant, reducing I/O dramatically for clustered inputs (e.g., a <abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> with hundreds of variants on the same gene). See <a href="#reference-architecture-genomic-binning">Architecture → Genomic Binning</a>.</p>
 <p>To observe binning at runtime:
 </p><div class="highlight" id="development-developer-guide-__highlight_4"><pre><span></span><code><a id="development-developer-guide-__codelineno-3-1" name="__codelineno-3-1" href="#development-developer-guide-__codelineno-3-1"></a>gbcms<span class="w"> </span>dna<span class="w"> </span>...<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s2">"Built.*bins"</span>
 <a id="development-developer-guide-__codelineno-3-2" name="__codelineno-3-2" href="#development-developer-guide-__codelineno-3-2"></a><span class="c1"># Example: "Built 42 genomic bins from 1247 variants (window=10000bp)"</span>
@@ -20744,6 +20744,49 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>No output field, no <code>--verbose</code> line and no <code>--trace</code> line changes (the trace line's time aside).
   The thread's cache budget charges the same bytes for every entry, so it keeps the same entries.
   While the read-need test runs, it holds one score table per state of the site, not one in all.
+  Plan: <code>docs/harness/plans/335-phase2.md</code>.</li>
+</ul>
+<h3 aria-level="4" id="development-changelog-changed-speed-a-bin-reads-only-the-regions-its-rows-read-335">Changed — speed: a bin reads only the regions its rows read (#335)<a class="headerlink" href="#development-changelog-changed-speed-a-bin-reads-only-the-regions-its-rows-read-335" title="Permanent link">¶</a></h3>
+<ul>
+<li>A <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr>'s bin no longer reads every record over its whole span. For each row of the bin (and its
+  decomposed form) the engine takes the stretch the row's rules read: its read window, its guard
+  window, the observed-allele scan, the neighbouring-change guard's tallies over the event grown
+  through its repeats, and the long-deletion junction judge's windows and site. Each comes from the
+  function the rule takes its own interval from, so it holds every read the rule reads. The
+  stretches, cut to the bin, merged where they overlap or lie within 2,000 bases of each other, are
+  read one region at a time with the same index query as before; a record the region before already
+  gave is dropped, so on a coordinate-sorted <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> read through its own index the bin's cache is the
+  cache of the whole bin less the records that meet no region (no row reads them), in the same
+  order. Each region's fetch has the sort-order check that a whole bin's fetch has (above): it reads
+  on up to 64 records past the first record that starts at or past the region's end, and where a
+  start falls the sample stops with the sort-order error. A CRAM file is read by whole bins as before
+  (the choice comes from htslib's test of the file's first bytes, not from its name).</li>
+<li>On a file out of order the checks now read each region, not the whole bin, so whether a bin sees
+  the disorder, and where the error says the order breaks, can differ from a whole-bin read. A region
+  can miss disorder that the whole bin's read would see (a row's record moved late in the file, past
+  the 64 records the check reads on, and outside the bin's other regions): the bin is then counted
+  short of that record with no word, where develop stopped. The checks detect disorder they read; they
+  do not prove order (plan: <code>docs/harness/plans/335-source-fixes.md</code> §4.1).</li>
+<li>No output field changes: every row reads the same records in the same order. Four log outputs can
+  change, as decided for this change:</li>
+<li>the DEBUG line per bin, "Bin tid=T S-E: N reads cached (M filtered: ...)", keeps its bin and
+     counts only the records of its regions;</li>
+<li>the per-<abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> warnings "skipped N record(s) stored without bases (SEQ '<em>')" and "... without base
+     qualities (QUAL '</em>')" count only such records inside the regions read, so N can fall or the line
+     can be absent. N still depends on how the rows are binned: two rows' pieces merge into one region
+     only inside one bin, so a record between them is read when they share a bin and not when they
+     do not;</li>
+<li><code>--trace</code> prints fewer read-filter and fragment-clip lines (records outside every region are not
+     read);</li>
+<li>a corrupt record outside every row's regions (for example a <abbr title="Compact Idiosyncratic Gapped Alignment Report - BAM alignment operation string">CIGAR</abbr> op code the <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> reader cannot
+     decode) no longer stops the run (the sort-order check can read such a record past a region's
+     end, but reads only its contig and start); one inside a row's regions stops it with the same
+     error as before. The same holds for damaged data that no region's fetch reads (a BGZF block
+     that cannot be read, between two regions of a bin; which blocks a region reads, the index
+     decides): where the sort-order check meets it past a region's end, the file is opened again
+     and the run goes on (htslib may write its read error to stderr). With one corrupt record outside every region and another inside one, the run still
+     stops, but at the second in file order where it stopped at the first before, possibly with another
+     error.
   Plan: <code>docs/harness/plans/335-phase2.md</code>.</li>
 </ul>
 <h3 aria-level="4" id="development-changelog-docs-read-judgment-what-gbcms-takes-from-the-aligner-and-naming-the-reads-it-holds-back-rj-33-rj-34">Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)<a class="headerlink" href="#development-changelog-docs-read-judgment-what-gbcms-takes-from-the-aligner-and-naming-the-reads-it-holds-back-rj-33-rj-34" title="Permanent link">¶</a></h3>
