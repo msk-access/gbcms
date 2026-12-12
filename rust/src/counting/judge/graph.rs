@@ -2562,8 +2562,17 @@ pub(crate) mod tests {
         let graphs: Vec<&Graph> = s.graphs.iter().map(|g| &g.graph).collect();
         let shares: Vec<Share> = s.graphs.iter().map(|g| g.share).collect();
         let taken = KIN_TAKEN.with(std::cell::Cell::get);
-        let all = with_workspaces(graphs.len(), |wss| decided_states(&ShortReads, &gr, &graphs, &shares, wss));
-        assert!(KIN_TAKEN.with(std::cell::Cell::get) > taken, "X took REF's band");
+        // the band each state decided on (its workspace keeps it), and whether REF and X keep
+        // the same band itself: an equal band built again would pass every other check here
+        let (all, one_band) = with_workspaces(graphs.len(), |wss| {
+            let all = decided_states(&ShortReads, &gr, &graphs, &shares, wss);
+            let kept = |ws: &Workspace| ws.last.as_ref().map(|(b, _)| std::rc::Rc::clone(b));
+            let one = matches!((kept(&wss[0]), kept(&wss[1])), (Some(a), Some(b)) if std::rc::Rc::ptr_eq(&a, &b));
+            (all, one)
+        });
+        assert!(KIN_TAKEN.with(std::cell::Cell::get) > taken, "X's band over the read is REF's");
+        assert_eq!(all[0].1, all[1].1, "REF and X decide on the same step's band");
+        assert!(one_band, "X decides on REF's band itself, not on an equal band built again");
         for (k, g) in graphs.iter().enumerate() {
             let mut ws = Workspace::default();
             assert_eq!(all[k], decided(&ShortReads, &gr, g, &mut ws), "state {k}");
