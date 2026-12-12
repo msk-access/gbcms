@@ -937,9 +937,11 @@ pub(crate) struct StateGraph {
     pub(crate) graph: Graph,
     /// An earlier state whose graph is laid out alike, and the first base where their bases
     /// differ ([`Graph::layout_until`]): a substitution's site states differ at its bases
-    /// alone, so a read's programme takes the columns before them from that state's
-    /// ([`graph::decided_states`]). None for a state laid out as no earlier one.
-    pub(crate) share: Option<(usize, usize)>,
+    /// alone, so a read's programme takes the band and the columns before them from that
+    /// state's ([`graph::decided_states`]); and the first earlier state of its frame
+    /// ([`graph::Kin`]: REF's graph, not cut at a substitution's span, beside its states), whose
+    /// band and first columns it takes where the read's band over the two is equal.
+    pub(crate) share: graph::Share,
 }
 
 /// The rows a site is built from, besides X: the input's other rows within reach (a
@@ -1652,7 +1654,7 @@ fn weighed(weights: &[usize], met: impl Fn(usize) -> bool, mut needs: impl FnMut
 fn call(site: &Site, read: &ReadView, wss: &mut Vec<Workspace>) -> super::decide::Call {
     let gr = site.graph_read(read);
     let refs: Vec<&Graph> = site.graphs.iter().map(|g| &g.graph).collect();
-    let shares: Vec<Option<(usize, usize)>> = site.graphs.iter().map(|g| g.share).collect();
+    let shares: Vec<graph::Share> = site.graphs.iter().map(|g| g.share).collect();
     if wss.len() < refs.len() {
         wss.resize_with(refs.len(), Workspace::default);
     }
@@ -3267,11 +3269,12 @@ impl Site {
 }
 
 /// Per state, the earlier state whose graph is laid out as its own and the first base they
-/// differ at ([`Graph::layout_until`]), for the programme to take its first columns from.
+/// differ at ([`Graph::layout_until`]), and the first earlier state of its frame
+/// ([`graph::Kin`]), for the programme to take its band and first columns from.
 fn link_all(graphs: &mut [StateGraph]) {
-    for k in 0..graphs.len() {
-        let share = (0..k).filter(|&s| graphs[s].share.is_none()).find_map(|s| graphs[s].graph.layout_until(&graphs[k].graph).map(|p| (s, p)));
-        graphs[k].share = share;
+    let shares = graph::links(&graphs.iter().map(|st| &st.graph).collect::<Vec<_>>());
+    for (st, share) in graphs.iter_mut().zip(shares) {
+        st.share = share;
     }
 }
 
@@ -3297,7 +3300,7 @@ impl Site {
             .into_iter()
             .map(|(class, row)| {
                 let optional: Vec<usize> = rest.iter().copied().filter(|&c| row.is_none_or(|s| !self.conflict(s, c))).collect();
-                StateGraph { class, row, graph: self.graph_of(row, &optional), share: None }
+                StateGraph { class, row, graph: self.graph_of(row, &optional), share: graph::Share::default() }
             })
             .collect()
     }
@@ -3310,7 +3313,7 @@ impl Site {
             .iter()
             .map(|st| {
                 let optional: Vec<usize> = self.rest.iter().copied().filter(|&c| st.row.is_none_or(|s| !self.conflict(s, c))).collect();
-                StateGraph { class: st.class, row: st.row, graph: self.graph_over(st.row, &optional, copied), share: None }
+                StateGraph { class: st.class, row: st.row, graph: self.graph_over(st.row, &optional, copied), share: graph::Share::default() }
             })
             .collect();
         link_all(&mut graphs);
@@ -3349,7 +3352,7 @@ impl Site {
             .map(|st| {
                 let optional: Vec<usize> = self.rest.iter().copied().filter(|&c| !out(c) && st.row.is_none_or(|s| !self.conflict(s, c))).collect();
                 let graph = if self.by_copy { self.graph_over(st.row, &optional, &[]) } else { self.graph_of(st.row, &optional) };
-                StateGraph { class: st.class, row: st.row, graph, share: None }
+                StateGraph { class: st.class, row: st.row, graph, share: graph::Share::default() }
             })
             .collect();
         link_all(&mut graphs);
@@ -4771,7 +4774,7 @@ mod band_tests {
     /// the read's reach.
     fn decided_scores(site: &Site, gr: &GraphRead) -> Vec<(i32, i32)> {
         let graphs: Vec<&Graph> = site.graphs.iter().map(|g| &g.graph).collect();
-        let shares: Vec<Option<(usize, usize)>> = site.graphs.iter().map(|g| g.share).collect();
+        let shares: Vec<graph::Share> = site.graphs.iter().map(|g| g.share).collect();
         let decided = graph::with_workspaces(graphs.len(), |wss| graph::decided_states(&ShortReads, gr, &graphs, &shares, wss));
         decided.iter().zip(&graphs).map(|(&(d, _), g)| (d, graph::reach_score(&ShortReads, gr, g))).collect()
     }

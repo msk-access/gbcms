@@ -131,6 +131,115 @@ HPC batches: 1 (M4, with phase 1's reserved rerun of M2's two IMPACT cells) · t
 ### 3.4 S3c: one band, one copy check and shared first columns (B)
 - A site's states share the band, the check for copies off the band (Lemma K), and REF's first columns.
   Exact if the bands are equal array for array (oracle: shared against per-state, every field). 6-7%.
+- **Measured on develop (2026-12-11; Mac, 4 threads, `--read-judge sequence`; Time Profiler, inclusive
+  shares of the process's samples; counter build `s3cm`, whose MAF rows equal develop's on all nine arms).**
+  The set-up is the band build, the copy check and its reach test (the reach test is called only from the
+  copy check). The fill is the programme.
+
+  | Arm | Band build | Copy check (reach test in it) | Set-up | Fill |
+  |---|---|---|---|---|
+  | HG002 primary, insertions, deletions | 3.7-4.8% | 1.0-2.5% (0.3-1.1%) | 4.7-7.3% | 45-66% |
+  | HG002 complex, tandem repeats | 3.1-3.9% | 2.2-3.8% (0.9-1.4%) | 5.3-7.7% | 59-60% |
+  | Local panel | 2.6% | 3.6% (1.5%) | 6.2% | 53% |
+  | IMPACT 5k, IMPACT 20k, ACCESS 20k (production-like) | 3.7-6.5% | 5.6-9.3% (2.7-4.6%) | 9.3-15.8% | 30-39% |
+
+  Counts: on the HG002 primary arms a call has 2 states (REF and an indel), and almost no band equals an
+  earlier one (0-0.8%), so S3c gains little there. On the production-like arms 82-86% of calls have 4
+  states (REF, X and two other bases); REF's band equals a later state's in 84-89% of calls; 40-42% of
+  the bands built equal an earlier band of the read; 64-65% of copy checks follow a check on an equal band.
+  The share is not under the estimate on the production-like arms, so S3c is built.
+- **Design.** Three parts. Today's link (`Graph::layout_until`) stays as it is and is tried first.
+  1. *The frame link (once per site's graphs, `link_all`).* Two state graphs are in one frame when both are
+     topological and they have the same length, coordinates, edges (each base's predecessors and
+     successors, in order), copy of a zone per base, and copies (`copy_sets`). Segments may be cut
+     differently, so REF's graph (not cut at X's span) and a substitution's states can be in one frame.
+     Each state links to the first earlier state of its frame (its root) with two intervals: the bases
+     whose base differs from the root's, and the bases whose reach rule differs. A base's reach rule is
+     a pair (lo, hi): (coordinate, coordinate + 1) for a reference base, the segment's span for a row's
+     base. `in_reach(v, trim)` is `lo < trim.1 && hi > trim.0` for both kinds.
+  2. *The band and REF's first columns (per read and step, `decided_states`).* A state takes its root's
+     band where (a) the read's planned reach and half-widths (`bands`) are equal for the two graphs, (b)
+     `range(trim)` is equal, and (c) `in_reach` is equal at every base of the reach-rule interval. It
+     takes the root's columns before the first base where their bases differ, as a state laid out alike
+     does today. The root of a substitution's frame is REF, so X takes REF's band and first columns, and
+     the other bases take X's (today's link), or REF's where X does not run at that step.
+  3. *The copy check (Lemma K).* A state whose band is the band (the same object) on which an earlier
+     state of its frame ran a full check at this step takes that check's per-base states before the
+     first base where their bases differ, and computes on from there. Where that check found no copy,
+     it stops past the last base where their bases differ and past every successor of a base whose
+     state differs. The full check keeps its reach test and states in its workspace (no allocation).
+- **Proof: the band.** `GraphBand::new_barring` gives each base v of `[v0, v1) = range(trim)` the rows
+  `(1, 0)` where v is out of reach, barred or the read is empty, else `1 + #{rp < c - h}` and
+  `#{rp <= c + h}` with c = `coord[v]` (inside a segment the moving search gives these partition points,
+  because coordinates do not fall inside a segment and the read's positions never decrease: `graph_read`
+  keeps a running maximum; the test against `new_reference` holds this). `off`
+  and `cells` follow from the rows. So the band is fixed by `range(trim)`, and per base by `in_reach`, the
+  barred flag and the coordinate, with the read's positions, `half` and `trim`. For a state and its root:
+  `trim` and `half` are equal by (a); `range(trim)` by (b); coordinates and each base's copy by the frame;
+  `barring(taken, free)` reads only `copy_sets` (`Graph::allows`), equal by the frame; `in_reach` is equal
+  for every trim at a base with the same rule, and by (c) on the interval. So `v0`, `v1`, `lo`, `hi`,
+  `off`, `cells`, `trim` and `barred` are equal. Every reader of a band reads its fields, the state's own
+  graph and `band.reached(g, v)` (in range, in reach, not barred), which is equal by the same argument.
+- **Proof: the first columns.** `run_from` fills base v's column from the band's rows at v and at v's
+  predecessors, the predecessors' cells, v's base and the read. With equal bands and equal edges (the
+  frame), the cells of every base before p (the first base where the bases differ) are equal, by
+  induction in the graph's order (each predecessor lies before its base). The best total and ends before
+  p are the maximum over those cells, so they are equal too. This is today's argument for states laid out
+  alike, with "the same frame and an equal band" in place of "laid out alike".
+- **Proof: chains.** Today a giver never takes columns itself. Now X can take REF's columns and give its
+  own to the states laid out as X. A giver that started its run at q keeps its snapshot at base s only if
+  s >= q. A state takes a giver's columns only where that holds; else it runs from its first base. Either
+  way each cell is its own run's. So that the guard does not refuse (a state laid out as X that differs
+  from X before X's first difference from REF, for example an MNV whose first base is REF's), X takes
+  REF's columns only before the least of its own first difference and the first differences of the
+  states laid out as X that run at this step. Before that base X's bases equal REF's, so the first-columns
+  proof holds for it; the takers' bases are at or past it, so every taker passes the guard. Found by the
+  adversarial review (2026-12-11); the oracle test asserts no state is refused its columns.
+- **Proof: the copy check (Lemma K).** The check's state at a base v in reach is
+  `st(v) = ((OR of st(u) over v's predecessors u in the band and in reach) << 1 | firsts) & mask(base(v)) & lanes`,
+  and 0 out of reach; v is a copy off the band where a lane's last bit is set in `st(v)` and the band does
+  not hold that lane's row at v; the answer is true at the first such v. Take two graphs of one frame on
+  one band (so the same bases in reach and the same predecessors), their bases equal outside a set D.
+  (1) `st_i(v) = st_j(v)` for every v before min D (induction), so a copy that j found before min D is
+  i's too. (2) Else i computes from min D. (3) Where j found no copy, let F be the greatest successor of
+  any base computed so far whose state differs from j's. At the first v past max D and past F, every
+  predecessor of v (and of every later base) has j's state, and v is not in D, so every later state is j's
+  (induction), and j found no copy there: i finds none. The scan stops there. A lane holds 20 bits and a
+  difference moves up one bit each step, so it leaves every lane within `COPY_K - 1` = 19 steps of D; the
+  scan covers about those bases. D is inside the hull of the two states' differing-base intervals
+  against their root (a base where both equal the root's bases is equal in both).
+- **Where it does not hold (today's work runs):** REF against an indel (the lengths differ: the HG002
+  primary arms); a context row that conflicts with X (REF's graph holds it, X's not, so the edges differ);
+  a read whose reach cuts an MNV's span (check (c) fails); different planned reaches (the length changes
+  near the read differ); a root that does not run at this step (decided at an earlier step); a root the
+  certificate settled or failed (its band is still taken, its columns are not, as today); a giver whose
+  snapshot lies before its own start (kept as a guard; the start rule in "chains" leaves none); a copy
+  check whose band was built at another step or not checked
+  in full by an earlier state of the frame.
+- **Spliced frames (shape b, D10).** Under (b) a spliced read is scored on a frame over one spliced
+  reference per junction set: a linear reference whose bases are the exons' bases in order, its
+  coordinates the frame's own (contiguous) or the genome's (they jump by the intron at the junction). The
+  proofs read only the per-base arrays (coordinates, edges, copies, reach rules) and compare them
+  directly; they assume only what `new_barring` assumes today (coordinates do not fall inside a segment,
+  and the read's positions never decrease: a builder of a spliced read's positions must keep this). So
+  they hold for spliced frames of both kinds. The judge does not yet score spliced reads
+  (`decide.rs` `read_view`, depth only); the tests add made-up spliced frames of both kinds.
+- **Oracle tests:** (1) whenever a state takes its root's band, the band it would build itself is equal
+  on every field, and `reached` is equal at every base; (2) `decided_states` with the frame links gives
+  each state's own `decided` score, band, path and steps, and the same as with the frame links off; (3)
+  the copy check from an earlier state's states equals the full check, with the earlier check's copy
+  before, at and after the first differing base, and with no differing base in the band, on bands built
+  as the judge builds them (a zone's copy barred, the reach cut close to the read). Each on site-like
+  frames (REF uncut, substitution states of 1-4 bases cut at their span, now and then states at places of
+  their own, context bubbles and deletions, now and then an insertion longer than the slack, copies of a
+  zone) and on spliced frames of both kinds; (2) also with the certificate on every narrow band in a
+  quarter of the cases, and reads that run the full programme alone; (4) an SNV site the judge builds:
+  X's frame root is REF, and X takes REF's band.
+- **Set aside (each its own proof or decision):** the reach test kept in the band (the work-space test's
+  count of a band's bytes would need a new term: an existing test's expectation, so the operator first);
+  cutting `v0..v1` to the bases in reach (32-48% of the bases on the production-like arms; it changes the
+  band's arrays against develop); and cutting REF's reference at X's span (`s3_judge.md` §8 B: it can
+  reorder bases where a row starts at the cut, and so change which tie is kept).
 
 ### 3.5 S5: a narrower fetch per bin
 - **The source:** a bin fetches its whole span, so a sparse bin decodes many records no row reads (8.5
