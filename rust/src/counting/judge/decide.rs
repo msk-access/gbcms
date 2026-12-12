@@ -604,7 +604,7 @@ fn scores_on(site: &Site, gr: &graph::GraphRead, left_out: Option<usize>) -> [Op
     let laid = left_out.map(|t| site.graphs_without(t));
     let graphs: &[StateGraph] = laid.as_deref().map_or_else(|| site.first_graphs(), |g| &g[..]);
     let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-    let shares: Vec<Option<(usize, usize)>> = graphs.iter().map(|st| st.share).collect();
+    let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
     let decided = graph::with_workspaces(graphs.len(), |wss| graph::decided_states(&ShortReads, gr, &refs, &shares, wss));
     let mut best: [Option<(i32, usize)>; 3] = [None; 3];
     for (k, (st, &(s, _))) in graphs.iter().zip(&decided).enumerate() {
@@ -663,7 +663,7 @@ fn lying_copy(site: &Site, first: &Scored) -> Option<(Vec<usize>, Vec<usize>, Ve
 fn score_once(graphs: &[StateGraph], gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
     let mut best: [Option<(i32, usize)>; 3] = [None; 3];
     let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-    let shares: Vec<Option<(usize, usize)>> = graphs.iter().map(|st| st.share).collect();
+    let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
     let decided = graph::decided_states(&ShortReads, gr, &refs, &shares, wss);
     let mut halves = Vec::with_capacity(graphs.len());
     for (k, (st, &(s, half))) in graphs.iter().zip(&decided).enumerate() {
@@ -714,7 +714,7 @@ pub(crate) fn examined_alignments(site: &Site, read: &ReadView, free: Option<i64
     let graphs = scored.graphs(site);
     let (decided, steps): (Vec<i32>, Vec<Option<graph::PathSteps>>) = {
         let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-        let shares: Vec<Option<(usize, usize)>> = graphs.iter().map(|st| st.share).collect();
+        let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
         let gr = match &scored.lies_in {
             Some((taken, free)) => gr.lying_in(taken.clone(), free.clone()),
             None => site.graph_read(read),
@@ -2018,7 +2018,8 @@ mod tests {
         use graph::tests::develop::{kept_path, kept_steps};
         let mut best: [Option<(i32, usize)>; 3] = [None; 3];
         let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-        let shares: Vec<Option<(usize, usize)>> = graphs.iter().map(|st| st.share).collect();
+        // develop's links: states laid out alike only, no frame link
+        let shares: Vec<graph::Share> = graphs.iter().map(|st| graph::Share { layout: st.share.layout, kin: None }).collect();
         let decided = graph::decided_states(&ShortReads, gr, &refs, &shares, wss);
         let mut halves = Vec::with_capacity(graphs.len());
         for (k, (st, &(s, half))) in graphs.iter().zip(&decided).enumerate() {

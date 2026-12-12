@@ -376,6 +376,36 @@ impl Graph {
         alike.then(|| self.bases.iter().zip(&other.bases).position(|(a, b)| a != b).unwrap_or(self.bases.len()))
     }
 
+    /// Whether `other` is in this graph's frame: both laid out in order, with the same length,
+    /// coordinates, edges (each base's predecessors and successors, in order), copy of a zone
+    /// per base and copies. Their segments may be cut otherwise (REF's graph, not cut at X's
+    /// span, and a substitution's states), so a read's band over the two is equal only where
+    /// [`Kin::bands_alike`] says so.
+    fn frame_alike(&self, other: &Graph) -> bool {
+        self.topological
+            && other.topological
+            && self.len() == other.len()
+            && self.coord == other.coord
+            && self.pred_off == other.pred_off
+            && self.preds == other.preds
+            && self.succ_off == other.succ_off
+            && self.succs == other.succs
+            && self.copy_sets == other.copy_sets
+            && (0..self.len()).all(|v| self.segment_of(v).copy == other.segment_of(v).copy)
+    }
+
+    /// The reference stretch `[lo, hi)` base `v` stands for when [`Graph::in_reach`] asks
+    /// whether it meets a read's reach (`lo < trim.1 && hi > trim.0`): its coordinate's for a
+    /// reference base, its segment's span for an allele's.
+    fn reach_rule(&self, v: usize) -> (i64, i64) {
+        let seg = self.segment_of(v);
+        if seg.row.is_some() {
+            seg.span
+        } else {
+            (self.coord[v], self.coord[v] + 1)
+        }
+    }
+
     /// The rows the path through copy `copy` of a zone takes ([`Segment::copy`]).
     pub(crate) fn copy_set(&self, copy: u32) -> &[usize] {
         self.copy_sets.get(copy as usize).map_or(&[][..], |c| &c[..])
@@ -428,6 +458,84 @@ impl Graph {
         self.shifts.iter().filter(|&&(s, e, _)| s < hi + by && e > lo - by).map(|s| s.2).sum()
     }
 }
+
+/// A state's graph against the first earlier state of its frame ([`Graph::frame_alike`]), its
+/// root. Where a read's band over the two is equal ([`Kin::bands_alike`]), the state takes the
+/// root's band and the root's columns before the first base where their bases differ, and its
+/// check for copies off the band starts from an earlier check of the frame ([`decided_states`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kin {
+    /// The root's index among the site's states.
+    pub(crate) root: usize,
+    /// The first and last base whose base differs from the root's; None where none does.
+    bases: Option<(usize, usize)>,
+    /// The first and last base whose reach rule differs from the root's
+    /// ([`Graph::reach_rule`]); None where none does.
+    reach: Option<(usize, usize)>,
+}
+
+impl Kin {
+    /// `g` against the graph `root_graph` of the state at `root`: None where the two are not in
+    /// one frame.
+    pub(crate) fn of(root: usize, root_graph: &Graph, g: &Graph) -> Option<Kin> {
+        if !root_graph.frame_alike(g) {
+            return None;
+        }
+        let hull = |differs: &dyn Fn(usize) -> bool| Some(((0..g.len()).find(|&v| differs(v))?, (0..g.len()).rev().find(|&v| differs(v))?));
+        Some(Kin { root, bases: hull(&|v| g.bases[v] != root_graph.bases[v]), reach: hull(&|v| g.reach_rule(v) != root_graph.reach_rule(v)) })
+    }
+
+    /// The first base where the state's bases differ from the root's (`len` where none does).
+    fn first(&self, len: usize) -> usize {
+        self.bases.map_or(len, |(p, _)| p)
+    }
+
+    /// Whether a read's band over `g` (planned `plan`, [`bands`]) is its band over the root's
+    /// graph `rg` (planned `root_plan`), array for array: the same planned reach and
+    /// half-widths, the same bases in range, and each base whose reach rule differs in the
+    /// reach of both or of neither. The rest of the band is fixed by the frame.
+    fn bands_alike(&self, g: &Graph, rg: &Graph, plan: &Planned, root_plan: &Planned) -> bool {
+        let trim = plan.0;
+        plan == root_plan && g.range(trim) == rg.range(trim) && self.reach.is_none_or(|(a, b)| (a..=b).all(|v| g.in_reach(v, trim) == rg.in_reach(v, trim)))
+    }
+}
+
+/// The smallest stretch of bases holding both stretches (None for none).
+fn hull(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => Some((a0.min(b0), a1.max(b1))),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// A state's links to the earlier states of its site, for a read's programmes
+/// ([`decided_states`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Share {
+    /// An earlier state whose graph is laid out alike ([`Graph::layout_until`]) and the first
+    /// base where their bases differ.
+    pub(crate) layout: Option<(usize, usize)>,
+    /// The first earlier state of its frame ([`Kin`]).
+    pub(crate) kin: Option<Kin>,
+}
+
+/// Per state graph of a site (in order), its links ([`Share`]). The layout link: the first
+/// earlier state whose graph is laid out as this one's, among the states that have no layout
+/// link. The frame link: the first earlier state whose graph is in this one's frame, among the
+/// states that have no frame link (each frame's first state, its root).
+pub(crate) fn links(graphs: &[&Graph]) -> Vec<Share> {
+    let mut shares: Vec<Share> = Vec::with_capacity(graphs.len());
+    for k in 0..graphs.len() {
+        let layout = (0..k).filter(|&s| shares[s].layout.is_none()).find_map(|s| graphs[s].layout_until(graphs[k]).map(|p| (s, p)));
+        let kin = (0..k).filter(|&s| shares[s].kin.is_none()).find_map(|s| Kin::of(s, graphs[s], graphs[k]));
+        shares.push(Share { layout, kin });
+    }
+    shares
+}
+
+/// A read's reach in a graph and the half-widths of its two bands ([`bands`]).
+type Planned = ((i64, i64), [i64; 2]);
 
 /// Per graph base in the read's reach, the programme's rows (read bases consumed,
 /// `1..=n`) it holds: `[lo, hi]`, empty where `lo > hi`; and where each base's cells start
@@ -641,6 +749,8 @@ fn poison(ws: &mut Workspace) {
     ws.ends.iter_mut().chain(ws.interiors.iter_mut()).for_each(|c| *c = (g() as u32, g() as u32));
     ws.stack.iter_mut().for_each(|c| *c = (g() as u32, g() as u32, g() as u8));
     ws.snap = ((g() % 2_001) as i32 - 1_000, (0..g() % 8).map(|_| (g() as u32, g() as u32)).collect());
+    ws.copy_reach.iter_mut().for_each(|c| *c = g() % 2 == 0);
+    ws.copy_states.iter_mut().for_each(|c| *c = g());
     ws.cert.poison(g);
 }
 
@@ -648,8 +758,8 @@ impl Workspace {
     /// The bytes it holds on the heap (its capacities).
     fn heap_bytes(&self) -> usize {
         let words = self.a.capacity() + self.e.capacity() + self.f.capacity() + self.lead.capacity() + self.col.diag.capacity() + self.col.en.capacity() + self.marks.capacity();
-        let bytes = self.touched.capacity() + self.dir.capacity() + self.dpred.capacity() + self.epred.capacity();
-        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity()) * 8 + self.stack.capacity() * 12 + self.cert.heap_bytes()
+        let bytes = self.touched.capacity() + self.dir.capacity() + self.dpred.capacity() + self.epred.capacity() + self.copy_reach.capacity();
+        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity() + self.copy_states.capacity()) * 8 + self.stack.capacity() * 12 + self.cert.heap_bytes()
     }
 
     /// The programme's arrays, as cells.
@@ -697,6 +807,11 @@ pub(crate) struct Workspace {
     /// The programme's best total and ends as they stood before a base's column, kept for
     /// the states laid out alike that start from it ([`decided_states`]).
     snap: (i32, Vec<(u32, u32)>),
+    /// The last full check for copies off the band ([`Lanes::scan`]): whether each base of its
+    /// band is in the read's reach, and each base's lanes up to the copy it found; a check
+    /// started from another's ([`Lanes::scan_after`]) keeps its own lanes in the second.
+    copy_reach: Vec<bool>,
+    copy_states: Vec<u64>,
     touched: Vec<u8>,
     dir: Vec<u8>,
     dpred: Vec<u8>,
@@ -1441,79 +1556,159 @@ fn copy_off_band(read: &[u8], g: &Graph, band: &GraphBand) -> bool {
     }
 }
 
-/// [`copy_off_band`] with the three k-mers run at once, one 21-bit lane of a word each
-/// (Shift-And: a lane's bit j says the k-mer's first j + 1 bases end at the base; bit 20
-/// takes the shift out of bit 19 and is cleared, so no lane reaches the next). A base's
-/// lanes are its predecessors' in reach ORed, shifted a base, each lane's first bit set,
-/// and kept where its base matches; a lane's last bit at a base whose row past that k-mer
-/// the band does not hold is a copy off the band. The same bases and rows as one k-mer at
-/// a time.
+/// [`copy_off_band`] with the three k-mers run at once ([`Lanes`]).
 fn copy_off_band_lanes(read: &[u8], g: &Graph, band: &GraphBand) -> bool {
+    Lanes::of(read).is_some_and(|l| l.scan(g, band, &mut Vec::new(), &mut Vec::new()).is_some())
+}
+
+/// The read's side of [`copy_off_band`] with the three k-mers run at once, one 21-bit lane of a
+/// word each (Shift-And: a lane's bit j says the k-mer's first j + 1 bases end at the base; bit
+/// 20 takes the shift out of bit 19 and is cleared, so no lane reaches the next). A base's
+/// lanes are its predecessors' in reach ORed, shifted a base, each lane's first bit set, and
+/// kept where its base matches; a lane's last bit at a base whose row past that k-mer the band
+/// does not hold is a copy off the band. The same bases and rows as one k-mer at a time.
+struct Lanes {
+    /// Each lane's first bit.
+    firsts: u64,
+    /// Each lane's last bit (none for a lane left out), and all of them.
+    tops: [u64; 3],
+    top_any: u64,
+    /// Per base A, C, G, T, the bits of each lane whose k-mer holds it there.
+    pick: [u64; 4],
+    /// Each lane's row past its k-mer.
+    rows: [u32; 3],
+    /// Every bit of every lane but the one a shift takes out: a masked graph base matches them all.
+    lanes: u64,
+}
+
+impl Lanes {
     const LANE: u32 = 21;
-    let n = read.len();
-    if n < COPY_K {
-        return false;
-    }
-    let mut offsets = vec![0, (n - COPY_K) / 2, n - COPY_K];
-    offsets.dedup();
-    // per lane: its k-mer's row past its end, and its bits (none for a k-mer with a masked base)
-    let (mut firsts, mut tops, mut pick, mut rows) = (0u64, [0u64; 3], [0u64; 4], [u32::MAX; 3]);
-    let mut any = false;
-    for (l, &o) in offsets.iter().enumerate() {
-        let kmer = &read[o..o + COPY_K];
-        if kmer.contains(&WILD) {
-            continue;
+
+    /// The lanes of the read's k-mers at its start, middle and end (a k-mer with a masked base
+    /// left out); None where the read is shorter than a k-mer or every k-mer is left out.
+    fn of(read: &[u8]) -> Option<Lanes> {
+        let n = read.len();
+        if n < COPY_K {
+            return None;
         }
-        any = true;
-        let shift = LANE * l as u32;
-        firsts |= 1u64 << shift;
-        tops[l] = 1u64 << (shift + COPY_K as u32 - 1);
-        rows[l] = (o + COPY_K) as u32;
-        for (j, &b) in kmer.iter().enumerate() {
-            let c = match b {
-                b'A' => 0,
-                b'C' => 1,
-                b'G' => 2,
-                _ => 3,
-            };
-            pick[c] |= 1u64 << (shift + j as u32);
+        let mut offsets = vec![0, (n - COPY_K) / 2, n - COPY_K];
+        offsets.dedup();
+        let (mut firsts, mut tops, mut pick, mut rows) = (0u64, [0u64; 3], [0u64; 4], [u32::MAX; 3]);
+        let mut any = false;
+        for (l, &o) in offsets.iter().enumerate() {
+            let kmer = &read[o..o + COPY_K];
+            if kmer.contains(&WILD) {
+                continue;
+            }
+            any = true;
+            let shift = Self::LANE * l as u32;
+            firsts |= 1u64 << shift;
+            tops[l] = 1u64 << (shift + COPY_K as u32 - 1);
+            rows[l] = (o + COPY_K) as u32;
+            for (j, &b) in kmer.iter().enumerate() {
+                let c = match b {
+                    b'A' => 0,
+                    b'C' => 1,
+                    b'G' => 2,
+                    _ => 3,
+                };
+                pick[c] |= 1u64 << (shift + j as u32);
+            }
         }
+        any.then(|| Lanes { firsts, tops, top_any: tops[0] | tops[1] | tops[2], pick, rows, lanes: firsts * ((1u64 << COPY_K) - 1) })
     }
-    if !any {
-        return false;
-    }
-    // a masked graph base matches every base of every lane
-    let lanes = firsts * ((1u64 << COPY_K) - 1);
-    let top_any = tops[0] | tops[1] | tops[2];
-    let mut state = vec![0u64; band.v1 - band.v0];
-    let reach: Vec<bool> = (band.v0..band.v1).map(|v| band.reached(g, v)).collect();
-    for v in band.v0..band.v1 {
-        let k = v - band.v0;
-        if !reach[k] {
-            state[k] = 0;
-            continue;
-        }
+
+    /// Base `v`'s lanes from its predecessors' (`state_of`, read for those in the band and in
+    /// the read's reach `reach`, by base from the band's first).
+    #[inline]
+    fn state(&self, g: &Graph, band: &GraphBand, reach: &[bool], v: usize, state_of: impl Fn(usize) -> u64) -> u64 {
         let mut from = 0u64;
         for &u in g.preds(v) {
             let u = u as usize;
             if u >= band.v0 && u < band.v1 && reach[u - band.v0] {
-                from |= state[u - band.v0];
+                from |= state_of(u);
             }
         }
         let mask = match g.bases[v] {
-            b'A' => pick[0],
-            b'C' => pick[1],
-            b'G' => pick[2],
-            b'T' => pick[3],
-            _ => lanes,
+            b'A' => self.pick[0],
+            b'C' => self.pick[1],
+            b'G' => self.pick[2],
+            b'T' => self.pick[3],
+            _ => self.lanes,
         };
-        let st = ((from << 1) | firsts) & mask & lanes;
-        state[k] = st;
-        if st & top_any != 0 && (0..3).any(|l| st & tops[l] != 0 && !band.holds(v, rows[l])) {
+        ((from << 1) | self.firsts) & mask & self.lanes
+    }
+
+    /// Whether lanes `st` at base `v` end a k-mer whose next row the band does not hold there.
+    #[inline]
+    fn off_band(&self, band: &GraphBand, v: usize, st: u64) -> bool {
+        st & self.top_any != 0 && (0..3).any(|l| st & self.tops[l] != 0 && !band.holds(v, self.rows[l]))
+    }
+
+    /// The check over the band of `g`: `reach` holds whether each base is in the read's reach,
+    /// and `state` each base's lanes up to the copy found (0 out of reach). The base of the
+    /// first copy off the band, if any.
+    fn scan(&self, g: &Graph, band: &GraphBand, reach: &mut Vec<bool>, state: &mut Vec<u64>) -> Option<usize> {
+        reach.clear();
+        reach.extend((band.v0..band.v1).map(|v| band.reached(g, v)));
+        state.clear();
+        state.resize(band.v1 - band.v0, 0);
+        for v in band.v0..band.v1 {
+            let k = v - band.v0;
+            if !reach[k] {
+                continue;
+            }
+            let st = self.state(g, band, reach, v, |u| state[u - band.v0]);
+            state[k] = st;
+            if self.off_band(band, v, st) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    /// [`Lanes::scan`]'s answer for `g`, from a check over the same band of a graph of `g`'s
+    /// frame ([`Graph::frame_alike`]) whose bases are `g`'s outside the stretch `seeds` (None
+    /// where they are `g`'s throughout): `reach` and `prev` hold that check's reach and lanes,
+    /// and `prev_hit` the copy it found. The lanes before the stretch are `prev`'s, so a copy
+    /// found there is `g`'s; from the stretch on they are computed (in `own`). Where `prev`
+    /// found no copy, past the stretch and past every successor of a base whose lanes differ
+    /// from `prev`'s, every base's lanes are `prev`'s (a base's lanes are its predecessors' and
+    /// its own base's), so no copy lies past it.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_after(&self, g: &Graph, band: &GraphBand, reach: &[bool], prev: &[u64], prev_hit: Option<usize>, seeds: Option<(usize, usize)>, own: &mut Vec<u64>) -> bool {
+        let Some((d0, d1)) = seeds.map(|(a, b)| (a.max(band.v0), b.min(band.v1.max(1) - 1))).filter(|&(a, b)| a <= b && a < band.v1) else {
+            return prev_hit.is_some();
+        };
+        if prev_hit.is_some_and(|h| h < d0) {
             return true;
         }
+        let whole = prev_hit.is_none();
+        own.clear();
+        own.resize(band.v1 - d0, 0);
+        // the last base whose lanes may differ from `prev`'s
+        let mut far = d1;
+        for v in d0..band.v1 {
+            if whole && v > far {
+                #[cfg(test)]
+                tally(&COPY_STOPPED);
+                return false;
+            }
+            let k = v - band.v0;
+            if !reach[k] {
+                continue;
+            }
+            let st = self.state(g, band, reach, v, |u| if u >= d0 { own[u - d0] } else { prev[u - band.v0] });
+            own[v - d0] = st;
+            if self.off_band(band, v, st) {
+                return true;
+            }
+            if whole && st != prev[k] {
+                far = far.max(g.succs(v).iter().max().map_or(0, |&w| w as usize));
+            }
+        }
+        false
     }
-    false
 }
 
 /// [`copy_off_band`] one k-mer at a time, as first written (and for a graph not laid out
@@ -1684,6 +1879,23 @@ thread_local! {
     /// the narrow bands the rule sent to the programme.
     pub(crate) static WIDE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static WIDE_SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the bands a state took from its frame's root ([`Kin`]); the root's columns a
+    /// state took only before an earlier base than its own first difference (for a state laid
+    /// out as it); the columns a state took from one that took columns itself; the columns
+    /// refused because that one started its run past them; the copy checks started from an
+    /// earlier one ([`Lanes::scan_after`]), and those of them that stopped before the band's end.
+    pub(crate) static KIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static KIN_LOWERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHAIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHAIN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COPY_AFTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests only: one more in a counter.
+#[cfg(test)]
+fn tally(c: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
+    c.with(|c| c.set(c.get() + 1));
 }
 
 /// Tests only: `f` run with the certificate off (every band by the programme).
@@ -1775,12 +1987,16 @@ fn certified<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, band: &GraphBand
 /// [`decided`] for each of a site's state graphs at once (`graphs[k]`, its workspace
 /// `wss[k]`, which keeps its deciding run for [`kept_path`]): every state's narrow band,
 /// then the wider band of those it did not decide, then the full programme of the rest. A
-/// graph laid out as an earlier one (`shares[k] = Some((s, p))`: state `s`'s graph, its
-/// bases the same before base `p`, [`Graph::layout_until`]) takes the columns before the
-/// first such base from state `s`'s run over the same band at that step, where `s` ran it
-/// (the same band: bands are fixed by the layout). Each state's score and band are its
-/// [`decided`]'s.
-pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&Graph], shares: &[Option<(usize, usize)>], wss: &mut [Workspace]) -> Vec<(i32, Option<i64>)> {
+/// graph laid out as an earlier one (`shares[k].layout = Some((s, p))`: state `s`'s graph, its
+/// bases the same before base `p`, [`Graph::layout_until`]) takes state `s`'s band at that
+/// step and the columns before that base from `s`'s run over it, where `s` runs it (the same
+/// band: bands are fixed by the layout). Where `s` does not run it, or the graph is laid out
+/// as no earlier one, a graph of an earlier one's frame (`shares[k].kin`, its root) takes the
+/// root's band and columns the same way where the read's band over the two is equal
+/// ([`Kin::bands_alike`]). A state whose band an earlier state of its frame checked in full for
+/// copies off the band starts its check from that one ([`Lanes::scan_after`]). Each state's
+/// score and band are its [`decided`]'s.
+pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&Graph], shares: &[Share], wss: &mut [Workspace]) -> Vec<(i32, Option<i64>)> {
     let k = graphs.len();
     let mut out: Vec<Option<(i32, Option<i64>)>> = vec![None; k];
     for ws in wss.iter_mut() {
@@ -1792,24 +2008,54 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
     if read.seq.is_empty() {
         return vec![(0, None); k];
     }
-    let planned: Vec<((i64, i64), [i64; 2])> = graphs.iter().map(|g| bands(g, read)).collect();
-    // per state, whether the programme ran at this step (its arrays hold this step's band)
+    let planned: Vec<Planned> = graphs.iter().map(|g| bands(g, read)).collect();
+    // per state of a frame, whether the read's band over it is its root's (asked once, where needed)
+    let mut alike: Vec<Option<bool>> = vec![None; k];
+    // per state, its frame's root (itself for a root) and the stretch its bases differ from the root's in
+    let root = |i: usize| shares[i].kin.map_or(i, |kin| kin.root);
+    let differs = |i: usize| shares[i].kin.and_then(|kin| kin.bases);
+    let lanes = Lanes::of(read.seq);
+    // per state, whether the programme ran at this step (its arrays hold this step's band),
+    // and the base its run started from
     let mut filled = vec![false; k];
+    let mut began = vec![0usize; k];
     for step in (if read.full { 2 } else { 0 })..3 {
         filled.fill(false);
         // a state that skips its bands runs the full programme alone
         let runs: Vec<bool> = out.iter().enumerate().map(|(i, o)| o.is_none() && !(step < 2 && skips_bands(graphs[i], read))).collect();
-        // this step's band per state; a state laid out as the one it shares from has its band
+        // this step's band per state; a state that takes another's band has that band
         let mut stepped: Vec<Option<std::rc::Rc<GraphBand>>> = vec![None; k];
-        // a state shares at this step from one that runs it too; that state keeps its total
-        // and ends before the first base any of them takes over
-        let from: Vec<Option<usize>> = (0..k).map(|i| shares[i].filter(|&(s, _)| runs[i] && runs[s]).map(|(s, _)| s)).collect();
-        let mut snap_at: Vec<Option<usize>> = vec![None; k];
-        for i in 0..k {
-            if let (Some(s), Some((_, p))) = (from[i], shares[i]) {
-                snap_at[s] = Some(snap_at[s].map_or(p, |q: usize| q.min(p)));
-            }
+        // a state takes at this step from one that runs it too (the state laid out alike, else
+        // its frame's root where their bands are equal), and from the first base where their
+        // bases differ; that state keeps its total and ends before the first base any of them
+        // takes over. A state that takes from its root takes no further than the first base the
+        // states laid out as it take over from it (their bases the same as its own before that
+        // base, its own the same as the root's): it keeps its total and ends from where it starts
+        let mut from: Vec<Option<(usize, usize)>> = vec![None; k];
+        for i in (0..k).filter(|&i| runs[i]) {
+            from[i] = shares[i].layout.filter(|&(s, _)| runs[s]).or_else(|| {
+                let kin = shares[i].kin.filter(|kin| runs[kin.root])?;
+                let ok = *alike[i].get_or_insert_with(|| kin.bands_alike(graphs[i], graphs[kin.root], &planned[i], &planned[kin.root]));
+                #[cfg(test)]
+                if ok {
+                    tally(&KIN_TAKEN);
+                }
+                let laid = (i + 1..k).filter_map(|j| shares[j].layout.filter(|&(s, _)| s == i && runs[j]).map(|(_, p)| p));
+                let p = laid.fold(kin.first(graphs[i].len()), usize::min);
+                #[cfg(test)]
+                if ok && p < kin.first(graphs[i].len()) {
+                    tally(&KIN_LOWERED);
+                }
+                ok.then_some((kin.root, p))
+            });
         }
+        let mut snap_at: Vec<Option<usize>> = vec![None; k];
+        for &(s, p) in from.iter().flatten() {
+            snap_at[s] = Some(snap_at[s].map_or(p, |q: usize| q.min(p)));
+        }
+        // per state, the band it checked in full for copies off the band at this step and the
+        // copy it found ([`Lanes::scan`]: its workspace keeps the check's reach and lanes)
+        let mut checked: Vec<Option<(std::rc::Rc<GraphBand>, Option<usize>)>> = vec![None; k];
         for i in 0..k {
             if !runs[i] {
                 continue;
@@ -1817,7 +2063,7 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
             let g = graphs[i];
             let (trim, halves) = planned[i];
             let half = (step < 2).then(|| halves[step]);
-            let band = match from[i].and_then(|s| stepped[s].clone()) {
+            let band = match from[i].and_then(|(s, _)| stepped[s].clone()) {
                 Some(b) => b,
                 None => std::rc::Rc::new(GraphBand::reading(g, read, half, trim)),
             };
@@ -1840,8 +2086,18 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
                     Certified::Open => {}
                 }
             }
-            // columns are taken over only from a state whose programme ran at this step
-            let start = from[i].filter(|&s| filled[s]).map(|s| (&head[s], snap_at[s].unwrap_or(0)));
+            // columns are taken over only from a state whose programme ran at this step and kept
+            // its total and ends where they are taken from: a state that took columns itself
+            // started its run at a base, and keeps them only from that base on
+            let start = from[i]
+                .map(|(s, _)| s)
+                .filter(|&s| filled[s] && snap_at[s].is_some_and(|q| q.clamp(band.v0, band.v1) >= began[s]))
+                .map(|s| (&head[s], snap_at[s].unwrap_or(0)));
+            #[cfg(test)]
+            if from[i].is_some_and(|(s, _)| filled[s] && began[s] > band.v0) {
+                tally(if start.is_some() { &CHAIN_TAKEN } else { &CHAIN_HELD });
+            }
+            began[i] = start.map_or(band.v0, |(_, q)| q.clamp(band.v0, band.v1));
             let r = if !g.topological {
                 if step < 2 {
                     run_reference::<M, true, false>(m, read.seq, g, &band, ws)
@@ -1856,7 +2112,32 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
                 0 | 1 => {
                     let floor = floor_for([BAND_SLACK, WIDE_SLACK][step], read);
                     let clipped = if g.topological { r.score >= floor && touches_edge(m, read.seq, g, &band, ws) } else { r.clipped };
-                    !clipped && r.score >= floor && (r.score == 0 || !copy_off_band(read.seq, g, &band))
+                    !clipped
+                        && r.score >= floor
+                        && (r.score == 0 || {
+                            let off = match &lanes {
+                                _ if !g.topological => copy_off_band(read.seq, g, &band),
+                                None => false,
+                                Some(l) => {
+                                    // an earlier state of the frame that checked this band in full
+                                    let prev = (0..i).rev().find(|&j| root(j) == root(i) && checked[j].as_ref().is_some_and(|(b, _)| std::rc::Rc::ptr_eq(b, &band)));
+                                    match prev {
+                                        Some(j) => {
+                                            #[cfg(test)]
+                                            tally(&COPY_AFTER);
+                                            let hit = checked[j].as_ref().and_then(|c| c.1);
+                                            l.scan_after(g, &band, &head[j].copy_reach, &head[j].copy_states, hit, hull(differs(i), differs(j)), &mut ws.copy_states)
+                                        }
+                                        None => {
+                                            let hit = l.scan(g, &band, &mut ws.copy_reach, &mut ws.copy_states);
+                                            checked[i] = Some((band.clone(), hit));
+                                            hit.is_some()
+                                        }
+                                    }
+                                }
+                            };
+                            !off
+                        })
                 }
                 _ => true,
             };
@@ -2243,7 +2524,7 @@ pub(crate) mod tests {
         let read = ReadView::new(&c[250..350], &[30; 100], 250, &[Cigar::Match(100)], (0, 100), 20).unwrap();
         let gr = s.graph_read(&read);
         let graphs: Vec<&Graph> = s.graphs.iter().map(|g| &g.graph).collect();
-        let shares: Vec<Option<(usize, usize)>> = s.graphs.iter().map(|g| g.share).collect();
+        let shares: Vec<Share> = s.graphs.iter().map(|g| g.share).collect();
         with_workspaces(graphs.len(), |wss| decided_states(&ShortReads, &gr, &graphs, &shares, wss));
         let (arrays, bands) = POOL.with(|p| {
             let pool = p.borrow();
@@ -2261,6 +2542,46 @@ pub(crate) mod tests {
         });
         assert!(bands > 0, "the workspaces keep their bands");
         assert_eq!(pool_bytes(), arrays + bands, "the work space counted, against the arrays and bands the pool holds");
+    }
+
+    #[test]
+    fn a_substitutions_state_takes_refs_band_at_a_site_the_judge_builds() {
+        // a site the judge builds for an SNV: X's graph is in the frame of REF's (which is not
+        // cut at X's span), so a read over X takes REF's band and the columns before X's base,
+        // and each state decides as it does alone
+        use super::super::haplotypes::tests::{random_seq, site};
+        use super::super::haplotypes::{ReadView, Row};
+        use rust_htslib::bam::record::Cigar;
+        let c = random_seq(600, 51);
+        let x = Row::new(300, &c[300..301], if c[300] == b'A' { b"C" } else { b"A" });
+        let s = site(&c, &x, &[], 100);
+        assert_eq!(s.graphs[1].share.kin.map(|k| k.root), Some(0), "X's frame root is REF's graph");
+        assert_eq!(s.graphs[1].share.layout, None, "X's graph is not laid out as REF's");
+        let read = ReadView::new(&c[250..350], &[30; 100], 250, &[Cigar::Match(100)], (0, 100), 20).unwrap();
+        let gr = s.graph_read(&read);
+        let graphs: Vec<&Graph> = s.graphs.iter().map(|g| &g.graph).collect();
+        let shares: Vec<Share> = s.graphs.iter().map(|g| g.share).collect();
+        let taken = KIN_TAKEN.with(std::cell::Cell::get);
+        // the band each state decided on (its workspace keeps it), and whether REF and X keep
+        // the same band itself: an equal band built again would pass every other check here
+        let (all, one_band) = with_workspaces(graphs.len(), |wss| {
+            let all = decided_states(&ShortReads, &gr, &graphs, &shares, wss);
+            let kept = |ws: &Workspace| ws.last.as_ref().map(|(b, _)| std::rc::Rc::clone(b));
+            let one = matches!((kept(&wss[0]), kept(&wss[1])), (Some(a), Some(b)) if std::rc::Rc::ptr_eq(&a, &b));
+            (all, one)
+        });
+        assert!(KIN_TAKEN.with(std::cell::Cell::get) > taken, "X's band over the read is REF's");
+        assert_eq!(all[0].1, all[1].1, "REF and X decide on the same step's band");
+        assert!(one_band, "X decides on REF's band itself, not on an equal band built again");
+        for (k, g) in graphs.iter().enumerate() {
+            let mut ws = Workspace::default();
+            assert_eq!(all[k], decided(&ShortReads, &gr, g, &mut ws), "state {k}");
+        }
+    }
+
+    /// Links of states laid out alike alone (no frame links), as [`decided_states`] takes them.
+    fn laid_out(layouts: &[Option<(usize, usize)>]) -> Vec<Share> {
+        layouts.iter().map(|&layout| Share { layout, kin: None }).collect()
     }
 
     fn linear(seq: &[u8]) -> Graph {
@@ -2688,7 +3009,7 @@ pub(crate) mod tests {
             let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift: 0, full: false, long: true, lies_in: None };
             let refs: Vec<&Graph> = graphs.iter().collect();
             let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
-            let all = decided_states(&ShortReads, &gr, &refs, &shares, &mut wss);
+            let all = decided_states(&ShortReads, &gr, &refs, &laid_out(&shares), &mut wss);
             for (k, g) in graphs.iter().enumerate() {
                 let mut ws = Workspace::default();
                 let one = decided(&ShortReads, &gr, g, &mut ws);
@@ -2698,6 +3019,300 @@ pub(crate) mod tests {
             }
         }
         assert!(shared > 1500, "the cases share layouts ({shared})");
+    }
+
+    /// A frame index where a segment starts or ends, and the segment's id.
+    type Cut = (i64, usize);
+
+    /// A read from [`frame_read`]: its bases, their positions, whether it runs the full
+    /// programme alone, and the zone copies it is held to.
+    type FrameRead = (Vec<u8>, Vec<i64>, bool, Option<(Vec<usize>, Vec<usize>)>);
+
+    /// A made-up site's state graphs on one frame: a reference of 30 to `max_len` bases (a
+    /// repeat now and then, a few bases masked) on one exon, or (`spliced`) on two to four exons
+    /// joined where the coordinates jump by an intron of 60 to 5,059 bases (a spliced frame on
+    /// the genome's coordinates; on its own coordinates a spliced frame is a one-exon frame);
+    /// context rows inside the exons (substitutions, deletions, insertions, overlapping one
+    /// another, now and then one insertion longer than the band's slack), now and then a zone
+    /// laid as two copies; and at one place inside an exon REF's bases and one to three states
+    /// spelling 1-4 bases there (now and then one changing the length; now and then the states
+    /// after the first at places of their own near it). REF's graph is cut only where the
+    /// context rows' spans start and end; each state's also at its own span, and leaves out the
+    /// context rows that meet it (now and then one does, which REF's graph holds).
+    fn random_frames(st: &mut u64, max_len: u64, spliced: bool) -> Vec<Graph> {
+        let len = 30 + roll(st, max_len - 29) as i64;
+        let unit: Vec<u8> = (0..1 + roll(st, 4)).map(|_| base(st)).collect();
+        let repeat = roll(st, 3) == 0;
+        let reference: Vec<u8> = (0..len).map(|i| if repeat { unit[i as usize % unit.len()] } else { base(st) }).collect();
+        // the exons' first bases (frame indices) and how far each one's coordinates jump
+        let mut starts: Vec<i64> = vec![0];
+        if spliced {
+            for _ in 0..1 + roll(st, 3) {
+                starts.push(5 + roll(st, len as u64 - 10) as i64);
+            }
+            starts.sort_unstable();
+            starts.dedup();
+        }
+        let mut jump = vec![0i64; starts.len()];
+        for e in 1..starts.len() {
+            jump[e] = jump[e - 1] + 60 + roll(st, 5000) as i64;
+        }
+        let exon = |f: i64| starts.partition_point(|&s| s <= f) - 1;
+        let end_of = |f: i64| starts.get(exon(f) + 1).copied().unwrap_or(len);
+        let span_of = |a: i64, z: i64| (a + jump[exon(a)], a + jump[exon(a)] + (z - a));
+        // the site's place, and the context rows (away from it, or now and then meeting it)
+        let x = 1 + roll(st, len as u64 - 2) as i64;
+        let w = (1 + roll(st, 4) as i64).min(end_of(x) - x);
+        let meets = |s: i64, e: i64| s < x + w && e > x;
+        let near = roll(st, 6) == 0;
+        let mut rows: Vec<(i64, i64, Vec<u8>)> = Vec::new();
+        for n in 0..roll(st, 7) {
+            let s = roll(st, len as u64) as i64;
+            let e = (s + 1 + roll(st, 3) as i64).min(end_of(s));
+            // now and then an insertion longer than the band's slack (a read past the window
+            // its band widens for runs the full programme alone, [`skips_bands`])
+            let long = if n == 0 && roll(st, 3) == 0 { e - s + BAND_SLACK + 1 + roll(st, 24) as i64 } else { roll(st, 6) as i64 };
+            if near || !meets(s, e) {
+                rows.push((s, e, (0..long).map(|_| base(st)).collect()));
+            }
+        }
+        // a zone of two copies (the reference's bases, and a row's), clear of the rest
+        let zone = (roll(st, 4) == 0)
+            .then(|| {
+                let z0 = roll(st, len as u64 - 1) as i64;
+                let z1 = (z0 + 1 + roll(st, 3) as i64).min(end_of(z0));
+                let clear = !meets(z0, z1) && rows.iter().all(|r| r.1 <= z0 || r.0 >= z1);
+                clear.then(|| (z0, z1, (z0..z1).map(|_| base(st)).collect::<Vec<u8>>()))
+            })
+            .flatten();
+        // a state: its bases, and the place it spells them at
+        let build = |state: Option<(&Vec<u8>, i64, i64)>| -> Graph {
+            let ctx: Vec<_> = rows.iter().enumerate().filter(|(_, r)| state.is_none_or(|(_, xs, ws)| !(r.0 < xs + ws && r.1 > xs))).collect();
+            let mut cuts: Vec<i64> = vec![0, len];
+            cuts.extend(&starts);
+            for (_, r) in &ctx {
+                cuts.extend([r.0, r.1]);
+            }
+            if let Some((_, xs, ws)) = state {
+                cuts.extend([xs, xs + ws]);
+            }
+            if let Some((z0, z1, _)) = &zone {
+                cuts.extend([*z0, *z1]);
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            let mut b = GraphBuilder::default();
+            let (mut starting, mut ending): (Vec<Cut>, Vec<Cut>) = (Vec::new(), Vec::new());
+            for c in cuts.windows(2) {
+                let (a, z) = (c[0], c[1]);
+                let bases = reference[a as usize..z as usize].to_vec();
+                let ids = match (state, &zone) {
+                    (Some((alt, xs, _)), _) if a == xs => vec![b.segment(Some(0), span_of(a, z), alt.clone())],
+                    (_, Some((z0, _, alt))) if a == *z0 => {
+                        let (c0, c1) = (b.copy(vec![]), b.copy(vec![99]));
+                        vec![b.segment_in(None, span_of(a, z), bases, c0), b.segment_in(Some(99), span_of(a, z), alt.clone(), c1)]
+                    }
+                    _ => vec![b.segment(None, span_of(a, z), bases)],
+                };
+                for id in ids {
+                    starting.push((a, id));
+                    ending.push((z, id));
+                }
+            }
+            for (r, (s, e, alt)) in ctx {
+                let id = b.segment(Some(r + 1), span_of(*s, *e), alt.clone());
+                starting.push((*s, id));
+                ending.push((*e, id));
+            }
+            for &(p, from) in &ending {
+                for &(q, to) in &starting {
+                    if p == q && p < len && from != to {
+                        b.edge(from, to);
+                    }
+                }
+            }
+            b.finish()
+        };
+        // now and then the states after the first spell their bases at places of their own near
+        // the site's (states of one frame not laid out alike), kept clear of the zone
+        let apart = roll(st, 4) == 0;
+        let mut graphs = vec![build(None)];
+        for n in 0..1 + roll(st, 3) {
+            let (mut xs, mut ws) = (x, w);
+            if apart && n > 0 {
+                xs = (x + roll(st, 5) as i64 - 2).clamp(1, len - 2);
+                ws = (1 + roll(st, 4) as i64).min(end_of(xs) - xs);
+                if zone.as_ref().is_some_and(|z| xs < z.1 && xs + ws > z.0) {
+                    (xs, ws) = (x, w);
+                }
+            }
+            let wl = if roll(st, 8) == 0 { (ws + roll(st, 3) as i64 - 1).max(0) } else { ws };
+            let alt: Vec<u8> = (0..wl).map(|_| base(st)).collect();
+            graphs.push(build(Some((&alt, xs, ws))));
+        }
+        graphs
+    }
+
+    /// A read from one of `graphs` ([`random_read_of`]), as the judge scores it: now and then
+    /// shifted off its placement, run on the full programme alone, or held to a zone's copies.
+    fn frame_read(graphs: &[Graph], st: &mut u64) -> FrameRead {
+        let (read, rp) = random_read_of(&graphs[roll(st, graphs.len() as u64) as usize], st, 120);
+        let shift = if roll(st, 4) == 0 { roll(st, 40) as i64 - 20 } else { 0 };
+        let rp: Vec<i64> = rp.iter().map(|p| p + shift).collect();
+        let lies_in = match roll(st, 6) {
+            0 => Some((vec![99], vec![])),
+            1 => Some((vec![], vec![99])),
+            _ => None,
+        };
+        (read, rp, roll(st, 12) == 0, lies_in)
+    }
+
+    #[test]
+    fn a_states_band_is_its_frame_roots_wherever_it_takes_it() {
+        // REF's graph (not cut at the states' place) beside states spelling bases there, on
+        // plain and spliced frames: wherever a state may take its root's band, the band it
+        // would build itself is equal on every field, and every base's reach is equal
+        let mut st = 0x5eed_0f4a_3e00_0001u64;
+        let (mut linked, mut alike, mut spliced) = (0, 0, 0);
+        for case in 0..4000u64 {
+            let graphs = random_frames(&mut st, 160, case % 2 == 1);
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let shares = links(&refs);
+            let (read, rp, _, lies_in) = frame_read(&graphs, &mut st);
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full: false, long: true, lies_in };
+            for (k, share) in shares.iter().enumerate() {
+                let Some(kin) = share.kin else { continue };
+                linked += 1;
+                let (g, rg) = (&graphs[k], &graphs[kin.root]);
+                let (plan, root_plan) = (bands(g, &gr), bands(rg, &gr));
+                if !kin.bands_alike(g, rg, &plan, &root_plan) {
+                    continue;
+                }
+                alike += 1;
+                spliced += usize::from(case % 2 == 1 && rp.windows(2).any(|p| p[1] - p[0] > 50));
+                for half in [Some(plan.1[0]), Some(plan.1[1]), None] {
+                    let (own, roots) = (GraphBand::reading(g, &gr, half, plan.0), GraphBand::reading(rg, &gr, half, plan.0));
+                    assert_eq!(
+                        (own.v0, own.v1, &own.lo, &own.hi, &own.off, own.cells, own.trim, &own.barred),
+                        (roots.v0, roots.v1, &roots.lo, &roots.hi, &roots.off, roots.cells, roots.trim, &roots.barred),
+                        "case {case} state {k} half {half:?}: the band"
+                    );
+                    for v in 0..g.len() {
+                        let reached = own.reached(g, v);
+                        assert_eq!((roots.reached(g, v), roots.reached(rg, v)), (reached, reached), "case {case} state {k} half {half:?} base {v}: reach");
+                    }
+                }
+            }
+        }
+        assert!(linked > 4000 && alike > 3000 && spliced > 300, "the cases link frames ({linked}), take the root's band ({alike}), across a junction ({spliced})");
+    }
+
+    #[test]
+    fn a_sites_states_decide_alike_with_their_frame_roots_band_first_columns_and_copy_check() {
+        // each state's score, band, path and steps as it decides alone, with the frame links
+        // and with today's links alone, on plain and spliced frames, the arrays poisoned now
+        // and then, the certificate on every narrow band now and then (the shift rule off)
+        let mut st = 0x0dec_1ded_5a3e_0003u64;
+        let counters = [&KIN_TAKEN, &CHAIN_TAKEN, &CHAIN_HELD, &COPY_AFTER, &COPY_STOPPED, &CERT_DECIDED, &KIN_LOWERED];
+        let before: Vec<usize> = counters.iter().map(|c| c.with(std::cell::Cell::get)).collect();
+        let (mut skipping, mut apart) = (0, 0);
+        for case in 0..4000u64 {
+            let graphs = random_frames(&mut st, 200, case % 2 == 1);
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let shares = links(&refs);
+            let layouts: Vec<Option<(usize, usize)>> = shares.iter().map(|s| s.layout).collect();
+            let (read, rp, full, lies_in) = frame_read(&graphs, &mut st);
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full, long: true, lies_in };
+            skipping += usize::from(!full && graphs.iter().any(|g| skips_bands(g, &gr)));
+            apart += usize::from(shares.iter().filter(|s| s.kin.is_some() && s.layout.is_none()).count() > 1);
+            let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            let mut wss0: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            WIDE_OFF.with(|w| w.set(case % 4 == 1));
+            if case % 3 == 0 {
+                POISON.with(|p| p.set((case + 1, 0)));
+            }
+            let all = decided_states(&ShortReads, &gr, &refs, &shares, &mut wss);
+            let laid = decided_states(&ShortReads, &gr, &refs, &laid_out(&layouts), &mut wss0);
+            POISON.with(|p| p.set((0, 0)));
+            for (k, g) in graphs.iter().enumerate() {
+                let mut ws = Workspace::default();
+                let one = decided(&ShortReads, &gr, g, &mut ws);
+                assert_eq!((all[k], laid[k]), (one, one), "case {case} state {k}: score and band");
+                let (p0, s0) = kept_path_steps(&ShortReads, &gr, g, one.1, &ws);
+                let (p1, s1) = kept_path_steps(&ShortReads, &gr, g, all[k].1, &wss[k]);
+                assert_eq!((p0.score, &p0.rows, p0.copy, p0.reach, &s0), (p1.score, &p1.rows, p1.copy, p1.reach, &s1), "case {case} state {k}: path and steps");
+            }
+            WIDE_OFF.with(|w| w.set(false));
+        }
+        let seen: Vec<usize> = counters.iter().zip(&before).map(|(c, b)| c.with(std::cell::Cell::get) - b).collect();
+        assert!(
+            seen[0] > 2000 && seen[1] > 300 && seen[3] > 500 && seen[4] > 300 && seen[5] > 300 && seen[6] > 100 && skipping > 50 && apart > 200,
+            "the cases take the root's band, chained columns, a check from another, stopped early, the certificate decides, the root's columns only before a taker's base, a read runs the full programme alone, states of one frame not laid out alike ({seen:?}, {skipping}, {apart})"
+        );
+        // a state that takes its root's columns starts no later than the states laid out as it
+        // take over from it (seen[6] times before its own first difference), so none of them is
+        // refused its columns
+        assert_eq!(seen[2], 0, "columns refused");
+    }
+
+    #[test]
+    fn a_copy_check_from_an_earlier_states_check_is_the_full_check() {
+        // two graphs of one frame over one band (the same bases in reach): the check from the
+        // other's lanes is the full check, whether the other found a copy before the first base
+        // where their bases differ, at or past it, or none, and with no such base in the band;
+        // the band as the judge builds it for the read (a zone's copies barred where the read is
+        // held to the other), its reach now and then cut close to the read
+        let mut st = 0x7777_5eed_c0b1_0002u64;
+        let mut seen = [0usize; 7];
+        for case in 0..6000u64 {
+            let graphs = random_frames(&mut st, 220, case % 2 == 1);
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let shares = links(&refs);
+            let (mut read, rp, _, lies_in) = frame_read(&graphs, &mut st);
+            if roll(&mut st, 3) == 0 && read.len() > 25 {
+                let k = roll(&mut st, read.len() as u64) as usize;
+                read[k] = WILD;
+            }
+            let Some(l) = Lanes::of(&read) else { continue };
+            let half = Some(roll(&mut st, 20) as i64);
+            let by = if roll(&mut st, 2) == 0 { roll(&mut st, 30) as i64 } else { 150 };
+            let trim = (rp[0] - by, rp[rp.len() - 1] + by);
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full: false, long: true, lies_in };
+            let root = |i: usize| shares[i].kin.map_or(i, |kin| kin.root);
+            let differs = |i: usize| shares[i].kin.and_then(|kin| kin.bases);
+            for j in 0..graphs.len() {
+                let band = GraphBand::reading(&graphs[j], &gr, half, trim);
+                let barring = band.barred.iter().any(|&b| b);
+                let cut = (band.v0..band.v1).any(|v| !band.reached(&graphs[j], v));
+                let (mut reach, mut states) = (Vec::new(), Vec::new());
+                let hit = l.scan(&graphs[j], &band, &mut reach, &mut states);
+                for i in (0..graphs.len()).filter(|&i| i != j && root(i) == root(j)) {
+                    let g = &graphs[i];
+                    if (band.v0..band.v1).any(|v| band.reached(g, v) != reach[v - band.v0]) {
+                        continue;
+                    }
+                    let seeds = hull(differs(i), differs(j));
+                    let first = seeds.map(|(a, b)| (a.max(band.v0), b.min(band.v1.max(1) - 1))).filter(|&(a, b)| a <= b && a < band.v1).map(|(a, _)| a);
+                    seen[match (first, hit) {
+                        (None, _) => 0,
+                        (Some(_), None) => 1,
+                        (Some(d), Some(h)) if h < d => 2,
+                        _ => 3,
+                    }] += 1;
+                    let want = copy_off_band_lanes(&read, g, &band);
+                    assert_eq!(want, copy_off_band_reference(&read, g, &band), "case {case}: the two full checks");
+                    let mut own = vec![u64::MAX; 7];
+                    assert_eq!(l.scan_after(g, &band, &reach, &states, hit, seeds, &mut own), want, "case {case} state {i} from {j}: the check");
+                    seen[4] += usize::from(want);
+                    seen[5] += usize::from(barring);
+                    seen[6] += usize::from(cut);
+                }
+            }
+        }
+        assert!(
+            seen.iter().all(|&n| n > 100),
+            "the cases cover no base differing in the band, none found, found before, at or past it, copies, a copy barred, the reach cut ({seen:?})"
+        );
     }
 
     #[test]
@@ -3253,8 +3868,8 @@ pub(crate) mod tests {
             let refs: Vec<&Graph> = graphs.iter().collect();
             let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
             let mut wss0: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
-            let all = decided_states(&ShortReads, &gr, &refs, &shares, &mut wss);
-            let all0 = cert_off(|| decided_states(&ShortReads, &gr, &refs, &shares, &mut wss0));
+            let all = decided_states(&ShortReads, &gr, &refs, &laid_out(&shares), &mut wss);
+            let all0 = cert_off(|| decided_states(&ShortReads, &gr, &refs, &laid_out(&shares), &mut wss0));
             assert_eq!(all, all0, "scores and bands, case {case}");
             for (k, g) in graphs.iter().enumerate() {
                 same_walks(&gr, g, all[k].1, &wss[k], &wss0[k], 10_000 + case, &mut seen);
