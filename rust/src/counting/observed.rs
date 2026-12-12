@@ -54,6 +54,22 @@ fn scan_interval(core_lo: i64, core_hi: i64) -> (i64, i64) {
     (core_lo - FLANK, core_hi + FLANK)
 }
 
+/// The core [`observed_allele`] rebuilds each spanning read over: the variant's change
+/// interval (`window::change_interval`) with one base each side, and at least its REF span.
+/// A function of the row alone.
+fn core(variant: &Variant) -> (i64, i64) {
+    let (c_lo, c_hi) = window::change_interval(variant);
+    ((c_lo - 1).min(variant.pos), (c_hi + 1).max(variant.pos + variant.ref_allele.len() as i64))
+}
+
+/// The genome interval [`observed_allele`] reads of a bin's cache for `variant`: the
+/// [`scan_interval`] of its [`core`], from the row alone, so a bin's fetch can hold it
+/// before any read is read.
+pub(crate) fn scan_reach(variant: &Variant) -> (i64, i64) {
+    let (core_lo, core_hi) = core(variant);
+    scan_interval(core_lo, core_hi)
+}
+
 /// Whether a read at `pos` ending (exclusive) at `read_end` covers the core
 /// `[core_lo, core_hi)` and [`FLANK`] bases each side, as [`observed_allele`] reads it.
 fn covers_core(pos: i64, read_end: i64, core_lo: i64, core_hi: i64) -> bool {
@@ -79,9 +95,7 @@ pub(crate) fn observed_allele<R: Reads + ?Sized>(
     let ev_end = ev_start + refseq.len() as i64;
     let base = |g: i64| -> Option<u8> { (g >= ev_start && g < ev_end).then(|| refseq[(g - ev_start) as usize]) };
 
-    let (c_lo, c_hi) = window::change_interval(variant);
-    let core_lo = (c_lo - 1).min(variant.pos);
-    let core_hi = (c_hi + 1).max(variant.pos + variant.ref_allele.len() as i64);
+    let (core_lo, core_hi) = core(variant);
     if core_lo - FLANK - 1 < ev_start || core_hi + FLANK > ev_end {
         return None;
     }
@@ -92,7 +106,8 @@ pub(crate) fn observed_allele<R: Reads + ?Sized>(
     let mut seen: HashMap<Allele, u32> = HashMap::new();
     let mut scanned: u32 = 0;
     // the run of the cache that can hold a read covering the core and FLANK bases each side
-    let (scan_lo, scan_hi) = scan_interval(core_lo, core_hi);
+    // (the interval a bin's fetch holds for the row)
+    let (scan_lo, scan_hi) = scan_reach(variant);
     for record in read_cache.meeting(scan_lo, scan_hi) {
         if !counted(record) {
             continue;

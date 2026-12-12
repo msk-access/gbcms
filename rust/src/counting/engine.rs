@@ -1,7 +1,8 @@
 //! Counting engine: BAM/CRAM read classification → allele counts.
 //!
 //! Entry point: `count_bam_binned()` groups variants into genomic bins,
-//! issues one `bam.fetch()` per bin, and classifies each read against all
+//! fetches each bin's reads once (the regions of the bin its rows read, or the
+//! whole bin; see `count_bin_shared`), and classifies each read against all
 //! variants in the bin via type-specific dispatchers (check_snp, check_mnp,
 //! check_complex, check_insertion, check_deletion).
 //!
@@ -95,8 +96,8 @@ fn compute_median_u32(v: &mut [u32]) -> f64 {
 
 
 // ── Genomic Binning ──────────────────────────────────────────────────────
-// Groups co-located variants into ~10kb bins so the binned engine can do
-// a single bam.fetch() per bin instead of per variant. This reduces I/O
+// Groups co-located variants into ~10kb bins so the binned engine can fetch
+// each bin's reads once instead of once per variant. This reduces I/O
 // overhead significantly when variants are clustered (e.g., MAF files with
 // thousands of variants on the same gene).
 //
@@ -117,6 +118,13 @@ const BIN_WINDOW: i64 = 10_000;
 /// (the binning-invariance tests vary it, with the window, through the
 /// `bin_window` / `bin_max_variants` test arguments).
 const BIN_MAX_VARIANTS: usize = 200;
+
+/// Bases between two pieces of a bin's rows' reach below which they are fetched as one
+/// region ([`fetch_regions`]). Each region costs an index query and a seek, and a
+/// compressed block two regions share is inflated for each. Performance only: the rules read
+/// the same records for any gap (a larger gap caches more records between the pieces, which
+/// no rule reads; the per-bin DEBUG line and the per-BAM WARN counts can change with it).
+const FETCH_GAP: i64 = 2_000;
 
 /// The bin geometry for one call: the production constants unless a test passes
 /// its own. Bin geometry is performance only, so tests vary it to check that
@@ -287,6 +295,162 @@ fn build_genomic_bins(
     );
 
     bins
+}
+
+/// How a bin's reads are fetched ([`count_bin_shared`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BinFetch {
+    /// The regions of the bin its rows read ([`fetch_regions`]), one at a time.
+    Regions,
+    /// The whole bin at once.
+    Whole,
+}
+
+impl BinFetch {
+    /// The fetch for the alignment file at `path`: by regions where htslib finds the file
+    /// BGZF-compressed (BAM), whose index gives each region its own blocks; whole for any
+    /// other (CRAM, whose containers would be decoded again for each region they hold, until
+    /// a CRAM run is timed), or where the file cannot be tested.
+    fn for_file(path: &str) -> Self {
+        if rust_htslib::bgzf::is_bgzip(path).unwrap_or(false) {
+            Self::Regions
+        } else {
+            Self::Whole
+        }
+    }
+}
+
+/// Every genome interval the rules read of a bin's cache for the row `v` (a member, or a
+/// member's decomposed twin), as one interval (their hull):
+/// - its read window: the counts, the tolerance scan, the judge's site, the guard's placed
+///   reads, the RNA clip edges, per-transcript counts and ASJD;
+/// - its guard window: the reads the guard reads placed apart from the event;
+/// - the observed-allele scan ([`observed::scan_reach`]);
+/// - the exact-carrier guard's main and indel tallies ([`carrier::guard_tally_reach`]);
+/// - the junction guard's two walks ([`junction::guard_reach`]).
+///
+/// Each comes from the function its rule takes its own interval from, a function of the row
+/// and its prepared reference, never of a read, so a fetch holding the reach holds every read
+/// a rule of the row reads, by construction.
+fn row_reach(v: &Variant) -> (i64, i64) {
+    let [main_tally, indel_tally] = carrier::guard_tally_reach(v);
+    [window::read_window(v), window::guard_window(v), observed::scan_reach(v)]
+        .into_iter()
+        .chain(main_tally)
+        .chain(indel_tally)
+        .chain(junction::guard_reach(v).into_iter().flatten())
+        .fold((i64::MAX, i64::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+}
+
+/// The regions of `bin` its fetch reads: for each member and its decomposed twin, its reach
+/// ([`row_reach`]) cut to the bin (a reach outside the bin becomes the bin's base nearest it:
+/// a read meeting both meets that base), sorted, and merged where they overlap or lie within
+/// [`FETCH_GAP`] bases of each other. Sorted, disjoint, each inside the bin, at least one.
+fn fetch_regions(bin: &GenomicBin, variants: &[Variant], decomposed: &[Option<Variant>]) -> Vec<(i64, i64)> {
+    let mut pieces: Vec<(i64, i64)> = bin
+        .variant_indices
+        .iter()
+        .flat_map(|&k| std::iter::once(&variants[k]).chain(decomposed[k].as_ref()))
+        .map(|v| {
+            let (lo, hi) = row_reach(v);
+            let start = lo.clamp(bin.start, bin.end - 1);
+            (start, hi.clamp(bin.start + 1, bin.end).max(start + 1))
+        })
+        .collect();
+    pieces.sort_unstable();
+    let mut regions: Vec<(i64, i64)> = Vec::with_capacity(pieces.len());
+    for (lo, hi) in pieces {
+        match regions.last_mut() {
+            Some(last) if lo <= last.1.saturating_add(FETCH_GAP) => last.1 = last.1.max(hi),
+            _ => regions.push((lo, hi)),
+        }
+    }
+    regions
+}
+
+/// Reads the records of `regions` (sorted, disjoint) on contig `tid`, one region at a time,
+/// each with the sort-order checks ([`order::read_fetch`]: htslib's region reader, the one a
+/// whole bin's fetch uses), handing each record that meets them to `each` once, in file order.
+/// A record a region returns that starts before the end of the region before it meets that
+/// region too, which returned it already: it is dropped. Where a check sees records out of
+/// coordinate order (in one region's records, or in what its wide read reads past it), the
+/// result is the order error ([`OutOfOrder`]), and `each` has had only a part of the records.
+fn read_regions(bam: &mut bam::IndexedReader, tid: u32, regions: &[(i64, i64)], each: &mut dyn FnMut(Record)) -> Result<()> {
+    let mut region_before_end = i64::MIN;
+    for &(lo, hi) in regions {
+        order::read_fetch(bam, tid, (lo, hi), &mut |record: Record| {
+            if record.pos() >= region_before_end {
+                each(record);
+            }
+        })?;
+        region_before_end = hi;
+    }
+    Ok(())
+}
+
+/// A bin's reads as its fetch keeps them: the records passing the universal filters and the
+/// MAPQ rule, each clipped to its fragment, in fetch order; the counts of what the filters
+/// dropped (the bin's DEBUG line); and the identities of the records stored without bases or
+/// without base qualities (the per-BAM warnings).
+#[derive(Default)]
+struct BinReads {
+    cache: Vec<Record>,
+    mapq_filtered: u64,
+    filter_counts: crate::shared::filters::FilterCounts,
+    no_bases: HashSet<u64>,
+    no_quals: HashSet<u64>,
+}
+
+impl BinReads {
+    /// Keeps `record` when it passes, as the bin's cache keeps it (each record's own steps:
+    /// they read nothing but the record).
+    fn take(&mut self, record: Record, read_filter: &crate::shared::filters::ReadFilter, mode: &str, min_mapq: u8) {
+        // Universal flag filters (delegated to shared::filters::ReadFilter).
+        let (no_bases_before, no_quals_before) = (self.filter_counts.no_bases, self.filter_counts.no_quals);
+        if !read_filter.passes(&record, &mut self.filter_counts) {
+            if self.filter_counts.no_bases != no_bases_before {
+                self.no_bases.insert(record_identity(&record));
+            } else if self.filter_counts.no_quals != no_quals_before {
+                self.no_quals.insert(record_identity(&record));
+            }
+            return;
+        }
+
+        // MAPQ filter: DNA mode uses simple threshold, RNA mode uses NH rescue.
+        // NOTE: strandedness is NOT filtered here — gene_strand varies per variant.
+        // NOTE: MAPQ=0 reads are KEPT in the cache for MQ0 tracking in Phase 1.
+        //       They are counted per-variant (only for overlapping reads) then
+        //       skipped for classification, matching GATK MappingQualityZero
+        //       behavior where MQ0 is tracked BEFORE the MAPQ filter.
+        if mode == "rna" {
+            // In RNA mode, MAPQ=0 reads are rescued by NH:i:1 tag.
+            // is_valid_rna_alignment handles this: returns true for MAPQ≥threshold
+            // OR for MAPQ<threshold with NH:i:1. So MAPQ=0+NH:i:1 stays in cache.
+            // Only filter reads that truly fail RNA validation (MAPQ<threshold AND NH>1).
+            if record.mapq() > 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
+                self.mapq_filtered += 1;
+                return;
+            }
+            // MAPQ=0 reads: keep in cache for MQ0 tracking; will be handled in Phase 1
+            if record.mapq() == 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
+                // Still keep in cache — MQ0 tracking needs them
+                // Phase 1 will count them and then skip classification
+            }
+        } else if record.mapq() < min_mapq && record.mapq() > 0 {
+            // DNA mode: filter reads with 0 < MAPQ < min_mapq.
+            // MAPQ=0 reads are KEPT for MQ0 tracking in Phase 1.
+            self.mapq_filtered += 1;
+            return;
+        }
+
+        // A read ends at its fragment end: read-through bases past it are adapter,
+        // hard-clipped here, as if trimmed, so that no rule sees them as bases or reach.
+        let Some(record) = crate::shared::bam_utils::clip_to_fragment(record) else {
+            trace!("clip_to_fragment: no aligned base inside the fragment");
+            return;
+        };
+        self.cache.push(record);
+    }
 }
 
 
@@ -672,6 +836,8 @@ fn count_bam_binned_core(
     order::check_order_prefix(&bam_path, fasta_path_owned.as_deref())
         .map_err(|o| pyo3::exceptions::PyRuntimeError::new_err(format!("{bam_path}: {o}")))?;
     let bins = build_genomic_bins(&variants, header_reader.header(), window, max_variants);
+    // A BAM's bins are read by the regions their rows read; a CRAM's whole.
+    let fetch = BinFetch::for_file(&bam_path);
 
     let n = variants.len();
 
@@ -722,7 +888,7 @@ fn count_bam_binned_core(
         None
     };
 
-    // Process bins in parallel, each bin does one bam.fetch()
+    // Process bins in parallel, each bin fetching its reads once
     #[allow(clippy::type_complexity)]
     let bin_results: Result<BinOutput, anyhow::Error> = py.detach(move || {
         pool.install(|| {
@@ -783,12 +949,13 @@ fn count_bam_binned_core(
                         );
 
                         // ── Shared-read optimization ──
-                        // Single bam.fetch() per bin; reads shared across all
-                        // variants via count_bin_shared.
+                        // One fetch per bin (its regions, or the whole bin); reads
+                        // shared across all variants via count_bin_shared.
                         #[allow(clippy::needless_question_mark)]
                         Ok(count_bin_shared(
                             bam,
                             bin,
+                            fetch,
                             &variants,
                             &decomposed,
                             &sibling_variants,
@@ -1118,14 +1285,15 @@ pub fn count_bam_binned_observations(
 // ── Shared-Read Bin Processing ─────────────────────────────────────────────
 //
 // A port of the original C++ GBCMS block-processing architecture.
-// Instead of calling bam.fetch() per variant, we fetch once for the entire
-// bin and share the read buffer across all variants. This eliminates
+// Instead of calling bam.fetch() per variant, we fetch once for the bin (the
+// regions of it its rows read) and share the read buffer across all variants. This eliminates
 // redundant I/O for co-located variants.
 //
 // Architecture:
-//   Phase 0: Single bam.fetch(bin.start..bin.end) → apply universal filters
-//            → store passing reads in the read cache (`ReadCache`: each read's
-//            CIGAR decoded once, and running bounds on the reads' starts and ends)
+//   Phase 0: One fetch per bin: the regions of the bin its rows read (BAM), or the
+//            whole bin (CRAM) → apply universal filters → store passing reads in the
+//            read cache (`ReadCache`: each read's CIGAR decoded once, and running
+//            bounds on the reads' starts and ends)
 //   Phase 1: For each variant, iterate the run of cached reads its window can
 //            meet and classify (allele check, fragment tracking, QC metrics);
 //            each rule walks the run for its own interval and keeps its own test
@@ -1138,14 +1306,70 @@ pub fn count_bam_binned_observations(
 
 /// Process all variants in a genomic bin using a shared read cache.
 ///
-/// Fetches reads once for the entire bin region, applies universal filters,
-/// then classifies each read against each variant in the bin (the shared-read
-/// optimization).
+/// Fetches the bin's reads once, applies universal filters, then classifies each
+/// read against each variant in the bin (the shared-read optimization).
+///
+/// # The fetch
+///
+/// With `fetch` [`BinFetch::Regions`] the bin's reads are read from its regions
+/// ([`fetch_regions`]): each member's and twin's reach ([`row_reach`]) cut to the bin,
+/// merged. With [`BinFetch::Whole`] (CRAM) the bin is one region. Each region is read with
+/// the sort-order checks ([`read_regions`], [`order::read_fetch`]); a record starting before
+/// the end of the region before is dropped. Where a check sees records out of coordinate
+/// order, the bin stops with the order error ([`OutOfOrder`]) before any row is counted. On
+/// a coordinate-sorted file no check fires, and `order::read_fetch` hands on the records of
+/// the region's own fetch (htslib's region reader, the code a whole bin's fetch runs), in
+/// the same order. For a coordinate-sorted file read through its own index, the cache is
+/// then the whole bin's cache restricted to the records the rows can read, in the same
+/// order, so every output field is the one the whole bin gives:
+///
+/// 1. *Every record a rule reads is fetched.* A rule of row `r` reads a cached record
+///    only where the record's clipped span `[pos, ref_end)` meets the rule's interval `I`
+///    (`pos < hi`, `ref_end > lo`: each rule's own test, `ReadCache`'s lemma). The clip
+///    to the fragment moves a start right and an end left, and for a mapped record (the
+///    read filter drops the others) htslib's end is the larger of `ref_end` and `pos + 1`,
+///    so the record's span as htslib reads it meets `I`, which
+///    lies inside the row's reach `H` (by construction, [`row_reach`]). The record is in
+///    the whole bin's cache, so that span meets the bin `B` too. Where `H` meets `B`,
+///    three intervals meeting pairwise share a point (Helly, in one dimension): the span
+///    meets `H ∩ B`, a piece of one region, and that region's fetch returns it (htslib's
+///    overlap rule, the same code as the whole bin's). Where `H` lies wholly beside `B`,
+///    the span reaches from `H` into `B`, so it holds the base of `B` nearest `H`, the
+///    piece taken for it.
+/// 2. *Each record once, in the whole bin's order.* Regions are sorted and disjoint. A
+///    record region `k` returns meets it; where it starts before the end of region
+///    `k - 1`, it ends past the start of region `k`, which is at or past that end, so it
+///    meets region `k - 1`, which returned it: the drop removes exactly the records
+///    returned before, and keeps each record at the first region it meets. Records kept
+///    at region `k` start at or past the end of region `k - 1`; those kept before start
+///    before it. In a coordinate-sorted file that is file order, the order of the whole
+///    bin's fetch. The checks see disorder in what they read; they do not prove that a file
+///    is sorted (see `order`).
+/// 3. *The same records, steps and order.* Each record's steps before the cache (the read
+///    filter, the MAPQ rule, the clip to the fragment) read only that record, so the cache
+///    holds the same clipped records, in order, less those that meet no region (no rule reads
+///    them, by point 1). Each rule walks
+///    its run of the cache and keeps its own test, so it reads the same records in the same
+///    order: every count, observation, size and floating-point sum is the same. This rests
+///    on no bin geometry (it does not need binning invariance): the bin is today's.
+///
+/// No interval depends on a read: each comes from the row and its prepared reference
+/// (the read and guard windows, the observed-allele core, the guard's grown event and
+/// windows, the junction windows). What can change is only what is read and never used:
+/// the DEBUG line's counts, the per-BAM counts of records stored without bases or
+/// qualities, `--trace` filter and clip lines, and a corrupt record outside every row's
+/// reach, which is no longer handed on (the wide read can read such a record past a
+/// region's end as a check only: its contig and start, never its CIGAR). With two corrupt records, one outside every reach and
+/// one inside a region, the run still stops, but at the second in file order (where the
+/// whole bin stopped at the first), possibly with another error from another place. In a debug
+/// build each rule's interval is checked against the regions fetched
+/// ([`ReadCache::fetched_from`]).
 ///
 /// # Arguments
 ///
 /// * `bam` — Indexed BAM reader (mutable for fetch)
 /// * `bin` — Genomic bin with variant indices
+/// * `fetch` — Whether the bin is read by its regions or whole
 /// * `variants` — All variants (bin.variant_indices indexes into this)
 /// * `decomposed` — Parallel array of decomposed variants for dual-counting
 /// * `sibling_variants` — Per-variant sibling arrays for multi-allelic guard
@@ -1164,6 +1388,7 @@ pub fn count_bam_binned_observations(
 fn count_bin_shared(
     bam: &mut bam::IndexedReader,
     bin: &GenomicBin,
+    fetch: BinFetch,
     variants: &[Variant],
     decomposed: &[Option<Variant>],
     sibling_variants: &[Vec<Variant>],
@@ -1193,15 +1418,12 @@ fn count_bin_shared(
 ) -> Result<BinOutput> {
 
     // ══════════════════════════════════════════════════════════════════════
-    // PHASE 0: Single fetch + universal filtering → read cache
+    // PHASE 0: One fetch + universal filtering → read cache
     // ══════════════════════════════════════════════════════════════════════
     //
     // Universal filters are applied ONCE here. Per-variant filters
     // (strandedness, anchor overlap) are applied in Phase 1 because they
     // depend on variant-specific properties (gene_strand, variant.pos).
-
-    let mut read_cache: Vec<Record> = Vec::new();
-    let mut mapq_filtered: u64 = 0;
 
     // Construct ReadFilter from the boolean params passed in.
     let read_filter = crate::shared::filters::ReadFilter {
@@ -1212,62 +1434,18 @@ fn count_bin_shared(
         filter_improper_pair,
         filter_indel,
     };
-    let mut filter_counts = crate::shared::filters::FilterCounts::default();
-    let (mut no_bases_seen, mut no_quals_seen) = (HashSet::new(), HashSet::new());
-
-    // One fetch of the whole bin, with the sort-order checks (`order::read_fetch`). Check (d)
-    // reads every record that the fetch returns, also the records that the filters below drop.
-    // Where the bin does not reach the contig's end, the fetch is the wide read. Where a check
-    // sees records out of coordinate order, the bin stops with the order error before any row
-    // is counted. On a coordinate-sorted file the closure gets the same records, in the same
-    // order, as from the bin's own fetch, and each error stays as it was.
-    order::read_fetch(bam, bin.tid, (bin.start, bin.end), &mut |record: Record| {
-        // Universal flag filters (delegated to shared::filters::ReadFilter).
-        let (no_bases_before, no_quals_before) = (filter_counts.no_bases, filter_counts.no_quals);
-        if !read_filter.passes(&record, &mut filter_counts) {
-            if filter_counts.no_bases != no_bases_before {
-                no_bases_seen.insert(record_identity(&record));
-            } else if filter_counts.no_quals != no_quals_before {
-                no_quals_seen.insert(record_identity(&record));
-            }
-            return;
-        }
-
-        // MAPQ filter: DNA mode uses simple threshold, RNA mode uses NH rescue.
-        // NOTE: strandedness is NOT filtered here — gene_strand varies per variant.
-        // NOTE: MAPQ=0 reads are KEPT in the cache for MQ0 tracking in Phase 1.
-        //       They are counted per-variant (only for overlapping reads) then
-        //       skipped for classification, matching GATK MappingQualityZero
-        //       behavior where MQ0 is tracked BEFORE the MAPQ filter.
-        if mode == "rna" {
-            // In RNA mode, MAPQ=0 reads are rescued by NH:i:1 tag.
-            // is_valid_rna_alignment handles this: returns true for MAPQ≥threshold
-            // OR for MAPQ<threshold with NH:i:1. So MAPQ=0+NH:i:1 stays in cache.
-            // Only filter reads that truly fail RNA validation (MAPQ<threshold AND NH>1).
-            if record.mapq() > 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
-                mapq_filtered += 1;
-                return;
-            }
-            // MAPQ=0 reads: keep in cache for MQ0 tracking; will be handled in Phase 1
-            if record.mapq() == 0 && !rna::is_valid_rna_alignment(&record, min_mapq) {
-                // Still keep in cache — MQ0 tracking needs them
-                // Phase 1 will count them and then skip classification
-            }
-        } else if record.mapq() < min_mapq && record.mapq() > 0 {
-            // DNA mode: filter reads with 0 < MAPQ < min_mapq.
-            // MAPQ=0 reads are KEPT for MQ0 tracking in Phase 1.
-            mapq_filtered += 1;
-            return;
-        }
-
-        // A read ends at its fragment end: read-through bases past it are adapter,
-        // hard-clipped here, as if trimmed, so that no rule sees them as bases or reach.
-        let Some(record) = crate::shared::bam_utils::clip_to_fragment(record) else {
-            trace!("clip_to_fragment: no aligned base inside the fragment");
-            return;
-        };
-        read_cache.push(record);
-    })?;
+    let mut kept = BinReads::default();
+    // The regions of the bin its rows read (a BAM), or the whole bin (a CRAM), one region at a
+    // time, each with the sort-order checks (`order::read_fetch`). Check (d) reads every record
+    // that a region's fetch returns, also the records that the filters drop. Where a region
+    // does not reach the contig's end, its fetch is the wide read. Where a check sees records
+    // out of coordinate order, the bin stops with the order error before any row is counted.
+    let regions = match fetch {
+        BinFetch::Regions => fetch_regions(bin, variants, decomposed),
+        BinFetch::Whole => vec![(bin.start, bin.end)],
+    };
+    read_regions(bam, bin.tid, &regions, &mut |r| kept.take(r, &read_filter, mode, min_mapq))?;
+    let BinReads { cache: read_cache, mapq_filtered, filter_counts, no_bases: no_bases_seen, no_quals: no_quals_seen } = kept;
 
     debug!(
         "Bin tid={} {}-{}: {} reads cached ({} filtered: dup={} sec={} supp={} qc={} pair={} indel={} no_bases={} unmapped={} no_quals={} mapq={})",
@@ -1280,7 +1458,7 @@ fn count_bin_shared(
     // Each record's CIGAR decoded once, and the bounds that give each rule the run of
     // the cache its interval can meet: a rule walks that run, in cache order, and keeps
     // its own test on every record of it.
-    let read_cache = ReadCache::new(read_cache);
+    let read_cache = ReadCache::new(read_cache).fetched_from((bin.start, bin.end), regions);
 
     // ══════════════════════════════════════════════════════════════════════
     // PHASE 1: Per-variant classification from cached reads
@@ -4851,11 +5029,143 @@ mod tests {
                                 bin.start, bin.end, v.pos,
                             );
                         }
+                        assert_regions_hold(bin, &variants, &vec![None; variants.len()]);
                     }
                     assert!(seen.iter().all(|&n| n == 1), "window {window} cap {cap}: {seen:?}");
                 }
             }
         }
+        // Rows of every kind prepared against a reference (the observed-allele scan, the
+        // exact-carrier guard's tallies and the junction guard's walks read past the read
+        // window), some with a decomposed twin: every bin's regions hold every interval each
+        // member's and twin's rules read.
+        let mut rng = Lcg::new(0x5eed_0500);
+        let mut far = 0;
+        for _ in 0..60 {
+            let mut ctx = reference(&mut rng, 32_000);
+            let count = 1 + rng.below(40) as usize;
+            let mut variants = Vec::with_capacity(count);
+            let mut decomposed = Vec::with_capacity(count);
+            for _ in 0..count {
+                let at = 700 + rng.below(30_000) as usize;
+                let v = prepared_row_at(&mut rng, &mut ctx, at);
+                decomposed.push(rng.chance(1, 3).then(|| prepared_row_at(&mut rng, &mut ctx, at)));
+                variants.push(v);
+            }
+            for v in variants.iter().chain(decomposed.iter().flatten()) {
+                let (r_lo, r_hi) = window::read_window(v);
+                let (lo, hi) = row_reach(v);
+                far += usize::from(lo < r_lo || hi > r_hi);
+            }
+            for &window in &[1_i64, 7, 100, 10_000] {
+                for &cap in &[1_usize, 2, 3, 200] {
+                    for bin in &build_genomic_bins(&variants, &header, window, cap) {
+                        assert_regions_hold(bin, &variants, &decomposed);
+                    }
+                }
+            }
+        }
+        assert!(far > 200, "{far} rows whose rules read past the read window");
+    }
+
+    #[test]
+    fn a_twins_reach_beside_its_bin_is_fetched_at_the_bins_nearest_base() {
+        // A twin away from its row (prep places a twin at its row's position; the fetch does not
+        // rest on that): its reach outside the bin becomes the bin's base nearest it, the base a
+        // read reaching from the bin to the twin's reach holds; inside the bin it is the reach.
+        let header = build_header_with_contig("1", 1_000_000);
+        let variants = vec![build_variant(1_000, "C", "T")];
+        let bin = &build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS)[0];
+        assert_eq!(window::read_window(&variants[0]), (995, 1_006));
+        assert_eq!(bin.start, 995);
+        // (an SNV's reach: its read window, and the observed-allele scan a base wider each side)
+        assert_eq!(row_reach(&variants[0]), (994, 1_007));
+        for (twin_at, want) in [
+            (100, vec![(995, 1_007)]),
+            (500_000, vec![(995, 1_007), (bin.end - 1, bin.end)]),
+            (bin.end - 3, vec![(995, 1_007), (bin.end - 9, bin.end)]),
+            (5_000, vec![(995, 1_007), (4_994, 5_007)]),
+        ] {
+            let twin = Some(build_variant(twin_at, "G", "A"));
+            assert_eq!(fetch_regions(bin, &variants, &[twin]), want, "a twin at {twin_at}");
+        }
+    }
+
+    /// The checks on a bin's regions ([`fetch_regions`]): at least one, sorted, each inside
+    /// the bin, apart by more than [`FETCH_GAP`]; each member's read window and guard window
+    /// inside one region; and every interval each member's and each twin's rules read (the
+    /// functions each rule takes its own interval from), cut to the bin, inside one region.
+    fn assert_regions_hold(bin: &GenomicBin, variants: &[Variant], decomposed: &[Option<Variant>]) {
+        let regions = fetch_regions(bin, variants, decomposed);
+        assert!(!regions.is_empty(), "no region for bin [{}, {})", bin.start, bin.end);
+        for &(lo, hi) in &regions {
+            assert!(bin.start <= lo && lo < hi && hi <= bin.end, "region [{lo}, {hi}) outside bin [{}, {})", bin.start, bin.end);
+        }
+        for pair in regions.windows(2) {
+            assert!(pair[0].1 + FETCH_GAP < pair[1].0, "regions {pair:?} unsorted, overlapping or too close");
+        }
+        let in_one = |(lo, hi): (i64, i64)| regions.iter().any(|&(r0, r1)| r0 <= lo && hi <= r1);
+        let cut_in_one = |(lo, hi): (i64, i64)| {
+            let (a, b) = (lo.max(bin.start), hi.min(bin.end));
+            a >= b || in_one((a, b))
+        };
+        for &k in &bin.variant_indices {
+            let v = &variants[k];
+            for w in [window::read_window(v), window::guard_window(v)] {
+                assert!(in_one(w), "{w:?} of the row at {} in no region of {regions:?}", v.pos);
+            }
+            for v in std::iter::once(v).chain(decomposed[k].as_ref()) {
+                let [main_tally, indel_tally] = carrier::guard_tally_reach(v);
+                let rules = [Some(window::read_window(v)), Some(window::guard_window(v)), Some(observed::scan_reach(v)), main_tally, indel_tally]
+                    .into_iter()
+                    .flatten()
+                    .chain(junction::guard_reach(v).into_iter().flatten());
+                for w in rules {
+                    assert!(cut_in_one(w), "{w:?} of {}>{} at {}, cut to bin [{}, {}), in no region of {regions:?}", v.ref_allele, v.alt_allele, v.pos, bin.start, bin.end);
+                }
+            }
+        }
+    }
+
+    /// A row of every kind at `at` on `ctx`, prepared as prep prepares one (its event reference
+    /// 600 bases each side of its REF span, and past it as many more as it deletes,
+    /// `junction::reference_past`; 1,200 for a row in a long repeat):
+    /// - one in five, a deletion of 50 to 119 bases the junction judge reads, the bases after it
+    ///   written to repeat its first 0 to 7 (a microhomology it slides through, so the junction's
+    ///   site reaches past the read window);
+    /// - one in six of the rest, a one-unit insertion or deletion in a tandem repeat of about
+    ///   900 bases written around `at` (the event grows through it, so the guard's tallies reach
+    ///   past the guard window);
+    /// - else `random_row_at`'s.
+    fn prepared_row_at(rng: &mut Lcg, ctx: &mut [u8], at: usize) -> Variant {
+        let mut margin = 600;
+        let mut v = if rng.chance(1, 5) {
+            let len = 50 + rng.below(70) as usize;
+            for i in 0..rng.below(8) as usize {
+                ctx[at + 1 + len + i] = ctx[at + 1 + i];
+            }
+            let r = &ctx[at..at + 1 + len];
+            build_variant(at as i64, std::str::from_utf8(r).unwrap(), std::str::from_utf8(&r[..1]).unwrap())
+        } else if rng.chance(1, 6) {
+            let unit: Vec<u8> = (0..2 + rng.below(2)).map(|_| b"ACGT"[rng.below(4) as usize]).collect();
+            for (i, base) in ctx[at - 450..at + 450].iter_mut().enumerate() {
+                *base = unit[i % unit.len()];
+            }
+            margin = 1_200;
+            let (r, a) = if rng.chance(1, 2) {
+                (ctx[at..at + 1].to_vec(), ctx[at..at + 1 + unit.len()].to_vec())
+            } else {
+                (ctx[at..at + 1 + unit.len()].to_vec(), ctx[at..at + 1].to_vec())
+            };
+            build_variant(at as i64, std::str::from_utf8(&r).unwrap(), std::str::from_utf8(&a).unwrap())
+        } else {
+            random_row_at(rng, ctx, at).0
+        };
+        v.repeat_span = rng.below(10) as usize;
+        let lo = at.saturating_sub(margin);
+        let hi = (at + v.ref_allele.len() + margin + junction::reference_past(&v) as usize).min(ctx.len());
+        v.event_ref = Some((lo as i64, String::from_utf8(ctx[lo..hi].to_vec()).unwrap()));
+        v
     }
 
     // ── ASJD per-fragment junction dedup ──
@@ -6769,7 +7079,7 @@ mod tests {
     // `unchecked` runs a fetch or a count as before the checks, to compare. The detection tests
     // print their tables (`DETECTION ...` lines) and assert what they measure.
 
-    use crate::shared::bam_utils::oracle::{pair, random_cigar, record};
+    use crate::shared::bam_utils::oracle::{pair, random_cigar, record, set_op, stopped};
 
     /// The part of a test file's name that tells this process and the wide read's steps apart.
     fn file_tag() -> String {
@@ -6920,14 +7230,15 @@ mod tests {
     type BinCounted = (Vec<String>, Vec<String>, (HashSet<u64>, HashSet<u64>));
 
     /// One bin's counts (each row's `BaseCounts` and the observations, in the debug form, every
-    /// field) from the file at `path` (a CRAM read against `reference`), and the per-BAM
-    /// identities of the records stored without bases or qualities; or the bin's error. Each
-    /// row's counts hold the four count relations.
+    /// field) from the file at `path` (a CRAM read against `reference`), read by `fetch`, and the
+    /// per-BAM identities of the records stored without bases or qualities; or the bin's error.
+    /// Each row's counts hold the four count relations.
     #[allow(clippy::too_many_arguments)]
     fn bin_count(
         path: &std::path::Path,
         reference: Option<&std::path::Path>,
         bin: &GenomicBin,
+        fetch: BinFetch,
         variants: &[Variant],
         decomposed: &[Option<Variant>],
         (judge, mode, backend): (judge::ReadJudge, &str, &AlignmentBackend),
@@ -6941,7 +7252,7 @@ mod tests {
         order::reads_on_this_thread(path.to_str().unwrap(), reference.map(|r| r.to_str().unwrap()));
         let siblings = vec![Vec::new(); variants.len()];
         let (rows, mut obs, sets) = count_bin_shared(
-            &mut bam, bin, variants, decomposed, &siblings, 1, 20, true, true, true, false, false, false, 10, backend,
+            &mut bam, bin, fetch, variants, decomposed, &siblings, 1, 20, true, true, true, false, false, false, 10, backend,
             judge, apply_baq, None, mode, false, rna::Strandedness::Unstranded, mfsd, &None, &None, &mut None,
             far_reference, false, true,
         )?;
@@ -7025,14 +7336,15 @@ mod tests {
     }
 
     /// The bin of row `row` built from `variants` on the BAM at `path` (production geometry), and
-    /// what counting it gives (its counts, or its error), with the checks or without them.
-    fn row_bin_count(path: &std::path::Path, variants: &[Variant], row: usize, checked: bool) -> Result<BinCounted> {
+    /// what counting it by `fetch` gives (its counts, or its error), with the checks or without
+    /// them.
+    fn row_bin_count(path: &std::path::Path, variants: &[Variant], row: usize, fetch: BinFetch, checked: bool) -> Result<BinCounted> {
         let header = bam::IndexedReader::from_path(path).expect("the BAM").header().clone();
         let bins = build_genomic_bins(variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
         let bin = bins.iter().find(|b| b.variant_indices.contains(&row)).expect("the row's bin");
         let decomposed = vec![None; variants.len()];
         let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
-        let count = || bin_count(path, None, bin, variants, &decomposed, call, (false, false), None);
+        let count = || bin_count(path, None, bin, fetch, variants, &decomposed, call, (false, false), None);
         if checked {
             count()
         } else {
@@ -7063,9 +7375,12 @@ mod tests {
     fn an_unsorted_bam_with_two_rows_apart_stops_where_it_was_counted_with_no_word() {
         // Two SNV rows 5 kb apart in one bin. The first read of the first row swaps its start with
         // the first read of the second row, and the file is read through its sorted twin's index.
-        // Without the checks, the bin is counted with no word. With them, the bin's fetch reads the
-        // moved record (now at 5,950) and then the first row's reads after it: the order error, on
-        // contig 1, before any row is counted. Check (c) stops the file at open.
+        // Without the checks, the bin is counted with no word: read whole, the first row reads its
+        // reads; by the bin's regions, the first row's region stops at the moved record (it starts
+        // past the region), and the row reads none (DP 0). With the checks, the fetch (the whole
+        // bin's, or the first row's region's wide read) reads the moved record (now at 5,950) and
+        // then the first row's reads after it: the order error, on contig 1, before any row is
+        // counted. Check (c) stops the file at open.
         let mut rng = Lcg::new(0x5eed_0513);
         let ctx = reference(&mut rng, 10_000);
         let rows = [1_000usize, 6_000];
@@ -7081,13 +7396,16 @@ mod tests {
             }
         }
         let path = unsorted_through_a_usable_index("two-rows", &mut reads, b"a0", b"b0");
-        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
-        assert!(!row_counts(&silent, 0).contains("dp: 0,"), "{}", row_counts(&silent, 0));
-        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
-            OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
-                assert_eq!((contig.as_str(), before, after), ("1", 5_950, 955));
+        let silent = |fetch| row_counts(&row_bin_count(&path, &variants, 0, fetch, false).expect("counted with no word, without the checks"), 0);
+        assert!(!silent(BinFetch::Whole).contains("dp: 0,"), "{}", silent(BinFetch::Whole));
+        assert!(silent(BinFetch::Regions).contains("dp: 0,"), "{}", silent(BinFetch::Regions));
+        for fetch in [BinFetch::Whole, BinFetch::Regions] {
+            match the_order_error(row_bin_count(&path, &variants, 0, fetch, true)) {
+                OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
+                    assert_eq!((contig.as_str(), before, after), ("1", 5_950, 955), "{fetch:?}");
+                }
+                other => panic!("{fetch:?}: {other}"),
             }
-            other => panic!("{other}"),
         }
         assert!(order::check_order_prefix(path.to_str().unwrap(), None).is_err(), "check (c)");
         remove_bam(&path);
@@ -7095,10 +7413,12 @@ mod tests {
 
     #[test]
     fn an_unsorted_bam_with_two_reads_of_one_row_swapped_stops_before_the_row_is_counted() {
-        // One SNV row at 1,000; reads starting at 990 and at 1,019 swap their starts. The bin's
-        // fetch reads the record now at 1,019 and then the read at 1,000 after it: the order error.
-        // Without the checks the row is counted with no word (DP 4: all six reads are read). Check
-        // (c) stops the file at open.
+        // One SNV row at 1,000; reads starting at 990 and at 1,019 swap their starts. The fetch (the
+        // whole bin's, or the row's region's wide read) reads the record now at 1,019 and then the
+        // read at 1,000 after it: the order error. Without the checks the row is counted with no
+        // word: read whole, DP 4 (all six reads are read); by the bin's regions, DP 2 (the row's
+        // region stops at the record now at 1,019, past its end, and loses the reads after it in
+        // the file). Check (c) stops the file at open.
         let mut rng = Lcg::new(0x5eed_0514);
         let ctx = reference(&mut rng, 10_000);
         let at = 1_000usize;
@@ -7111,13 +7431,15 @@ mod tests {
             .map(|(i, &start)| plain_read(&format!("r{i}"), &ctx, start, 60, if i % 2 == 0 && start <= at { &carries[..] } else { &[] }, 60))
             .collect();
         let path = unsorted_through_a_usable_index("one-row", &mut reads, b"r2", b"r4");
-        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
-        assert!(row_counts(&silent, 0).contains("dp: 4,"), "{}", row_counts(&silent, 0));
-        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
-            OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
-                assert_eq!((contig.as_str(), before, after), ("1", 1_019, 1_000));
+        for (fetch, dp) in [(BinFetch::Whole, "dp: 4,"), (BinFetch::Regions, "dp: 2,")] {
+            let silent = row_bin_count(&path, &variants, 0, fetch, false).expect("counted with no word, without the checks");
+            assert!(row_counts(&silent, 0).contains(dp), "{fetch:?}: {}", row_counts(&silent, 0));
+            match the_order_error(row_bin_count(&path, &variants, 0, fetch, true)) {
+                OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
+                    assert_eq!((contig.as_str(), before, after), ("1", 1_019, 1_000), "{fetch:?}");
+                }
+                other => panic!("{fetch:?}: {other}"),
             }
-            other => panic!("{other}"),
         }
         assert!(order::check_order_prefix(path.to_str().unwrap(), None).is_err(), "check (c)");
         remove_bam(&path);
@@ -7140,9 +7462,9 @@ mod tests {
             r.set_flags(0x400);
         }
         let path = unsorted_through_a_usable_index("dropped", &mut reads, b"r02", b"r04");
-        let silent = row_bin_count(&path, &variants, 0, false).expect("counted with no word, without the checks");
+        let silent = row_bin_count(&path, &variants, 0, BinFetch::Whole, false).expect("counted with no word, without the checks");
         assert!(row_counts(&silent, 0).contains("dp: 8,"), "{}", row_counts(&silent, 0));
-        match the_order_error(row_bin_count(&path, &variants, 0, true)) {
+        match the_order_error(row_bin_count(&path, &variants, 0, BinFetch::Whole, true)) {
             OutOfOrder::Falls { contig, before, after, region: Some(_) } => {
                 assert_eq!((contig.as_str(), before, after), ("1", 940, 930));
             }
@@ -7691,7 +8013,7 @@ mod tests {
                     let call = calls[rng.below(3) as usize];
                     let flags = (rng.chance(1, 2), rng.chance(1, 2));
                     for (path, reference) in [(&bam_path, None), (&cram_path, Some(fasta_path.as_path()))] {
-                        let count = || bin_count(path, reference, bin, &variants, &decomposed, call, flags, Some(&fasta)).expect("the bin's counts");
+                        let count = || bin_count(path, reference, bin, BinFetch::Whole, &variants, &decomposed, call, flags, Some(&fasta)).expect("the bin's counts");
                         let before = unchecked(count);
                         assert_eq!(count(), before, "bin [{}, {}) {:?} {}", bin.start, bin.end, call.0, path.display());
                         rows_seen += before.0.len();
@@ -7813,8 +8135,8 @@ mod tests {
     fn a_truncated_bam_gives_todays_error_and_todays_records_with_the_checks() {
         // A sorted BAM of 3,000 reads cut in the middle of a block, read through the whole file's
         // index, with SNV rows every 5 kb. Check (c) stops at the first record that it cannot read,
-        // and passes. Every fetch, and every bin's counts, give with the checks what they give
-        // without them: the same records, or the same error. The wide read gives no error past a
+        // and passes. Every fetch, and every bin's counts (read whole and by its regions), give with
+        // the checks what they give without them: the same records, or the same error. The wide read gives no error past a
         // region's end, where the region's own fetch never reads: it opens the file again.
         let mut rng = Lcg::new(0x5eed_0a77);
         let ctx = reference(&mut rng, 62_000);
@@ -7869,17 +8191,26 @@ mod tests {
         let bam = bam::IndexedReader::from_path(&path).expect("the BAM");
         let header = bam.header().clone();
         let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
-        let (mut bin_errors, mut bins_counted) = (0, 0);
+        // Each bin read whole and by its regions: with the checks as without them. Where the whole
+        // bin reads, its regions give its counts; where it meets the cut, its regions meet it too,
+        // or, where the cut lies past every region of the bin, they count the bin (`spared`).
+        let (mut bin_errors, mut bins_counted, mut spared) = (0, 0, 0);
         for (window, cap) in [(1_i64, 1_usize), (10_000, 200)] {
             for bin in &build_genomic_bins(&variants, &header, window, cap) {
-                let count = || bin_count(&path, None, bin, &variants, &decomposed, call, (false, true), None).map_err(|e| format!("{e:#}"));
-                let before = unchecked(count);
-                assert_eq!(count(), before, "bin [{}, {})", bin.start, bin.end);
+                let count = |fetch| bin_count(&path, None, bin, fetch, &variants, &decomposed, call, (false, true), None).map_err(|e| format!("{e:#}"));
+                let before = unchecked(|| count(BinFetch::Whole));
+                assert_eq!(count(BinFetch::Whole), before, "bin [{}, {})", bin.start, bin.end);
+                let by_regions = unchecked(|| count(BinFetch::Regions));
+                assert_eq!(count(BinFetch::Regions), by_regions, "bin [{}, {}) by regions", bin.start, bin.end);
+                if before.is_ok() {
+                    assert_eq!(by_regions, before, "bin [{}, {}): by regions against read whole", bin.start, bin.end);
+                }
                 bin_errors += usize::from(before.is_err());
                 bins_counted += usize::from(before.is_ok());
+                spared += usize::from(before.is_err() && by_regions.is_ok());
             }
         }
-        eprintln!("DETECTION truncated BAM: {fine} fetches read ({reader_failing} of them left the reader failing), {errors} gave the read error; {bins_counted} bins counted, {bin_errors} gave the error: the same with the checks");
+        eprintln!("DETECTION truncated BAM: {fine} fetches read ({reader_failing} of them left the reader failing), {errors} gave the read error; {bins_counted} bins counted, {bin_errors} gave the error ({spared} of them counted by regions): the same with the checks");
         assert!(errors > 10 && fine > 10 && bin_errors > 0 && bins_counted > 0, "{errors} errors, {fine} read, {bin_errors} bins failed, {bins_counted} counted");
         remove_bam(&path);
     }
@@ -7901,7 +8232,7 @@ mod tests {
         let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
         let mut rows = 0;
         for bin in &build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS) {
-            let count = || bin_count(&path, None, bin, &variants, &decomposed, call, (false, true), None).expect("counts");
+            let count = || bin_count(&path, None, bin, BinFetch::Whole, &variants, &decomposed, call, (false, true), None).expect("counts");
             let before = unchecked(count);
             assert_eq!(count(), before);
             rows += before.0.len();
@@ -8212,5 +8543,563 @@ mod tests {
     #[test]
     fn at_small_steps_a_queryname_header_over_records_in_position_order_counts_as_before() {
         order::with_steps_for_tests(SMALL_STEPS, a_queryname_header_over_records_in_position_order_counts_as_before);
+    }
+
+    // ── A bin's fetch by regions ──
+    //
+    // A BAM's bin is read by the regions its rows read (`fetch_regions`), each region with the
+    // sort-order checks (`read_regions`, `order::read_fetch`); a CRAM's bin whole. The files are
+    // written with the helpers of the sort-order checks above (`temp_bam`, `bin_count`).
+
+    #[test]
+    fn a_bins_regions_give_the_records_of_the_whole_bin_meeting_them_once_and_in_order() {
+        // Indexed BAMs of random records (no reference op, splices up to 50 kb over several
+        // regions, deletions, clips, starts with ties, placed records flagged unmapped, some at
+        // the contig's end) and random regions (none, one base, touching, 0 to 20 kb apart, at
+        // position 0 and at the contig's end): the records the regions give, in order, are the
+        // records the whole bin over them gives whose span (as htslib reads it) meets a region,
+        // in the whole bin's order, each once; and no sort-order check fires.
+        let mut rng = Lcg::new(0x5eed_0501);
+        let len: i64 = 300_000;
+        let (mut given, mut left_out, mut many) = (0usize, 0usize, 0usize);
+        for trial in 0..10 {
+            let n = 300 + rng.below(1_500) as usize;
+            let mut starts: Vec<i64> = (0..n)
+                .map(|_| if rng.chance(1, 30) { len - 1 - rng.below(2_000) as i64 } else { rng.below(len as u64 * 3 / 4) as i64 })
+                .collect();
+            starts.sort_unstable();
+            for i in 1..n {
+                if rng.chance(1, 6) {
+                    starts[i] = starts[i - 1];
+                }
+            }
+            let mut records: Vec<Record> = starts
+                .iter()
+                .enumerate()
+                .map(|(i, &pos)| {
+                    let cigar = random_cigar(&mut rng);
+                    let mut rec = record(&mut rng, format!("q{i}").as_bytes(), cigar, pos);
+                    // mapped on either strand, or placed but flagged unmapped
+                    rec.set_flags(if rng.chance(1, 40) { 0x4 } else if rng.chance(1, 2) { 0x10 } else { 0 });
+                    rec
+                })
+                .collect();
+            let path = temp_bam(&format!("regions{trial}"), len, &mut records, bam::CompressionLevel::Fastest);
+            let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+            for _ in 0..40 {
+                let regions = random_regions(&mut rng, len);
+                let mut got = Vec::new();
+                read_regions(&mut bam, 0, &regions, &mut |r| got.push(r)).expect("records, and no check fires on a sorted file");
+                let Some((&(first, _), &(_, last))) = regions.first().zip(regions.last()) else {
+                    assert!(got.is_empty());
+                    continue;
+                };
+                // the bin over them: at or before the first, at or past the last
+                let bin = GenomicBin {
+                    tid: 0,
+                    start: first - rng.below(first as u64 + 1).min(3_000) as i64,
+                    end: (last + rng.below(3_000) as i64).min(len),
+                    variant_indices: Vec::new(),
+                };
+                let mut whole = Vec::new();
+                read_regions(&mut bam, bin.tid, &[(bin.start, bin.end)], &mut |r| whole.push(r)).expect("records");
+                let meets = |r: &Record| {
+                    let (s, e) = htslib_span(r);
+                    regions.iter().any(|&(a, b)| e > a && b > s)
+                };
+                let wanted: Vec<Record> = whole.iter().filter(|r| meets(r)).cloned().collect();
+                assert_eq!(got, wanted, "regions {regions:?}");
+                given += got.len();
+                left_out += whole.len() - wanted.len();
+                many += usize::from(regions.len() > 2 && got.len() > 10);
+            }
+            drop(bam);
+            remove_bam(&path);
+        }
+        assert!(given > 5_000 && left_out > 5_000 && many > 50, "{given} given, {left_out} left out, {many} with many regions");
+    }
+
+
+    /// [`rows_and_reads`] with rows of every kind on `ctx` (`prepared_row_at`, which writes repeats
+    /// into `ctx`), some with a decomposed twin, and reads: each row's reads of both alleles around
+    /// it (mates, clips, errors, MAPQ 0, a few of random shape), and reads of random shape anywhere
+    /// (splices up to 50 kb), with no two fragments named alike.
+    fn rows_of_every_kind_and_reads(rng: &mut Lcg, ctx: &mut [u8], rows: usize) -> (Vec<Variant>, Vec<Option<Variant>>, Vec<Record>) {
+        let (mut variants, mut decomposed, mut reads) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 0..rows {
+            let at = 1_000 + rng.below(ctx.len() as u64 - 2_200) as usize;
+            let v = prepared_row_at(rng, ctx, at);
+            let (r, a) = (v.ref_allele.as_bytes().to_vec(), v.alt_allele.as_bytes().to_vec());
+            let lo = at - 350;
+            let local = &ctx[lo..at + r.len() + 350];
+            let n = 40 + rng.below(80) as usize;
+            for mut rec in allele_reads(rng, local, at - lo, &r, &a, n) {
+                rec.set_pos(rec.pos() + lo as i64);
+                let name = [format!("r{k}.").as_bytes(), rec.qname()].concat();
+                rec.set_qname(&name);
+                if rng.chance(1, 3) {
+                    pair(rng, &mut rec);
+                }
+                reads.push(rec);
+            }
+            decomposed.push(rng.chance(1, 4).then(|| prepared_row_at(rng, ctx, at)));
+            variants.push(v);
+        }
+        for i in 0..300 {
+            let pos = rng.below(ctx.len() as u64) as i64;
+            let cigar = random_cigar(rng);
+            let mut rec = record(rng, format!("b{i}").as_bytes(), cigar, pos);
+            rec.set_flags(if rng.chance(1, 2) { 0x10 } else { 0 });
+            if rng.chance(1, 2) {
+                pair(rng, &mut rec);
+            }
+            reads.push(rec);
+        }
+        (variants, decomposed, reads)
+    }
+
+
+    #[test]
+    fn a_bins_counts_from_its_regions_are_its_counts_from_the_whole_bin() {
+        // Rows of every kind (SNVs, MNPs, indels, delins, deletions the junction judge reads), some
+        // with a decomposed twin, with reads around each and reads of random shape anywhere; bins
+        // of four geometries; the rules and the sequence judge, DNA and RNA, BAQ and mFSD on and
+        // off: every field of every row, and the observations, are the same from the bin's regions
+        // as from the whole bin. (A debug build also checks each rule's interval against the
+        // regions.) The regions read fewer records than the whole bins.
+        let mut rng = Lcg::new(0x5eed_0502);
+        let (mut rows_seen, mut fewer, mut split) = (0usize, 0usize, 0usize);
+        let (mut carrier_rows, mut junction_rows) = (0usize, 0usize);
+        for trial in 0..8 {
+            let mut ctx = reference(&mut rng, 30_000);
+            let rows = 2 + rng.below(7) as usize;
+            let (variants, decomposed, mut reads) = rows_of_every_kind_and_reads(&mut rng, &mut ctx, rows);
+            let path = temp_bam(&format!("regions-counts{trial}"), 100_000, &mut reads, bam::CompressionLevel::Fastest);
+            let fasta_path = temp_fasta(&format!("fetch{trial}"), &ctx);
+            let fasta = crate::normalize::fasta::CachedFasta::open(fasta_path.to_str().unwrap()).expect("the FASTA");
+            let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+            let (sw, hmm) = (AlignmentBackend::SmithWaterman, AlignmentBackend::pairhmm_default());
+            let calls: [(judge::ReadJudge, &str, &AlignmentBackend); 3] =
+                [(judge::ReadJudge::Rules, "dna", &sw), (judge::ReadJudge::Haplotype, "dna", &hmm), (judge::ReadJudge::Rules, "rna", &hmm)];
+            for (window, cap) in [(1_i64, 1_usize), (100, 3), (10_000, 200), (10_000, 2)] {
+                for bin in &build_genomic_bins(&variants, &header, window, cap) {
+                    let call = calls[rng.below(3) as usize];
+                    let flags = (rng.chance(1, 2), rng.chance(1, 2));
+                    let count = |fetch| bin_count(&path, None, bin, fetch, &variants, &decomposed, call, flags, Some(&fasta)).expect("the bin's counts");
+                    let (narrow, whole) = (count(BinFetch::Regions), count(BinFetch::Whole));
+                    assert_eq!((&narrow.0, &narrow.1), (&whole.0, &whole.1), "bin [{}, {}) {:?}", bin.start, bin.end, call.0);
+                    assert!(narrow.2 .0.is_subset(&whole.2 .0) && narrow.2 .1.is_subset(&whole.2 .1));
+                    rows_seen += narrow.0.len();
+                    for row in &narrow.0 {
+                        carrier_rows += usize::from(!row.contains("carrier_judged: 0,"));
+                        junction_rows += usize::from(!row.contains("junction_judged: 0,"));
+                    }
+                    // records read by the regions against the whole bin's
+                    let regions = fetch_regions(bin, &variants, &decomposed);
+                    let mut bam = bam::IndexedReader::from_path(&path).expect("the BAM");
+                    let (mut by_regions, mut by_bin) = (0usize, 0usize);
+                    read_regions(&mut bam, bin.tid, &regions, &mut |_| by_regions += 1).expect("records");
+                    read_regions(&mut bam, bin.tid, &[(bin.start, bin.end)], &mut |_| by_bin += 1).expect("records");
+                    fewer += usize::from(by_regions < by_bin);
+                    split += usize::from(regions.len() > 1);
+                }
+            }
+            remove_bam(&path);
+            std::fs::remove_file(&fasta_path).ok();
+            std::fs::remove_file(fasta_path.with_extension("fa.fai")).ok();
+        }
+        assert!(rows_seen > 100 && fewer > 30 && split > 5, "{rows_seen} rows, {fewer} bins read fewer records, {split} in several regions");
+        assert!(carrier_rows > 20 && junction_rows > 10, "{carrier_rows} rows the exact-carrier rule judged, {junction_rows} the junction judge");
+    }
+
+
+    #[test]
+    fn a_bin_whose_regions_give_records_out_of_order_stops_with_the_order_error() {
+        // Rows of every kind and their reads, in a BAM in which two reads of the first row's own,
+        // 20 or more bases apart, swap their starts (out of the file's order); the file is read
+        // through its sorted twin's index. Among the records that a region of the bin returns, a
+        // start falls (check (d) sees it in the region's own records, or the wide read of a region
+        // before it sees it): by the bin's regions and by the whole bin, the bin stops with the
+        // order error before any row is counted.
+        let mut rng = Lcg::new(0x5eed_0503);
+        let mut ctx = reference(&mut rng, 12_000);
+        let (variants, decomposed, mut reads) = rows_of_every_kind_and_reads(&mut rng, &mut ctx, 3);
+        // two reads of the first row's own, 20 or more bases apart, in the sorted file's order
+        reads.sort_by_key(Record::pos);
+        let (x, y) = {
+            let near: Vec<&Record> = reads.iter().filter(|r| r.qname().starts_with(b"r0.") && r.tid() == 0).collect();
+            let later = near.iter().find(|r| r.pos() >= near[0].pos() + 20).expect("a later read");
+            (near[0].qname().to_vec(), later.qname().to_vec())
+        };
+        let path = unsorted_through_a_usable_index("regions-order", &mut reads, &x, &y);
+        let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+        let bins = build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
+        let bin = bins.iter().find(|b| b.variant_indices.contains(&0)).expect("the first row's bin");
+        let regions = fetch_regions(bin, &variants, &decomposed);
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        for (fetch, read) in [(BinFetch::Regions, regions.clone()), (BinFetch::Whole, vec![(bin.start, bin.end)])] {
+            match the_order_error(bin_count(&path, None, bin, fetch, &variants, &decomposed, call, (false, true), None)) {
+                OutOfOrder::Falls { contig, before, after, region: Some(region) } => {
+                    assert!(contig == "1" && after < before, "{fetch:?}: {contig} {before} {after}");
+                    assert!(read.contains(&region), "{fetch:?}: {region:?} is not one of {read:?}");
+                }
+                other => panic!("{fetch:?}: {other}"),
+            }
+        }
+        remove_bam(&path);
+    }
+
+    /// One SNV row at 1,000 on `ctx` with reads of both alleles around it, and `bad`: a read of
+    /// `40M 5D 40M` at `bad_at` whose D is written as op code 9, which htslib reads (it takes no
+    /// query or reference base) but rust-htslib cannot decode; unpaired, so the clip to the
+    /// fragment does not decode it.
+    fn row_with_a_corrupt_read(rng: &mut Lcg, ctx: &[u8], bad_at: Option<i64>) -> (Vec<Variant>, Vec<Record>) {
+        let at = 1_000usize;
+        let alt = if ctx[at] == b'A' { b"C" } else { b"A" };
+        let mut v = build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), std::str::from_utf8(alt).unwrap());
+        v.event_ref = Some((400, String::from_utf8(ctx[400..1_600].to_vec()).unwrap()));
+        let mut reads: Vec<Record> = allele_reads(rng, &ctx[600..1_400], 400, &ctx[at..at + 1], alt, 80)
+            .into_iter()
+            .map(|mut r| {
+                r.set_pos(r.pos() + 600);
+                r
+            })
+            .collect();
+        if let Some(pos) = bad_at {
+            let mut bad = record(rng, b"bad", vec![Cigar::Match(40), Cigar::Del(5), Cigar::Match(40)], pos);
+            bad.set_flags(0);
+            set_op(&mut bad, 1, 9);
+            reads.push(bad);
+        }
+        (vec![v], reads)
+    }
+
+    #[test]
+    fn a_corrupt_read_outside_every_rows_reach_no_longer_stops_the_run() {
+        // A read whose CIGAR holds op code 9 lies in the bin, 5 kb past the row's reach: read whole,
+        // the bin stops at it (rust-htslib's panic, where develop stops); by regions it is never
+        // handed on (the region's wide read can read past the region as a check, its start alone,
+        // never its CIGAR), and the row's counts are those of the same BAM without it.
+        let mut rng = Lcg::new(0x5eed_0504);
+        let ctx = reference(&mut rng, 20_000);
+        let (variants, mut reads) = row_with_a_corrupt_read(&mut rng, &ctx, Some(6_000));
+        let path = temp_bam("corrupt-out", 100_000, &mut reads, bam::CompressionLevel::Fastest);
+        let mut clean_reads: Vec<Record> = reads.iter().filter(|r| r.qname() != b"bad").cloned().collect();
+        let clean = temp_bam("corrupt-none", 100_000, &mut clean_reads, bam::CompressionLevel::Fastest);
+        let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+        let bins = build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
+        assert_eq!(bins.len(), 1);
+        let bin = &bins[0];
+        assert!(bin.start < 6_000 && 6_085 < bin.end, "the read lies in the bin [{}, {})", bin.start, bin.end);
+        let decomposed = vec![None];
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let count = |path: &std::path::Path, fetch| bin_count(path, None, bin, fetch, &variants, &decomposed, call, (false, true), None).expect("the bin's counts");
+        let (_, file, _) = stopped(|| count(&path, BinFetch::Whole)).expect_err("read whole, the bin stops at the read");
+        assert!(file.ends_with("bam/record.rs"), "stopped in {file}");
+        let by_regions = stopped(|| count(&path, BinFetch::Regions)).expect("by regions, the read is never handed on");
+        let without = count(&clean, BinFetch::Whole);
+        assert_eq!((&by_regions.0, &by_regions.1), (&without.0, &without.1));
+        assert!(by_regions.0[0].contains("ad: ") && !by_regions.0[0].contains("dp: 0,"), "{:?}", by_regions.0);
+        remove_bam(&path);
+        remove_bam(&clean);
+    }
+
+    #[test]
+    fn a_corrupt_read_inside_a_rows_reach_still_stops_the_run_as_before() {
+        // The same read over the row's base: by regions the bin stops at it with the error, the file
+        // and the line it stops with read whole.
+        let mut rng = Lcg::new(0x5eed_0505);
+        let ctx = reference(&mut rng, 20_000);
+        let (variants, mut reads) = row_with_a_corrupt_read(&mut rng, &ctx, Some(960));
+        let path = temp_bam("corrupt-in", 100_000, &mut reads, bam::CompressionLevel::Fastest);
+        let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+        let bin = &build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS)[0];
+        let decomposed = vec![None];
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let count = |fetch| bin_count(&path, None, bin, fetch, &variants, &decomposed, call, (false, true), None).expect("the bin's counts");
+        let whole = stopped(|| count(BinFetch::Whole)).expect_err("read whole, the bin stops");
+        let by_regions = stopped(|| count(BinFetch::Regions)).expect_err("by regions, the bin stops too");
+        assert_eq!(by_regions, whole);
+        assert!(whole.1.ends_with("bam/record.rs"), "stopped in {}", whole.1);
+        remove_bam(&path);
+    }
+
+    #[test]
+    fn a_bam_is_read_by_regions_and_a_cram_whole() {
+        // The choice is htslib's test of the file's first block (BGZF or not), not its name: a BAM
+        // and a CRAM of the same reads, each also under the other's name, and a missing file.
+        let mut rng = Lcg::new(0x5eed_0506);
+        let ctx = reference(&mut rng, 5_000);
+        let fasta = temp_fasta("format", &ctx);
+        let (_, mut reads) = row_with_a_corrupt_read(&mut rng, &ctx, None);
+        reads.sort_by_key(Record::pos);
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let (bam_path, cram_path) = (dir.join(format!("gbcms-format-{tag}.bam")), dir.join(format!("gbcms-format-{tag}.cram")));
+        let mut header = bam::Header::new();
+        let mut sq = bam::header::HeaderRecord::new(b"SQ");
+        sq.push_tag(b"SN", "1");
+        sq.push_tag(b"LN", ctx.len());
+        header.push_record(&sq);
+        for (path, format) in [(&bam_path, bam::Format::Bam), (&cram_path, bam::Format::Cram)] {
+            let mut writer = bam::Writer::from_path(path, &header, format).expect("a writer");
+            writer.set_reference(&fasta).expect("the reference");
+            for r in &reads {
+                writer.write(r).expect("a record written");
+            }
+        }
+        let fetch_of = |p: &std::path::Path| BinFetch::for_file(p.to_str().unwrap());
+        assert_eq!(fetch_of(&bam_path), BinFetch::Regions);
+        assert_eq!(fetch_of(&cram_path), BinFetch::Whole);
+        // named as the other
+        let (bam_as_cram, cram_as_bam) = (dir.join(format!("gbcms-format-bam-{tag}.cram")), dir.join(format!("gbcms-format-cram-{tag}.bam")));
+        std::fs::copy(&bam_path, &bam_as_cram).expect("a copy");
+        std::fs::copy(&cram_path, &cram_as_bam).expect("a copy");
+        assert_eq!(fetch_of(&bam_as_cram), BinFetch::Regions);
+        assert_eq!(fetch_of(&cram_as_bam), BinFetch::Whole);
+        assert_eq!(fetch_of(&dir.join(format!("gbcms-format-missing-{tag}.bam"))), BinFetch::Whole);
+        for p in [&bam_path, &cram_path, &bam_as_cram, &cram_as_bam, &fasta] {
+            std::fs::remove_file(p).ok();
+        }
+        std::fs::remove_file(fasta.with_extension("fa.fai")).ok();
+    }
+
+    // ── Each piece of a row's reach, at the level of the counts ──
+    //
+    // Each test below builds one row and its reads, among them zone reads (named `z...`) that
+    // meet, of the intervals the row's rules read (`rule_intervals`), only the ones it targets,
+    // and asserts: the bin's counts by regions are its counts read whole, and without the zone
+    // reads a counted field changes. A reach without the targeted interval does not fetch the
+    // zone reads, so it fails the first assertion in any build (the debug assertion in
+    // `ReadCache::meeting` aside).
+    //
+    // Two pieces of the reach cannot be the only cover of a read that changes a field, so no
+    // such test exists for them; they stay in the reach by construction (and for the debug
+    // assertion):
+    // - The guard's main tally admits only a read aligned at the base before the grown event
+    //   and at the base after it (`aligned_at_both`), so the read covers the grown event. The
+    //   grown event holds the bases where the alleles differ at every placement, the given one
+    //   included (`event`: for an MNP or delins it holds the given REF span; for a pure
+    //   insertion or deletion the union of the two trims, which runs from the leftmost to the
+    //   rightmost placement and so holds the given anchor's next base). So the read covers the
+    //   row's position or the base after it, inside the read window, and the read window's piece
+    //   fetches it.
+    // - The observed-allele scan admits only a read covering its core and FLANK bases each side
+    //   (`covers_core`); the core holds the row's position, inside the read window, so the read
+    //   window's piece fetches it.
+    // The read window always lies inside the guard window (`window::guard_window`), so it is never
+    // the only cover either. The geometric tests (the binning property test, and
+    // `a_bins_regions_hold_the_guards_main_tally_where_it_alone_reaches`) check that the regions
+    // hold each of these intervals, in any build.
+    //
+    // The guard's indel tally is the only cover of its windows' edge bases past the main tally's
+    // interval, outside the grown event, and past the guard window only for an event grown more
+    // than a whole read's reach. Reads there writing an indel do make it recurring (the guard's
+    // `indels`), but in every arrangement tried (an insertion or a deletion, an MNP or a delins in
+    // a 900-base run, the rules and the sequence judge) no counted field changed: a read's own
+    // indel outside the event is placed by its bases outside it either way. No count-level test
+    // is built for it; the binning property test checks it geometrically.
+
+    #[test]
+    fn a_bins_regions_hold_the_guards_main_tally_where_it_alone_reaches() {
+        // An MNP in the middle of a 900-base CA run whose prepared reference starts one base before
+        // the run: the event grows through the run to the reference's second base, so the guard
+        // reads its main tally (the event holds a base each side) but builds no windows (they need
+        // two flank bases), and no indel tally. Its main tally reaches 450 bases left of the row,
+        // past the guard window; with an SNV 2,500 bases left in the same bin, the bin reaches
+        // there too, and only the main tally covers that stretch. The regions hold it.
+        let mut rng = Lcg::new(0x5eed_0515);
+        let mut ctx = reference(&mut rng, 12_000);
+        let run = 5_000usize;
+        for i in 0..900 {
+            ctx[run + i] = b"CA"[i % 2];
+        }
+        ctx[run - 1] = b'G';
+        ctx[run + 900] = b'G';
+        let at = run + 450;
+        let mut mnp = build_variant(at as i64, "CA", "TG");
+        mnp.event_ref = Some((run as i64 - 1, String::from_utf8(ctx[run - 1..at + 1_200].to_vec()).unwrap()));
+        let snv_at = at - 2_500;
+        let snv = build_variant(snv_at as i64, std::str::from_utf8(&ctx[snv_at..snv_at + 1]).unwrap(), if ctx[snv_at] == b'A' { "C" } else { "A" });
+        let [main_tally, indel_tally] = carrier::guard_tally_reach(&mnp);
+        let main_tally = main_tally.expect("the main tally");
+        assert!(indel_tally.is_none(), "no windows, so no indel tally");
+        let others: Vec<(i64, i64)> =
+            rule_intervals(&mnp).into_iter().filter(|(n, _)| *n != "main tally").map(|(_, w)| w).collect();
+        let first_other = others.iter().map(|w| w.0).min().expect("the row's intervals");
+        assert!(main_tally.0 + 100 < first_other, "the main tally {main_tally:?} reaches past {others:?}");
+        let variants = vec![snv, mnp];
+        let header = build_header_with_contig("1", 100_000);
+        let bins = build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
+        assert_eq!(bins.len(), 1);
+        assert!(bins[0].start < main_tally.0, "the bin reaches the main tally's start");
+        assert_regions_hold(&bins[0], &variants, &[None, None]);
+    }
+
+    /// The genome intervals the rules of the row `v` read of a bin's cache, by name: the parts of
+    /// `row_reach`, each from the function its rule takes it from.
+    fn rule_intervals(v: &Variant) -> Vec<(&'static str, (i64, i64))> {
+        let [main_tally, indel_tally] = carrier::guard_tally_reach(v);
+        let mut out = vec![
+            ("read window", window::read_window(v)),
+            ("guard window", window::guard_window(v)),
+            ("observed scan", observed::scan_reach(v)),
+        ];
+        out.extend(main_tally.map(|w| ("main tally", w)));
+        out.extend(indel_tally.map(|w| ("indel tally", w)));
+        if let Some([aligned, site]) = junction::guard_reach(v) {
+            out.extend([("junction aligned", aligned), ("junction site", site)]);
+        }
+        out
+    }
+
+    /// For the one-row bin of `v` over `reads`: asserts that each zone read (named `z...`) meets
+    /// `only` of the row's intervals and no other, that the bin's counts by regions are its counts
+    /// read whole, and that without the zone reads a counted field changes; gives the fields that
+    /// change (`name: value` as the whole bin has them).
+    fn zone_reads_count(tag: &str, v: &Variant, mut reads: Vec<Record>, only: &[&str], call: (judge::ReadJudge, &str, &AlignmentBackend)) -> Vec<String> {
+        let intervals = rule_intervals(v);
+        let mut zone = 0;
+        for r in reads.iter().filter(|r| r.qname().starts_with(b"z")) {
+            let (s, e) = htslib_span(r);
+            let met: Vec<&str> = intervals.iter().filter(|(_, (lo, hi))| e > *lo && *hi > s).map(|(name, _)| *name).collect();
+            assert!(!met.is_empty() && met.iter().all(|n| only.contains(n)), "zone read [{s}, {e}) meets {met:?}; intervals {intervals:?}");
+            zone += 1;
+        }
+        assert!(zone > 0);
+        let mut without: Vec<Record> = reads.iter().filter(|r| !r.qname().starts_with(b"z")).cloned().collect();
+        let path = temp_bam(&format!("zone-{tag}"), 100_000, &mut reads, bam::CompressionLevel::Fastest);
+        let path_without = temp_bam(&format!("zone-{tag}-without"), 100_000, &mut without, bam::CompressionLevel::Fastest);
+        let variants = vec![v.clone()];
+        let decomposed = vec![None];
+        let header = bam::IndexedReader::from_path(&path).expect("the BAM").header().clone();
+        let bins = build_genomic_bins(&variants, &header, BIN_WINDOW, BIN_MAX_VARIANTS);
+        assert_eq!(bins.len(), 1);
+        let count = |path: &std::path::Path, fetch| bin_count(path, None, &bins[0], fetch, &variants, &decomposed, call, (false, false), None).expect("the bin's counts");
+        let (narrow, whole, less) = (count(&path, BinFetch::Regions), count(&path, BinFetch::Whole), count(&path_without, BinFetch::Whole));
+        assert_eq!((&narrow.0, &narrow.1), (&whole.0, &whole.1), "by regions against read whole");
+        remove_bam(&path);
+        remove_bam(&path_without);
+        let fields = |row: &str| -> Vec<String> {
+            row.trim_start_matches(|c: char| c != '{').trim_matches(|c| c == '{' || c == '}').split(", ").map(|t| t.trim().to_string()).collect()
+        };
+        let (with_zone, without_zone) = (fields(&whole.0[0]), fields(&less.0[0]));
+        let changed: Vec<String> = with_zone.into_iter().filter(|t| !without_zone.contains(t)).collect();
+        assert!(!changed.is_empty() || whole.1 != less.1, "the zone reads change no field");
+        changed
+    }
+
+    /// `n` reads of both alleles of the change of `r` to `a` at `at` on `ctx`, from the 300
+    /// bases each side of it (`allele_reads`), placed on the genome.
+    fn reads_around(rng: &mut Lcg, ctx: &[u8], at: usize, r: &[u8], a: &[u8], n: usize) -> Vec<Record> {
+        let lo = at - 300;
+        allele_reads(rng, &ctx[lo..at + r.len() + 300], 300, r, a, n)
+            .into_iter()
+            .map(|mut rec| {
+                rec.set_pos(rec.pos() + lo as i64);
+                rec
+            })
+            .collect()
+    }
+
+
+    #[test]
+    fn a_read_on_the_read_windows_edge_base_is_fetched_and_counted() {
+        // An SNV row whose read window (repeat span 8, so 10 bases each side) reaches past the
+        // observed-allele scan: a MAPQ 0 read ending on the window's first base, and one starting
+        // on its last, meet only the read window (the guard window of an SNV is the same). They
+        // count in mq0_count, so a reach one base narrower at either end changes it.
+        let mut rng = Lcg::new(0x5eed_0510);
+        let ctx = reference(&mut rng, 10_000);
+        let at = 5_000usize;
+        let alt = if ctx[at] == b'A' { b'C' } else { b'A' };
+        let mut v = build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), std::str::from_utf8(&[alt]).unwrap());
+        v.repeat_span = 8;
+        let (lo, hi) = window::read_window(&v);
+        let mut reads = reads_around(&mut rng, &ctx, at, &ctx[at..at + 1], &[alt], 60);
+        reads.push(plain_read("z0", &ctx, lo as usize - 59, 60, &[], 0));
+        reads.push(plain_read("z1", &ctx, hi as usize - 1, 60, &[], 0));
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let changed = zone_reads_count("edge", &v, reads, &["read window", "guard window"], call);
+        assert!(changed.iter().any(|t| t.starts_with("mq0_count")), "{changed:?}");
+    }
+
+    #[test]
+    fn a_read_only_the_junction_site_meets_is_fetched_and_counted() {
+        // A 60-base deletion the junction judge reads, its first 5 bases repeated after it (the
+        // microhomology the junction slides through) and a 200-base run of a 10-base unit after
+        // it: deleting one more unit reads like the ALT for 194 bases past the windows' first
+        // base. A read starting on the site's last base, past the read window and the observed
+        // scan, meets only the site the other-allele scan reads; it is the longest read there, so
+        // it decides whether that other allele lies past every read's reach (unit_count_unspanned).
+        let mut rng = Lcg::new(0x5eed_0511);
+        let mut ctx = reference(&mut rng, 8_000);
+        let at = 3_000usize;
+        let unit: Vec<u8> = (0..10).map(|_| b"ACGT"[rng.below(4) as usize]).collect();
+        let mut deleted: Vec<u8> = unit[..5].to_vec();
+        deleted.extend((0..55).map(|_| b"ACGT"[rng.below(4) as usize]));
+        deleted[5] = if unit[5] == b'A' { b'C' } else { b'A' };
+        deleted[59] = if ctx[at] == b'G' { b'T' } else { b'G' };
+        ctx[at + 1..at + 61].copy_from_slice(&deleted);
+        for i in 0..200 {
+            ctx[at + 61 + i] = unit[i % 10];
+        }
+        ctx[at + 261] = if unit[0] == b'C' { b'G' } else { b'C' };
+        let r = ctx[at..at + 61].to_vec();
+        let mut v = build_variant(at as i64, std::str::from_utf8(&r).unwrap(), std::str::from_utf8(&r[..1]).unwrap());
+        v.event_ref = Some((at as i64 - 600, String::from_utf8(ctx[at - 600..at + 61 + 660].to_vec()).unwrap()));
+        let site = rule_intervals(&v).into_iter().find(|(n, _)| *n == "junction site").expect("the junction site").1;
+        let mut reads = reads_around(&mut rng, &ctx, at, &r, &r[..1], 120);
+        reads.push(plain_read("z0", &ctx, site.1 as usize - 1, 260, &[], 60));
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let changed = zone_reads_count("junction", &v, reads, &["junction site"], call);
+        assert!(changed.iter().any(|t| t.starts_with("unit_count_unspanned")), "{changed:?}");
+    }
+
+    #[test]
+    fn a_read_only_the_guard_window_meets_is_fetched_and_counted() {
+        // An insertion the exact-carrier rule judges, 30 REF reads through it, one of which shows,
+        // 15 bases before the event, the base the ALT shows there when written without its gap. The
+        // guard asks the reads placed apart from the event whether that base rides on a haplotype of
+        // its own; five such reads end before the read window, inside the guard window only, one of
+        // them showing the base. With them two reads carry it, enough to name a possible minority
+        // haplotype (possible_minority, with the reads placed apart); without them one does not.
+        let mut rng = Lcg::new(0x5eed_0512);
+        let mut ctx = reference(&mut rng, 8_000);
+        let at = 3_000usize;
+        let ins: Vec<u8> = vec![b'G', b'T', b'C'];
+        let row = |ctx: &[u8]| {
+            let a = [&ctx[at..at + 1], &ins[..]].concat();
+            let mut v = build_variant(at as i64, std::str::from_utf8(&ctx[at..at + 1]).unwrap(), std::str::from_utf8(&a).unwrap());
+            v.event_ref = Some((at as i64 - 600, String::from_utf8(ctx[at - 600..at + 600].to_vec()).unwrap()));
+            v
+        };
+        let ev_lo = carrier::grown_event(&row(&ctx)).expect("the grown event").0 as usize;
+        let off = ev_lo - 1 - 15;
+        if ctx[off + 3] == ctx[off] {
+            ctx[off] = if ctx[off] == b'A' { b'C' } else { b'A' };
+        }
+        let v = row(&ctx);
+        assert_eq!(carrier::grown_event(&v).expect("the grown event").0 as usize, ev_lo);
+        let shifted = [(off, ctx[off + 3])];
+        let mut reads: Vec<Record> = (0..30)
+            .map(|k| plain_read(&format!("r{k}"), &ctx, off - 40 + k % 10, 120, if k == 0 { &shifted[..] } else { &[] }, 60))
+            .collect();
+        for k in 0..5 {
+            reads.push(plain_read(&format!("z{k}"), &ctx, off - 100 + k, 104 - k, if k == 0 { &shifted[..] } else { &[] }, 60));
+        }
+        let call = (judge::ReadJudge::Rules, "dna", &AlignmentBackend::SmithWaterman);
+        let changed = zone_reads_count("guard", &v, reads, &["guard window"], call);
+        assert!(changed.iter().any(|t| t.starts_with("possible_minority")), "{changed:?}");
+    }
+
+    #[test]
+    fn at_small_steps_a_bins_regions_give_the_records_of_the_whole_bin_meeting_them_once_and_in_order() {
+        order::with_steps_for_tests(SMALL_STEPS, a_bins_regions_give_the_records_of_the_whole_bin_meeting_them_once_and_in_order);
+    }
+
+    #[test]
+    fn at_small_steps_a_bin_whose_regions_give_records_out_of_order_stops_with_the_order_error() {
+        order::with_steps_for_tests(SMALL_STEPS, a_bin_whose_regions_give_records_out_of_order_stops_with_the_order_error);
     }
 }

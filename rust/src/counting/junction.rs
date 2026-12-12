@@ -1128,6 +1128,24 @@ fn site_interval(first: i64, last: i64) -> (i64, i64) {
     (first, last + 1)
 }
 
+/// The site the other-allele scan ([`present_hidden`]) reads at for the junction `j`: from
+/// the windows' first base through the ALT window's last.
+fn site_of(j: &Junction) -> (i64, i64) {
+    (j.first(), j.last(true))
+}
+
+/// The genome intervals the junction guard ([`guard_read_as`]) reads of a bin's cache for
+/// `v`: the reads aligned at the windows' first base ([`aligned_interval`]), and those at
+/// the site the other-allele scan reads ([`site_interval`] of [`site_of`], which reaches
+/// past the row's read window where the microhomology does). From the row's junction
+/// windows alone, so a bin's fetch can hold them before any read is read; None where the
+/// junction judge does not read `v`.
+pub(crate) fn guard_reach(v: &Variant) -> Option<[(i64, i64); 2]> {
+    let j = junction(v)?;
+    let (first, last) = site_of(&j);
+    Some([aligned_interval(j.first()), site_interval(first, last)])
+}
+
 /// The query position of a read's base at the windows' first base `first`, where it holds
 /// the `n` window bases from there (bases and qualities), as the junction guard reads it;
 /// None otherwise.
@@ -1165,7 +1183,7 @@ fn present_hidden<R: Reads + ?Sized>(
     siblings: &[Variant],
     read_as: ReadAs,
 ) -> PresentHidden {
-    let (first, last) = (j.first(), j.last(true));
+    let (first, last) = site_of(j);
     let at_site = |r: &&Record| counted(r) && reaches_site(r, first, last);
     // the run of the cache that can hold a read at the site
     let (site_lo, site_hi) = site_interval(first, last);
