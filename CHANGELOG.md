@@ -225,6 +225,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   While the read-need test runs, it holds one score table per state of the site, not one in all.
   Plan: `docs/harness/plans/335-phase2.md`.
 
+### Changed — speed: a bin reads only the regions its rows read (#335)
+
+- A BAM's bin no longer reads every record over its whole span. For each row of the bin (and its
+  decomposed form) the engine takes the stretch the row's rules read: its read window, its guard
+  window, the observed-allele scan, the neighbouring-change guard's tallies over the event grown
+  through its repeats, and the long-deletion junction judge's windows and site. Each comes from the
+  function the rule takes its own interval from, so it holds every read the rule reads. The
+  stretches, cut to the bin, merged where they overlap or lie within 2,000 bases of each other, are
+  read one region at a time with the same index query as before; a record the region before already
+  gave is dropped, so on a coordinate-sorted BAM read through its own index the bin's cache is the
+  cache of the whole bin less the records that meet no region (no row reads them), in the same
+  order. Each region's fetch has the sort-order check that a whole bin's fetch has (above): it reads
+  on up to 64 records past the first record that starts at or past the region's end, and where a
+  start falls the sample stops with the sort-order error. A CRAM file is read by whole bins as before
+  (the choice comes from htslib's test of the file's first bytes, not from its name).
+- On a file out of order the checks now read each region, not the whole bin, so whether a bin sees
+  the disorder, and where the error says the order breaks, can differ from a whole-bin read. A region
+  can miss disorder that the whole bin's read would see (a row's record moved late in the file, past
+  the 64 records the check reads on, and outside the bin's other regions): the bin is then counted
+  short of that record with no word, where develop stopped. The checks detect disorder they read; they
+  do not prove order (plan: `docs/harness/plans/335-source-fixes.md` §4.1).
+- No output field changes: every row reads the same records in the same order. Four log outputs can
+  change, as decided for this change:
+  1. the DEBUG line per bin, "Bin tid=T S-E: N reads cached (M filtered: ...)", keeps its bin and
+     counts only the records of its regions;
+  2. the per-BAM warnings "skipped N record(s) stored without bases (SEQ '*')" and "... without base
+     qualities (QUAL '*')" count only such records inside the regions read, so N can fall or the line
+     can be absent. N still depends on how the rows are binned: two rows' pieces merge into one region
+     only inside one bin, so a record between them is read when they share a bin and not when they
+     do not;
+  3. `--trace` prints fewer read-filter and fragment-clip lines (records outside every region are not
+     read);
+  4. a corrupt record outside every row's regions (for example a CIGAR op code the BAM reader cannot
+     decode) no longer stops the run (the sort-order check can read such a record past a region's
+     end, but reads only its contig and start); one inside a row's regions stops it with the same
+     error as before. The same holds for damaged data that no region's fetch reads (a BGZF block
+     that cannot be read, between two regions of a bin; which blocks a region reads, the index
+     decides): where the sort-order check meets it past a region's end, the file is opened again
+     and the run goes on (htslib may write its read error to stderr). With one corrupt record outside every region and another inside one, the run still
+     stops, but at the second in file order where it stopped at the first before, possibly with another
+     error.
+  Plan: `docs/harness/plans/335-phase2.md`.
+
 ### Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)
 
 - Decided, no count change (decided 2026-11-11). RJ-33: the allele comes from the read's own

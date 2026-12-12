@@ -154,11 +154,24 @@ impl Reads for Vec<Record> {
 /// such index, widens a run for the intervals at the line's ends too). Each rule then
 /// meets it in cache order and decodes it (`Record::cigar`, which stops the run) exactly
 /// where it would walking the whole cache.
+///
+/// A bin's cache also keeps what its fetch read ([`ReadCache::fetched_from`]): the bin and
+/// the regions of it fetched. In a debug build every interval a rule asks for, cut to the
+/// bin, must lie inside one of those regions, so a rule reading past what the bin fetched
+/// for it fails every debug test that reaches it.
 pub(crate) struct ReadCache {
     records: Vec<Record>,
     reach: Vec<i64>,
     floor: Vec<i64>,
     unread: Option<(usize, usize)>,
+    fetched: Option<Fetched>,
+}
+
+/// What a bin's fetch read: the bin `[start, end)` and the regions of it fetched, sorted
+/// and disjoint.
+struct Fetched {
+    bin: (i64, i64),
+    regions: Vec<(i64, i64)>,
 }
 
 impl ReadCache {
@@ -192,7 +205,23 @@ impl ReadCache {
             least = least.min(start);
             floor[i] = least;
         }
-        Self { records, reach, floor, unread }
+        Self { records, reach, floor, unread, fetched: None }
+    }
+
+    /// The cache, noting that its records were fetched from the `regions` of the bin `bin`
+    /// (`[start, end)` each): every interval a rule asks for is checked against them in a
+    /// debug build ([`ReadCache::holds`]).
+    pub(crate) fn fetched_from(mut self, bin: (i64, i64), regions: Vec<(i64, i64)>) -> Self {
+        self.fetched = Some(Fetched { bin, regions });
+        self
+    }
+
+    /// Whether the interval `[lo, hi)`, cut to the bin, lies inside one region the bin
+    /// fetched (an empty cut, or a cache with no fetch noted, holds trivially).
+    fn holds(&self, lo: i64, hi: i64) -> bool {
+        let Some(Fetched { bin, regions }) = &self.fetched else { return true };
+        let (a, b) = (lo.max(bin.0), hi.min(bin.1));
+        a >= b || regions.iter().any(|&(r0, r1)| r0 <= a && b <= r1)
     }
 
     /// The run `[a, b)` of cache indices [`Reads::meeting`] reads for `[lo, hi)`: from the
@@ -209,6 +238,7 @@ impl ReadCache {
 
 impl Reads for ReadCache {
     fn meeting(&self, lo: i64, hi: i64) -> &[Record] {
+        debug_assert!(self.holds(lo, hi), "a rule reads [{lo}, {hi}), which its bin's fetch did not hold");
         &self.records[self.run(lo, hi)]
     }
 }
@@ -857,12 +887,20 @@ pub(crate) mod oracle {
     /// bases, qualities: these records carry no tags), with no `unsafe`. False where the
     /// record has no CIGAR.
     pub(crate) fn unknown_op(rng: &mut Lcg, record: &mut Record) -> bool {
-        let mut words = record.raw_cigar().to_vec();
-        if words.is_empty() {
+        let n = record.raw_cigar().len();
+        if n == 0 {
             return false;
         }
-        let k = rng.below(words.len() as u64) as usize;
-        words[k] = (words[k] & !0xf) | (9 + rng.below(7) as u32);
+        let k = rng.below(n as u64) as usize;
+        set_op(record, k, 9 + rng.below(7) as u32);
+        true
+    }
+
+    /// Writes the op code `code` (any of 0 to 15) into word `k` of the record's packed CIGAR,
+    /// its length kept, as [`unknown_op`] does.
+    pub(crate) fn set_op(record: &mut Record, k: usize, code: u32) {
+        let mut words = record.raw_cigar().to_vec();
+        words[k] = (words[k] & !0xf) | code;
         let (qname, seq, qual) = (record.qname().to_vec(), record.seq().encoded.to_vec(), record.qual().to_vec());
         let mut data = qname.clone();
         let qlen = qname.len() + 1;
@@ -877,7 +915,6 @@ pub(crate) mod oracle {
             (record.qname(), record.raw_cigar(), record.seq().encoded, record.qual()),
             (&qname[..], &words[..], &seq[..], &qual[..]),
         );
-        true
     }
 
     /// Whether the record's CIGAR holds an op code past 8.

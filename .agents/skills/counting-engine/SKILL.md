@@ -48,7 +48,8 @@ The `read call` trace line names the deciding rule (`deciding_rule`: `exact_carr
 
 ## Binning (AGENTS.md invariant 1; `architecture.md` §"Binning invariance")
 Variants group into bins of at least `BIN_WINDOW` (10 kb) and at most `BIN_MAX_VARIANTS`
-(200); one `bam.fetch()` per bin, rayon over bins (`build_genomic_bins`). Bin geometry is
+(200); each bin read once (a BAM by the regions its rows read, `fetch_regions`; a CRAM whole),
+rayon over bins (`build_genomic_bins`). Bin geometry is
 performance only, so each bin's fetch must hold every member's full read window, anchor
 included, and its guard window (`window::guard_window`). A co-annotated sibling's ALT read is
 not REF for this row, and a tie between rows is neither row's AD (RJ-5).

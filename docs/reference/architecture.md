@@ -82,7 +82,7 @@ flowchart LR
 
 ## Genomic Binning
 
-To minimise BAM I/O, the Rust engine groups co-located variants into **genomic bins** before counting. A single `bam.fetch()` is issued per bin, and reads fetched for that region are classified against **all variants in the bin** in one pass. For clustered inputs (e.g. a MAF with hundreds of variants on the same gene) this reduces BAM seeks from O(N) per-variant to O(B) per-bin — typically 5-20× fewer I/O operations.
+To minimise BAM I/O, the Rust engine groups co-located variants into **genomic bins** before counting. Each bin is read once (a BAM by the regions its variants' rules read, merged within 2 kb and each through the index; a CRAM over the whole bin), and the reads fetched are classified against **all variants in the bin** in one pass. For clustered inputs (e.g. a MAF with hundreds of variants on the same gene) this reduces BAM seeks from O(N) per-variant to O(B) per-bin — typically 5-20× fewer I/O operations.
 
 This design mirrors the original C++ GBCMS `--max_block_size` / `--max_block_dist` architecture, re-implemented as a pure Rust streaming algorithm.
 
