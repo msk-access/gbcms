@@ -53,7 +53,9 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      tier plain SNV rows the judge and the rules path differ in 29% of rows (most by RJ-13's clipped reads;
      VAF moves by 0.01 or more in 0.36%); no truth set holds a differing row; no tool surveyed routes by
      type. The page's exact option G1 (a read's own diagonal scored without the fill, where the gap cost
-     proves it optimal) is a phase-3 option; its reach is measured first. The hybrid decisions are open.
+     proves it optimal) is a phase-3 option. Its reach (a Python model, `335-phase3.md` "G1"): every state
+     covered for 69.7% of read and row pairs in tier and 47.7% in across (87% to 93% at SNV rows); by the
+     bar, a profile decides. The hybrid decisions are open.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up

@@ -71,6 +71,29 @@ state needs no fill, sources, edge walk or traceback (about 66% of the cycles in
 covers). Its reach (the share of read and state pairs it covers) is measured before any build; it may come
 before E1 and K1, which it makes smaller.
 
+*Reach bar, fixed 2026-12-13 before the count* (a local Python model of the scorer on the batch680 sets'
+slices; aggregates only): G1 goes to a design if, on the tier and across sets, at least half of the read
+and row pairs have every state covered (then the read needs no fill at that row). Below a quarter, G1 is
+dropped. Between, a profile decides. The model's limits: it scores two gapless diagonals (the read's start
+and its end), the states are REF and ALT (and the other two bases at an SNV row) with no found allele and
+no in-cis graph, the copy check is not modelled, and reads come by aligned position.
+
+*Reach, counted 2026-12-13* (`plan670/hybrid/g1_reach.py 60 60 300`: up to 60 runs a set, 60 rows a run, 300
+reads a row; the rows of batch680's `g335_s3cmg_judge` arm):
+
+| Set | Rows | Read and row pairs | Every state covered: all rows | SNV | MNV | INS | DEL | delins | Read and state pairs covered |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| tier, DNA panels | 1,467 | 430,609 | **69.7%** | 87.1% | 6.4% | 32.2% | 15.1% | 5.4% | 84.5% |
+| across, ACCESS | 298 | 80,489 | **47.7%** | 92.8% | 4.9% | 24.7% | 7.4% | 6.9% | 79.1% |
+| wes (indel rows only) | 65 | 11,532 | 5.7% | – | – | 9.0% | 5.9% | 3.0% | 45.8% |
+| hg002 (indel rows only) | 420 | 18,226 | 17.3% | – | – | 16.0% | 20.6% | 12.2% | 49.1% |
+
+By the bar: tier is above half, and across is between a quarter and a half. So a profile decides. The across
+sample holds 47% SNV rows, fewer than production rows (about 90% SNVs); the bar is kept as fixed. At SNV
+rows, 87% to 93% of reads need no fill for any state. At an indel row, a read that spans the event fits one
+state on a gapless diagonal and needs a gap against the other, so G1 skips only the state it fits there; a
+skip per state covers 79% to 85% of the read and state pairs in tier and across.
+
 ## 4. Decisions for the operator
 
 **Decided 2026-12-13:** P1 (a), P2 (a) and P3 as written below. K1 is allowed as run-time dispatch: the wheel
