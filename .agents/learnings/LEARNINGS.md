@@ -33,6 +33,20 @@ regenerating a section.
 
 ---
 
+## [LRN-20261212-001] rule-trigger | a batch note's "no copy" was relayed as a blocker for the floor
+- **Status:** promoted (2026-12-12).
+- **Cause:** rule-trigger. `speed-floor.md` says the C++ tool 1.2.5 runs in place on HPC (allowed
+  2026-10-30; the ledger has it at pf73's first smoke test), but its index line in `MEMORY.md` did not
+  say so, so the file was not opened. Writing `CONTINUITY.md` after #335 phase 2, the agent took the
+  pf97 and pf99 notes ("no copy in the work folder") as the reason their batches had no C++ lines, and
+  wrote that the floor needs a copy inside HPC with the operator's approval. Those batches left the lines
+  out by design (builds against each other). The operator corrected it the same day.
+- **Promotion target:** `.agents/memory/MEMORY.md`, the "Speed floor" line — `DONE:` it now says the C++
+  tool runs in place, no copy. `.agents/memory/speed-floor.md`, "How to apply" — `DONE:` a batch without
+  C++ lines left them out by design. `CONTINUITY.md` "Left" item 1 and the floor bullet — `DONE:` corrected.
+- **Related:** [[speed-floor]]; before stating that a step needs the operator's approval, check the
+  memory and the ledger for an approval already given.
+
 ## [LRN-20261201-002] rule-body | operator tags and chat quotes were written into public website pages
 - **Status:** promoted (2026-12-01).
 - **Cause:** rule-body. The decision protocol sends every count decision to the register

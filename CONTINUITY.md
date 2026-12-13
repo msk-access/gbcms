@@ -33,11 +33,12 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
     phase 2's base (the highest 1.192).
 - **The floor, last measured with S1 only** (pf73 times pf75, about +/-10%): the rules path 0.25 to 0.74 of
   the C++ tool's wall time; the judge path 1.14 at IMPACT 5,000 x 1 and 2.2 to 5.0 at the deep ACCESS and
-  the 9- and 10-BAM cells. pf97 and pf99 timed the builds against each other only: the C++ tool is in the
-  production resources folder, and the work folder has no copy.
+  the 9- and 10-BAM cells. pf97 and pf99 timed the builds against each other only, by design: their
+  batches had no C++ lines.
 - **Left:**
-  1. The floor after phase 2: the C++ tool's lines need a copy of it in the work folder (the operator's
-     approval: a copy inside HPC).
+  1. The floor after phase 2 (plan `docs/harness/plans/335-floor-pf101.md`): a batch with the C++ tool's
+     lines, as pf73 had. The tool (1.2.5) runs in place from the production folder (allowed 2026-10-30;
+     `kit/run_prod.sbatch`); no copy is needed.
   2. K, a SIMD fill (`335-phase2.md` §3.6), decided after that measurement.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a

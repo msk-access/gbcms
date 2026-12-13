@@ -63,8 +63,10 @@ that item run). The share of work the check could skip is not a gain. This holds
 a plan page; `docs/harness/plan-first.md` (item 3) carries the same rule.
 
 **How to apply:**
-- Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
-  on the same BAMs, variant list, reference, filters, counts and threads. Use production sizes, not
+- Measure against the production C++ binary 1.2.5 on HPC, run in place from the production folder
+  (allowed 2026-10-30; `kit/run_prod.sbatch`; no copy into the work folder is needed, and a batch without
+  C++ lines left them out by its own design, not for want of the tool), on the same BAMs, variant
+  list, reference, filters, counts and threads. Use production sizes, not
   the harness's small lists: the C++ tool spends about 8 s loading the reference, which hides the
   per-row cost on small lists. The kit is `kit/run_prod.sbatch` with `kit/manifests/pf71.*`
   (IMPACT and ACCESS, 1 BAM × 1k/5k/20k rows and a 9–10-BAM fillout, whole nodes, 3 repeats).
