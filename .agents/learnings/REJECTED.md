@@ -10,6 +10,18 @@ Newest at the top.
 
 ---
 
+## [REJ-20261213-001] A hybrid by row type: plain or all SNV rows on the rules path, the rest on the judge (H1, H2)
+- **Target:** the read judge's routing (`--read-judge`), `docs/harness/plans/335-hybrid.md`.
+- **Proposed:** for speed, count all SNV rows (H1) or SNV rows with no other listed row within 150 bp (H2)
+  on the rules path, and the rest on the sequence judge.
+- **Reason not chosen (decided 2026-12-13):** at 29% of tier plain SNV rows the paths differ, mostly by
+  RJ-13's clipped reads; H1 and H2 would reverse one judge for every row (2026-10-23), RJ-13 and RJ-33.
+  Every truth outcome ends without a route: real clipped evidence means H1 and H2 drop good reads; false
+  evidence means RJ-13 is wrong for every row type and the fix is in the judge. No surveyed tool routes by
+  row type. The exact form (G1) was measured and stopped: slower than the fill on the panels.
+- **Re-propose only if:** never as a speed option. A change to how clipped reads count goes to the judge
+  for every row type, through the decision protocol (`rj13-clip-check.md`).
+
 ## [REJ-20261114-002] A capped or sampled read-need test for speed (B-even, the first 400) as a fallback behind a time bar
 - **Target:** the sequence judge's read-need test (`needed_by`, RJ-35) and any count rule with a cost.
 - **Proposed:** weigh an even sample of 400 reaching reads (B-even), or keep the first 400, if

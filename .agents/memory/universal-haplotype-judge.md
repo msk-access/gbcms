@@ -166,3 +166,8 @@ approved (S0 rules, S1 per-haplotype PairHMM, S2 quality-masked edit cost, S3 k-
 triage + S1), standalone Rust prototype in the harness; HG002 SV and GIAB TR arms approved. Phasing tools are oracles' sources, not the method:
 population priors may never credit reads. Related: [[genotyper-not-caller]],
 [[msk-assay-facts]], [[working-agreements]]; the decision method is `.agents/rules/decision-protocol.md`.
+
+Decided 2026-12-13: no hybrid by row type. Every row stays on the judge; sending SNV rows to the rules
+path for speed (H1, H2) was rejected, since it would drop RJ-13's clipped reads and reverse one judge,
+RJ-13 and RJ-33 (`docs/harness/plans/335-hybrid.md` §9, `.agents/learnings/REJECTED.md`
+REJ-20261213-001). A doubt about clipped reads is fixed in the judge for every row type.

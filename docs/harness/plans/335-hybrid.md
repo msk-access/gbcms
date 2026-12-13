@@ -1,6 +1,6 @@
 # #335: a hybrid by variant type (the rules path for some rows, the judge for the rest)
 
-Status: research, 2026-12-13 · a count decision: it follows `.agents/rules/decision-protocol.md` · base develop
+Status: decided 2026-12-13: H1 and H2 rejected, H3 measured as G1 and stopped (§9) · a count decision: it follows `.agents/rules/decision-protocol.md` · base develop
 6d280102 · parents: `335-phase3.md` §4 (added on 2026-12-13), the floor (`335-floor-pf101.md` §6), memory
 `speed-floor` and `universal-haplotype-judge`
 
@@ -163,9 +163,24 @@ tool reports proof that a skip costs nothing.
 4. **G1 is a phase-3 option, not a count decision.** It falls under P1 to P3 (decided 2026-12-13). First
    measure its reach: the share of read and state pairs whose own diagonal scores 0 or −4.
 
-## 8. Not done yet
+## 8. Not done yet (before the decision of §9)
 
 - The REF-to-neither cause at about 1,100 plain SNV rows (a trace).
 - Truth for the differing plain SNV rows (an HG002 SNV set, or the patient bases-only oracle), needed only if
   H1 or H2 stays open.
 - For H2: the effects map, every data type, a worked example and the timing (decision protocol).
+
+## 9. Decision (2026-12-13)
+
+1. **H1 and H2 are rejected (decided 2026-12-13).** No row goes to the rules path by its type: the judge
+   stays the one path for every row (decided 2026-10-23). Reasons:
+   - every truth outcome ends without a route by type. If the clipped reads are real ALT evidence, H1 and
+     H2 drop good reads. If they are not, RJ-13 is wrong for every row type, and the fix is in the judge's
+     clip rule, not a route. A tie on HG002 (bwa-mem, no realignment) would not carry to the ABRA2-realigned
+     panels, where the rules path's counts follow the aligner's clips;
+   - H1 and H2 would reverse three decided rules (one judge, RJ-13, RJ-33);
+   - no surveyed tool routes by row type (§6).
+2. **H3 was measured as G1 and stopped** (`335-g1.md` §9): exact, but slower than the fill on the panels.
+3. **The question the hybrid raised is measured as its own task:** are the clipped reads at plain SNV rows
+   real evidence (RJ-13), and which rule moves REF to neither at about 1,100 rows. Plan page
+   `rj13-clip-check.md` (a separate branch). A change that it finds goes to the judge for every row type.

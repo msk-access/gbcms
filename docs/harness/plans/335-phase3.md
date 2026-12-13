@@ -146,7 +146,8 @@ and the traceback over the sets count, so G1 stops; E1 is next.
 keeps its baseline, the AVX2 copy runs only on a CPU that has AVX2, and the scalar copy stays and is tested
 cell for cell against it. Added the same day: measure how often the judge and the rules path differ on plain
 SNV rows, and research a hybrid by variant type (the rules path for some rows, the judge for the rest). The
-hybrid changes counts, so it follows the decision protocol on its own page, `335-hybrid.md`.
+hybrid changes counts, so it follows the decision protocol on its own page, `335-hybrid.md`. H1 and H2 were
+rejected on 2026-12-13 (`335-hybrid.md` §9): every row stays on the judge.
 
 - **P1: the order.** (a) Recommended: E1 first; then W+T and A; each measured on HPC against the commit
   before it (pf97's kind), DNA and RNA arms (phase 2 §3.9); then the floor again (pf101's kind). K1 goes in
