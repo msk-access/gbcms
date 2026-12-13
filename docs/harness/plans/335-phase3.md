@@ -65,7 +65,19 @@ realistic total is 25% to 35%. That can bring IMPACT 20,000 × 1 (29%) and ACCES
 if their profiles look like this one. ACCESS 20,000 × 1 (57%) needs D as well, or it comes back to the
 operator under the 1.5 bound.
 
+**G1, added 2026-12-13** (`335-hybrid.md` §7): where a read's own gapless diagonal scores 0, or −4 with no
+exact copy of the read elsewhere on the haplotype, the gap cost (−7 or less) proves it the optimum, so that
+state needs no fill, sources, edge walk or traceback (about 66% of the cycles in pf103, for the pairs it
+covers). Its reach (the share of read and state pairs it covers) is measured before any build; it may come
+before E1 and K1, which it makes smaller.
+
 ## 4. Decisions for the operator
+
+**Decided 2026-12-13:** P1 (a), P2 (a) and P3 as written below. K1 is allowed as run-time dispatch: the wheel
+keeps its baseline, the AVX2 copy runs only on a CPU that has AVX2, and the scalar copy stays and is tested
+cell for cell against it. Added the same day: measure how often the judge and the rules path differ on plain
+SNV rows, and research a hybrid by variant type (the rules path for some rows, the judge for the rest). The
+hybrid changes counts, so it follows the decision protocol on its own page, `335-hybrid.md`.
 
 - **P1: the order.** (a) Recommended: E1 first; then W+T and A; each measured on HPC against the commit
   before it (pf97's kind), DNA and RNA arms (phase 2 §3.9); then the floor again (pf101's kind). K1 goes in

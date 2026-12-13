@@ -47,10 +47,15 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      page for the next exact option. The profile is done (pf103; the floor plan §7): the fill `run_from` 38.75%
      of the judge's cycles, the edge walk (`touches_edge` with `sources`) 23.8%, the allocator about 9.5%,
      the band, traceback and copy check 11.5%, aux-tag reads 2.3%. The plan page is
-     `docs/harness/plans/335-phase3.md` (draft; decisions P1 to P3 open): E1 (the edge flag in the fill),
+     `docs/harness/plans/335-phase3.md` (P1 to P3 decided 2026-12-13): E1 (the edge flag in the fill),
      K1 (a dispatched AVX2 fill), W+T (lighter sources, fewer tracebacks), A (fewer allocations, tags once).
+     Added the same day: a hybrid by variant type, researched in `docs/harness/plans/335-hybrid.md`. At the
+     tier plain SNV rows the judge and the rules path differ in 29% of rows (most by RJ-13's clipped reads;
+     VAF moves by 0.01 or more in 0.36%); no truth set holds a differing row; no tool surveyed routes by
+     type. The page's exact option G1 (a read's own diagonal scored without the fill, where the gap cost
+     proves it optimal) is a phase-3 option; its reach is measured first. The hybrid decisions are open.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
-     it is K1 in phase 3, under decision P2 (the Out list's CPU-target line).
+     it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.
