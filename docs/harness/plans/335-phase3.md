@@ -94,6 +94,46 @@ rows, 87% to 93% of reads need no fill for any state. At an indel row, a read th
 state on a gapless diagonal and needs a gap against the other, so G1 skips only the state it fits there; a
 skip per state covers 79% to 85% of the read and state pairs in tier and across.
 
+*The engine's own count on HG002* (decided 2026-12-13, option (a): build g1m = 6d280102 +
+`plan670/patches/src_g1m/g1m.diff`, a counter under `GBCMS_JUDGE_G1_MEASURE=1` in `graph.rs::decided_states`
+that only observes; output byte-identical with it on and off; cargo test and clippy 0). The read's own path is
+its aligned positions mapped onto the step-0 band's graph bases; a break in it makes the state not eligible.
+
+| HG002 set | States at step 0 | Covered at 0 | Covered at −4 | Prediction held | Fill and edge time where it held |
+|:--|--:|--:|--:|--:|--:|
+| `pri` (priority indel sites) | 72,523 | 24,859 | 3,973 | 37.7% | 26.8% |
+| `c246` (adjacent pairs) | 212,887 | 38,789 | 45,552 | 36.3% | 33.6% |
+
+1. **At 0 the proof holds:** the fill scored 0 for every covered state, and every one stood at step 0.
+2. **At −4 the proof is not complete.** In a state's graph, another listed row's length-changing allele is a
+   path, not a gap, so the read can change diagonal at no cost: 1,334 states in `c246` (9 in `pri`) scored 0
+   in the fill (1,287 through an insertion allele). Also, 5,500 states covered at −4 did not stand because the
+   floor is 0 where the read's reach holds a repeat (`stand_floor`), and 303 failed the copy check.
+3. **So G1 at −4 needs more checks:** no other row's allele in the read's reach (or a check that no exact
+   route goes through one), the floor at or below −4, and the copy check run as today.
+4. The own path costs 5% to 7% of the fill and edge time it would replace. These HG002 sets are indel sites;
+   pf104 counts the floor kit's cells, which are mostly random positions.
+
+*The profile on the floor kit* (pf104, 2026-12-13: build g1m on pf101's judge lines of the 20,000 rows × 1 BAM
+cells, 4 threads, one repeat; the MAFs equal pf101's, 0 of 20,000 rows differing in each cell; the times are
+thread time with the counter's clocks, not a timing result):
+
+| Cell | States at step 0 | Covered at 0 | Covered at −4 | Prediction held | Fill and edge time where it held | Own path, of fill and edge | −4 states the fill beat | −4 states that did not stand |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| ACCESS 20,000 × 1 | 19,065,486 | 29.6% | 58.1% | 86.2% | **86.6%** | 9.3% | 2,233 (0.02%) | 2.5% |
+| IMPACT 20,000 × 1 | 12,328,654 | 29.4% | 57.5% | 85.9% | **86.1%** | 9.7% | 1,405 (0.02%) | 1.7% |
+
+1. **The profile favours G1.** In pf103 (the same cell and code) the fill and the edge walk were about 62% of
+   the judge's cycles. If G1 skips the 86% of that time where its prediction held, less the own path's 9%,
+   about 48% of the judge's cycles go: near the 57% cut ACCESS 20,000 × 1 needs, and above IMPACT 20,000 × 1's
+   29%. This is an estimate from the counter, not a timing.
+2. **At 0 the proof held again:** no fill beat a covered 0, and 4 of 5.6 million such states touched the
+   band's edge (ACCESS), so the engine ran a wider step for them. G1 must keep that edge rule (or prove it
+   cannot fire on a straight own path).
+3. **At −4, the same two gaps as HG002,** at 0.02% and about 2%: a free route through another row's
+   length-changing allele, and the floor of 0 in repeats. A design closes both before it skips a fill (the
+   checks of item 3 above); how much reach those checks cost is not counted yet.
+
 ## 4. Decisions for the operator
 
 **Decided 2026-12-13:** P1 (a), P2 (a) and P3 as written below. K1 is allowed as run-time dispatch: the wheel
