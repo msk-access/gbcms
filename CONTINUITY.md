@@ -43,10 +43,14 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
     judge's time beyond the rules path). Not level: the ratio still climbs with rows;
   - against pf73's build: the judge 0.608 of the wall time, the rules path 0.334.
 - **Left:**
-  1. D3 of the floor plan (§6), the operator's: (a) profile the judge on ACCESS 20,000 x 1 on HPC and plan
-     the next exact option from it (recommended); (b) K, a SIMD fill (`335-phase2.md` §3.6), about 2% of the
-     judge's time after C, so not enough alone; (c) discuss the three cells as they are, under the 1.5 bound.
-  2. K, a SIMD fill, decided under D3.
+  1. D3 of the floor plan, decided (a) on 2026-12-13: profile the judge on ACCESS 20,000 x 1, then a plan
+     page for the next exact option. The profile is done (pf103; the floor plan §7): the fill `run_from` 38.75%
+     of the judge's cycles, the edge walk (`touches_edge` with `sources`) 23.8%, the allocator about 9.5%,
+     the band, traceback and copy check 11.5%, aux-tag reads 2.3%. The plan page is
+     `docs/harness/plans/335-phase3.md` (draft; decisions P1 to P3 open): E1 (the edge flag in the fill),
+     K1 (a dispatched AVX2 fill), W+T (lighter sources, fewer tracebacks), A (fewer allocations, tags once).
+  2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
+     it is K1 in phase 3, under decision P2 (the Out list's CPU-target line).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.

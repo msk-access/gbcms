@@ -1,7 +1,7 @@
 # #335: the speed floor after phase 2 (HPC batch pf101)
 
 Status: run 2026-12-12 and 2026-12-13 (pf101, and pf102 under D2; D1 and D2 decided (a), 2026-12-12); the
-result is §6; D3 is open · base develop 6d280102 (#335 phase 2 merged) · measurement only: no code change, no
+result is §6; D3 decided (a), 2026-12-13 · base develop 6d280102 (#335 phase 2 merged) · measurement only: no code change, no
 count change · memory `speed-floor` · the batch it repeats: pf73 (`420-cycle-order.md` §1.4)
 
 ## 1. Why
@@ -126,7 +126,8 @@ beyond the rules path is 141.6 s. At 1.5 times the C++ time it may be 60.6 s, a 
 37.3 s, a cut of 74%. From 1,000 to 20,000 rows the judge's extra time grows by 7.1 ms for each added row on
 ACCESS and 4.2 ms on IMPACT (pf73: 10 and 5.6 ms), while the C++ tool's whole time grows by 1.4 and 1.7 ms.
 
-**D3, open (the operator's call; three cells are above 1.5):**
+**D3 (the operator's call; three cells are above 1.5). Decided (a), 2026-12-13:** profile the judge on ACCESS
+20,000 × 1 (pf103, pf91's job kind), then a plan page for the next exact option.
 - (a) Profile the judge on ACCESS 20,000 × 1 on HPC, untraced except for the profiler, to find where its
   time goes after phase 2; then a plan page for the next exact option from that profile. Recommended: the
   three cells need cuts of 23% to 57%, and the options left on file do not reach that.
@@ -137,3 +138,32 @@ ACCESS and 4.2 ms on IMPACT (pf73: 10 and 5.6 ms), while the C++ tool's whole ti
 Files (local, aggregates only): `harness/hpc/out/pf101_agg.md`, `pf101_time.tsv`, `pf102_agg.md`; the scripts
 `kit/local/make_pf101.py`, `agg_pf101.py`, `make_pf102.py`, `agg_pf102.py`; the ledger rows of 2026-12-12
 22:26 to 2026-12-13 09:29.
+
+## 7. The profile under D3 (a) (pf103, 2026-12-13)
+
+pf91's job kind (`kit/run_prof.sbatch`: `perf record -F 999 -N`, a flat profile of self time per function, no
+call graph), on ACCESS 20,000 × 1, build `dv6d28`, the judge and the rules path, 3 repeats on one node each
+(09:56 to 09:59). Every MAF is the same as pf101's (6 of 6). Under perf the judge took 151.9 s of wall time and
+563.5 s of CPU; the rules path 10.2 s and 30.4 s. The judge's cycles are 20.5 times the rules path's, so its
+time beyond the rules path is 95% of its total.
+
+| Share of the judge's cycles | Function (self time) | What it is |
+|--:|:--|:--|
+| 38.75% | `graph::run_from` | the column fill of the read against a state's graph |
+| 14.74% | `graph::sources` | a cell's sources, read back for the edge walk and the traceback |
+| 9.04% | `graph::touches_edge` | the edge walk: from the best ends back through every tying source |
+| 9.5% | libc `malloc`, `free`, `realloc`, `memmove` and the like | memory allocation (the rules path: 0.9%) |
+| 4.51% | `Graph::reading` | the band of a read on a graph |
+| 3.67% | `graph::traceback` | the traceback of the best path |
+| 3.32% | `Lane::scan` | the copy check (S3c) |
+| 2.28% | `bam_aux_next`, `bam_aux_get` | aux-tag reads (the rules path: 0.00%) |
+| 1.45% | `Graph::reached` | |
+
+The rest of the judge is under 1% a function. Against pf91 (2026-12-04, develop 0f17cfd5, before S3b, S5 and
+S3c; the same cell): the fill was 38.6% and the edge walk with its sources 19.3% of a total 18% larger, so
+both kept about their cost in seconds through phase 2. Two facts for the next plan:
+- The fill is 39% of the judge's cycles. K's estimate in `335-phase2.md` §3 (about 2% after C) does not
+  match this profile.
+- The edge walk (`touches_edge` with `sources`) is 24%, more than half of the fill's own cost.
+
+The next options and their decisions are in `335-phase3.md`.
