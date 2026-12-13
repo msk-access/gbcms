@@ -60,9 +60,10 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      edge time (an estimate of about 48% of the judge's cycles). At 0 the proof held; at -4 a design must
      close two gaps (a free route through another row's length-changing allele; the floor of 0 in
      repeats). The design is `docs/harness/plans/335-g1.md`, reviewed by an independent agent (revise:
-     8 findings, all folded in); its decisions G-a to G-d are open, the first being a timing of the
-     level cells (G1a, the certificate's fill; G1b, a sparse frontier) before any build. The hybrid
-     decisions are open.
+     8 findings, all folded in); G-a to G-d decided 2026-12-13. The timing (G-a, local, 0 mismatches):
+     on the panels G1 is slower once the gate and the traceback over the sets count (tier: G1b -9%,
+     across -2%; HG002 +6% to +15%), so G1 stops as designed (`335-g1.md` §9). Next in phase 3: E1.
+     The hybrid by type (H1, H2): the operator was asked whether to reject it (recommended).
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up

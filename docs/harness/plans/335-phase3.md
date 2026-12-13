@@ -137,7 +137,8 @@ thread time with the counter's clocks, not a timing result):
 The design, with its review, is `335-g1.md` (2026-12-13): G1 builds the cells at the level the own path
 proves, so the free route, the floor in repeats and the edge at 0 need no refusal. The review showed that the
 48% above assumes the cells cost nothing; the design times them first (about 30% if they cost a third of the
-fill).
+fill). The timing (2026-12-13, `335-g1.md` §9): on the panels G1 is slower than the fill once the gate
+and the traceback over the sets count, so G1 stops; E1 is next.
 
 ## 4. Decisions for the operator
 
