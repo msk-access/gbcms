@@ -4,12 +4,14 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-13_
 
-## Resume here — #335 phase 2 merged (2026-12-12)
+## Resume here — the floor after #335 phase 2 (2026-12-13)
 
-#335's phase 2 options are all in develop, at 6d280102 (PR #463, S3c, the last). The next steps are
-"Left" in "Now — #335" below; each needs the operator's word first. #333 (the RNA judge) resumes from
+#335's phase 2 options are all in develop, at 6d280102 (PR #463, S3c, the last). The floor after them is
+measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
+D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
+operator's word first. #333 (the RNA judge) resumes from
 `docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes are in the archive.
 
 ## Now — #335, exact speed-ups (plans `335-exact-speedups.md`, `335-phase2.md`, `335-source-fixes.md`)
@@ -31,15 +33,20 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   - Four cells read above 1.03 in 3 repeats (S3a: RNA 1,000 x 1; S3b: three rules cells). The reruns with
     12 more repeats (pf98, pf100) put all four at or below 1.023. Peak memory: no cell above 1.5 times
     phase 2's base (the highest 1.192).
-- **The floor, last measured with S1 only** (pf73 times pf75, about +/-10%): the rules path 0.25 to 0.74 of
-  the C++ tool's wall time; the judge path 1.14 at IMPACT 5,000 x 1 and 2.2 to 5.0 at the deep ACCESS and
-  the 9- and 10-BAM cells. pf97 and pf99 timed the builds against each other only, by design: their
-  batches had no C++ lines.
+- **The floor after phase 2** (pf101, 2026-12-13: pf73's 8 DNA cells, 3 repeats, the C++ tool 1.2.5 in
+  place, develop 6d280102 and pf73's build on the same nodes; pf102: IMPACT 5,000 x 10 with 12 more
+  repeats; plan `docs/harness/plans/335-floor-pf101.md` §6). The median wall over the C++ tool's:
+  - the rules path 0.14 to 0.24 in every cell;
+  - the judge meets it at IMPACT 1,000 x 1 (0.42), IMPACT 5,000 x 1 (0.84) and ACCESS 1,000 x 1 (0.47); 1.00
+    at IMPACT 5,000 x 10 (15 repeats); 1.29 at ACCESS 5,000 x 1; above 1.5 in three cells: IMPACT
+    20,000 x 1 2.02, ACCESS 20,000 x 1 3.25, ACCESS 5,000 x 9 1.88 (cuts of 29%, 57% and 23% in the
+    judge's time beyond the rules path). Not level: the ratio still climbs with rows;
+  - against pf73's build: the judge 0.608 of the wall time, the rules path 0.334.
 - **Left:**
-  1. The floor after phase 2 (plan `docs/harness/plans/335-floor-pf101.md`): a batch with the C++ tool's
-     lines, as pf73 had. The tool (1.2.5) runs in place from the production folder (allowed 2026-10-30;
-     `kit/run_prod.sbatch`); no copy is needed.
-  2. K, a SIMD fill (`335-phase2.md` §3.6), decided after that measurement.
+  1. D3 of the floor plan (§6), the operator's: (a) profile the judge on ACCESS 20,000 x 1 on HPC and plan
+     the next exact option from it (recommended); (b) K, a SIMD fill (`335-phase2.md` §3.6), about 2% of the
+     judge's time after C, so not enough alone; (c) discuss the three cells as they are, under the 1.5 bound.
+  2. K, a SIMD fill, decided under D3.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.

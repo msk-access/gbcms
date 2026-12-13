@@ -1,7 +1,8 @@
 # #335: the speed floor after phase 2 (HPC batch pf101)
 
-Status: draft for the operator, 2026-12-12 · base develop 6d280102 (#335 phase 2 merged) · measurement only:
-no code change, no count change · memory `speed-floor` · the batch it repeats: pf73 (`420-cycle-order.md` §1.4)
+Status: run 2026-12-12 and 2026-12-13 (pf101, and pf102 under D2; D1 and D2 decided (a), 2026-12-12); the
+result is §6; D3 is open · base develop 6d280102 (#335 phase 2 merged) · measurement only: no code change, no
+count change · memory `speed-floor` · the batch it repeats: pf73 (`420-cycle-order.md` §1.4)
 
 ## 1. Why
 
@@ -82,3 +83,57 @@ open, and above 1.5.
 
 The approvals this needs: the operator's yes to this plan. The C++ tool in place is allowed (2026-10-30), and
 the job reads only the work folder. It is the same kind of job as pf73, approved on 2026-11-13.
+
+## 6. Result (2026-12-13)
+
+pf101 ran 24 tasks from 22:37 to 23:12 on 2026-12-12; every run exited 0, and every cell has 3 good repeats of
+each tool. Each MAF has one data line for each input row, for every tool. Two changes from §2 and §5:
+- `dv680` was no longer on HPC. It was rebuilt under the same label from the same staged inputs (develop
+  3be1765b, the same pins and crate set). O reproduces pf73: judge / C++ 0.79 to 5.47 (pf73: 0.76 to 5.27),
+  rules / C++ 0.40 to 0.93 (pf73: 0.39 to 0.94).
+- The fill-outs ran on `cmobic_short` with priority, `--time=02:59:00`, 3 at a time, as the manifests set, not
+  on `cmobic_cpu` for 6 hours. The longest fill-out task took 17 min 26 s.
+
+**The floor** (the median wall over the C++ tool's median wall, 3 repeats; pf102: 15 repeats):
+
+| Data | Rows × BAMs | C++ s | Rules s | Judge s | **Judge / C++** | Rules / C++ | Judge / C++, pf73 | Cut in the judge's extra time for 1.5 | for 1.0 |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| IMPACT | 1,000 × 1 | 14.2 | 2.2 | 6.0 | **0.42** | 0.15 | 0.76 | met | met |
+| IMPACT | 5,000 × 1 | 29.8 | 5.5 | 25.1 | **0.84** | 0.19 | 1.36 | met | met |
+| IMPACT | 20,000 × 1 | 46.4 | 10.9 | 93.9 | **2.02** | 0.23 | 2.98 | 29% | 57% |
+| IMPACT | 5,000 × 10 | 231.4 | 49.9 | 231.3 | **1.00** | 0.21 | 1.64 | met | at the line |
+| ACCESS | 1,000 × 1 | 19.7 | 2.8 | 9.3 | **0.47** | 0.14 | 0.80 | met | met |
+| ACCESS | 5,000 × 1 | 29.7 | 5.6 | 38.3 | **1.29** | 0.19 | 2.33 | met | 26% |
+| ACCESS | 20,000 × 1 | 46.5 | 9.2 | 150.8 | **3.25** | 0.20 | 5.27 | 57% | 74% |
+| ACCESS | 5,000 × 9 | 111.2 | 26.5 | 209.5 | **1.88** | 0.24 | 2.96 | 23% | 54% |
+
+- **The rules path** meets the floor in every cell, at 0.14 to 0.24 of the C++ time.
+- **The judge** meets it in 3 cells and is at the line in IMPACT 5,000 × 10. D2 reran that cell (0.99 in 3
+  repeats) with 12 more repeats of C++ and the judge (pf102): 1.00 over 15 repeats (the paired ratios 0.97 to
+  1.03, 7 above 1 and 8 below). ACCESS 5,000 × 1 is under 1.5. Three cells are above 1.5: IMPACT
+  20,000 × 1 (2.02), ACCESS 20,000 × 1 (3.25) and ACCESS 5,000 × 9 (1.88).
+- **Level: not met.** The judge's ratio still climbs with rows: IMPACT 0.42, 0.84, 2.02; ACCESS 0.47, 1.29,
+  3.25. It climbs a little with BAMs: IMPACT 5,000 rows 0.84 to 1.00 (1 to 10 BAMs); ACCESS 1.29 to 1.88 (1 to
+  9 BAMs).
+- **The cycle's gain** (the new build over pf73's, on the same nodes, the sum of the cells' medians): the
+  judge 0.608 of the wall time and 0.615 of the CPU time (cells 0.54 to 0.68); the rules path 0.334 and
+  0.328 (cells 0.21 to 0.43). §3's guess (judge about 0.68 times S1's 0.76 to 0.96; ACCESS 20,000 × 1 at
+  2.5 to 3.5) holds.
+- **Memory:** the judge's peak is 0.06 to 0.32 of the C++ tool's.
+
+Worked example, ACCESS 20,000 × 1: C++ 46.5 s, the rules path 9.2 s, the judge 150.8 s. The judge's time
+beyond the rules path is 141.6 s. At 1.5 times the C++ time it may be 60.6 s, a cut of 57%; at the floor,
+37.3 s, a cut of 74%. From 1,000 to 20,000 rows the judge's extra time grows by 7.1 ms for each added row on
+ACCESS and 4.2 ms on IMPACT (pf73: 10 and 5.6 ms), while the C++ tool's whole time grows by 1.4 and 1.7 ms.
+
+**D3, open (the operator's call; three cells are above 1.5):**
+- (a) Profile the judge on ACCESS 20,000 × 1 on HPC, untraced except for the profiler, to find where its
+  time goes after phase 2; then a plan page for the next exact option from that profile. Recommended: the
+  three cells need cuts of 23% to 57%, and the options left on file do not reach that.
+- (b) K, the SIMD fill (`335-phase2.md` §3.6): about 2% of the judge's time after C. It cannot close the
+  gap alone.
+- (c) Discuss the three cells as they are, under the 1.5 bound. Accuracy is not cut.
+
+Files (local, aggregates only): `harness/hpc/out/pf101_agg.md`, `pf101_time.tsv`, `pf102_agg.md`; the scripts
+`kit/local/make_pf101.py`, `agg_pf101.py`, `make_pf102.py`, `agg_pf102.py`; the ledger rows of 2026-12-12
+22:26 to 2026-12-13 09:29.
