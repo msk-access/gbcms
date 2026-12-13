@@ -134,6 +134,11 @@ thread time with the counter's clocks, not a timing result):
    length-changing allele, and the floor of 0 in repeats. A design closes both before it skips a fill (the
    checks of item 3 above); how much reach those checks cost is not counted yet.
 
+The design, with its review, is `335-g1.md` (2026-12-13): G1 builds the cells at the level the own path
+proves, so the free route, the floor in repeats and the edge at 0 need no refusal. The review showed that the
+48% above assumes the cells cost nothing; the design times them first (about 30% if they cost a third of the
+fill).
+
 ## 4. Decisions for the operator
 
 **Decided 2026-12-13:** P1 (a), P2 (a) and P3 as written below. K1 is allowed as run-time dispatch: the wheel
