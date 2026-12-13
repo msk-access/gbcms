@@ -4,98 +4,54 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-12_
 
-## Resume here — #334 merged (2026-12-01 12:40)
+## Resume here — #335 phase 2 merged (2026-12-12)
 
-RJ-36 (#334/#333, reads that end inside a run) is in develop: PR #447, merge commit c5aacd9e. It holds 3fabd4ee
-(the rule) and 4b83e3ad (Greptile's one finding: an MNV read with another run length keeps its block's N flag, so
-`n_count` and mFSD's N class keep it). Merged at the operator's word ("Merge now") with one check not run: the macOS
-arm64 Python 3.14 wheel test (GitHub had no macOS runner; the re-run was queued). Every other check passed.
-Issue #334 (J3, acceptance at the default) stays open, so the `d334/` builds stay (retirement checklist). Open in
-the register (`docs/reference/read-judgment.md`): an MNV row's own call and the REF guard's look differ; the two
-paths admit a block in an end insertion differently. Speed floor amended (operator, 2026-12-01: "if we have higher
-accuracy then we can compromise on speed, but it should not increase linearly"; memory `speed-floor`). The bound,
-decided the same day ("yes, level ratio, max 1.5x"; "we should always aim for fast but if not possible the max is
-1.5 for more than that we need to discuss"; "again accuracy is the key"): aim for faster than the C++ tool; only
-where the judge is more accurate and cannot reach that, its ratio stays level as rows, BAMs and depth grow, at most
-1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. Today's cells reach 2.2 to 5.0.
-The #334 trial worktrees are retired: patches and an index in `d334/patches/` (`WORKTREES_RETIRED.md`).
-Next: "Next — 6.8.0" below: #335 speed (M4 done 2026-12-01; source fix B done 2026-12-02; S3b in its PR 2026-12-09;
-S5 after fix A; S3c; then pf77/pf78 with the operator's yes), #333 the RNA
-judge (plan `docs/harness/plans/333-rna-judge.md` §7), #334 acceptance, #331 the default flip, the release.
+#335's phase 2 options are all in develop, at 6d280102 (PR #463, S3c, the last). The next steps are
+"Left" in "Now — #335" below; each needs the operator's word first. #333 (the RNA judge) resumes from
+`docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes are in the archive.
 
-## Resume here (2026-11-18 21:55, before a machine restart)
+## Now — #335, exact speed-ups (plans `335-exact-speedups.md`, `335-phase2.md`, `335-source-fixes.md`)
 
-#333 (the RNA sequence judge) is mid-measurement: read `docs/harness/plans/333-rna-judge.md` §7, its last entry
-("machine restart at 22:00; where to resume"): the scratch copy, M14 done, M16's HPC job ids, and the next steps.
-Nothing of #333 or #335 phase 2 is committed; this worktree's docs edits are uncommitted too.
-
-## Now — #335, exact speed-ups (Stage 3; plan `docs/harness/plans/335-exact-speedups.md`)
-
-Started 2026-11-14 on develop 1b11ffea (#438 merged: the judge fault fix RJ-35; #435 closed). The rule
-(operator, 2026-11-14): speed is never bought with accuracy; a change is kept only if every output field
-of every row is identical on every set, and the whole `--verbose` log too (from 2026-11-15).
-- **Merged:**
-  - S1, build settings (#439, develop 1992fcb4): LTO, one code unit, `libdeflate`, the Rust log cap held to
-    each counting call. CPU over develop's on HPC (pf75, pf76): the rules path 0.52 to 0.78, the judge path
-    0.76 to 0.96, RNA 0.67 to 0.73.
-  - S4, RNA and small items (#440, 8a3966d8; its fix #441, 473e8920): the GTF and the editing database read
-    once per run, keyed by the name as given and the resolved file; no insert size when mFSD is off; the
-    sampled base qualities tallied in pieces; `import gbcms` without polars. RNA CPU 0.87 to 0.91; DNA
-    within noise.
-- **Dropped:** S1b (mimalloc): 0 rows differ, but 1 judge run in about 3,500 ended with a segmentation
-  fault at exit.
-- **Left:** S2 (shared scans), S3 (the judge's work done once), S5 (a narrower fetch per bin), and the
-  judge's kernel (its own plan). The budget is spent: builds 8 of 8, HPC batches 3 of 3; the one rerun
-  (0 of 1) is held for M2's two IMPACT cells on Gold 6348 nodes. More needs the operator's approval.
-- **The floor, with S1** (pf73 times pf75, about +/-10%): the rules path 0.25 to 0.74 of the C++ tool's
-  wall time; the judge path under 1 only at 1,000 rows x 1 BAM, 1.14 at IMPACT 5,000 x 1, 2.2 to 5.0 at
-  the deep ACCESS and the 9- and 10-BAM cells. M2: the read call is 44 to 69% of the judge's CPU; M3: reads
-  with best score 0 hold 85 to 87% of the scoring clock.
-- **Harness:** the gate `batch680/gate335.py` (18 arms with three log arms and the RNA fill-out; baseline
-  `fin682`, develop 1b11ffea); the frozen builds `src_s1c`, `src_s1d`, `src_s4b`, `src_s4c` and others.
-  After #335 closes, the retirement checklist (`docs/harness/measurement-harness.md`).
-- **Next (operator, 2026-11-16):** plan S2, S3 and S5 "meticulously including research and solutions for
-  the source and class". The draft: `docs/harness/plans/335-phase2.md` (research in the session's
-  `scratchpad/speed2/plan2/`). Approved 2026-11-16 11:14 as drafted (PR #442); D2 decided 11:50, (a):
-  accept S5's log change; D3 (F1, F2 tickets) open.
-  - Done: S2 with V (#443, merged; gate 0 differences on all 18 arms). S3a (gate 0 differences against
-    `s2`; its PR): CPU 0.88, peak memory 1.37 on the HG002 SV judge arm, within the operator's limit
-    (2026-11-16: memory may rise when time falls and accuracy holds, up to 2 times develop's peak before
-    phase 2; above 1.5 times named). Builds 3 of 9, reviews 2 of 5.
-  - Done: M4, the counter build (`335-phase2.md` §7). HPC, 2026-11-17, ACCESS 20,000 x 1 and 5,000 x 9: the
-    read call is 92% and 89% of the judge's programme cost; 85% and 83% of all programme cost needs no full programme
-    at L = -6 (93% and 92% at L = -8); the bound check finds 0 bad states. Again on develop 03b4376e
-    (2026-12-01, local, 10 arms): RJ-36 changes none of these counts, so no new HPC run; the counters
-    change no output (MAF rows identical on every arm); the gate gives 0 differences on all 18 arms
-    (counters on, against develop `dev03b`; the next #335 builds are gated against develop 03b4376e or later).
-  - Done: source fix B (F2-a, decided 2026-11-18 as D6, with D7; register RJ-37), 2026-12-02: each copy
-    of a read gets its own call at every memory budget. The gate gives 0 differences on all 18 arms against
-    develop 03b4376e; CPU time and peak memory are unchanged within noise.
-  - Done: S3b in the read call (branch `feature/335-s3b-read-call`, commit 635d4086, PR opened
-    2026-12-09). A bit-set certificate cut at L = -8 settles a widened narrow band when the shift is 16
-    bases or more past the slack (`CERT_SHIFT_MIN`); a gate sends reads with 3 or more unexplained graph
-    gaps to the programme; the programme keeps develop's own walks; `interior` is always inlined. No count
-    changes: the 18-arm local gate gives 0 differences; HPC pf92 (8 production cells, both paths, 3
-    repeats) 0 rows differ on 441,000 MAF lines per path. CPU against develop: local HG002 insertions
-    0.75, tandem repeats 0.76, panel 0.90; HPC judge path 0.980 to 1.009, rules path 0.980 to 1.017
-    (pf93, 12 repeats on the one cell that read 1.038 in 3: 1.001). The production cells stay level.
-  - Merged to develop on 2026-12-11, PR #458: source fix A (A7, D5) with the wide read in one step of 16 Mb
-    (D10) (plan `335-source-fixes.md` §8, §12.9). The 18-arm gate gives 0 differences; HPC pf95 0 rows differ
-    in 450 MAF comparisons. Three rules-path cells over 1.03 of develop's CPU are accepted (IMPACT 1,000 x 1 at
-    1.069; two cells at about 1.03; decided 2026-12-10). The review's last finding, a failed reopen after a
-    look-ahead read error, is an accepted limit with two stronger tests (O3, decided 2026-12-11; plan §13),
-    branch `fix/335-reopen-test` (worktree `.claude/worktrees/335-a7`).
-  - Next: S5 after source fix A (A7, D5), rebased and gated again; S3c; then pf77 and pf78 on HPC (the
-    operator's yes first). The floor gap at the deep ACCESS and 9- and 10-BAM cells (2.2 to 5.0) is still
-    open. HG002 SV (deletions of 50 bases or more) stays slow: no #335 option targets that class.
-  - Measured: M5 (local shares, `plan2/measure/MEASURE.md`): the site build is 45-58% of the judge on
-    HG002 and a deep panel (14% at ACCESS on HPC). M6 (pf75): one sample keeps its 4 CPUs 86-98% busy on
-    the judge path, 53-94% on the rules path.
-- **Two findings outside #335** (from the code, not reproduced; own tickets): F1, the junction judge's
-  scan reads past the one-row geometry's fetch (invariant 1, test geometry only); F2, the verdict cache's
-  key leaves out qualities, so a rare duplicated record can get another call between runs.
+The rule (operator, 2026-11-14): speed is never bought with accuracy; a change is kept only if every output
+field of every row is identical on every set, and the whole `--verbose` log too. Every change below met it
+on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in every compare.
+- **Merged, stage 1:** S1, build settings (#439); S4, RNA and small items (#440, its fix #441). S1b
+  (mimalloc) was dropped: 1 judge run in about 3,500 ended with a segmentation fault at exit.
+- **Merged, phase 2:** S2, shared scans (#443); S3a, the judge's small proved items (#444); source fix B,
+  each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
+  source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
+  per bin (#462); S3c, one band, one copy check and shared first columns per site (#463).
+- **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
+  old, the sum of the cells' medians, rules path / judge path:
+  - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
+  - S3b over develop e8a62705: 1.003 / 0.992. S5 over develop 4ddb259e: 0.778 / 0.978.
+  - S3c over develop ed36d77a: 1.003 / 0.866 (every judge cell 0.847 to 0.937).
+  - Four cells read above 1.03 in 3 repeats (S3a: RNA 1,000 x 1; S3b: three rules cells). The reruns with
+    12 more repeats (pf98, pf100) put all four at or below 1.023. Peak memory: no cell above 1.5 times
+    phase 2's base (the highest 1.192).
+- **The floor, last measured with S1 only** (pf73 times pf75, about +/-10%): the rules path 0.25 to 0.74 of
+  the C++ tool's wall time; the judge path 1.14 at IMPACT 5,000 x 1 and 2.2 to 5.0 at the deep ACCESS and
+  the 9- and 10-BAM cells. pf97 and pf99 timed the builds against each other only: the C++ tool is in the
+  production resources folder, and the work folder has no copy.
+- **Left:**
+  1. The floor after phase 2: the C++ tool's lines need a copy of it in the work folder (the operator's
+     approval: a copy inside HPC).
+  2. K, a SIMD fill (`335-phase2.md` §3.6), decided after that measurement.
+  3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
+     front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
+     site's states (at most about 64). No output change.
+  4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11): SIGSEGV in Python's
+     shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's progress refresh thread
+     (`pipeline.py`, `with Progress(...)`). Its output was complete, and the rerun was identical. S1b's
+     fault at exit had the same rate; whether it had the same cause is not checked. Not yet in the
+     harness's "Known effects".
+  5. F1 (`335-phase2.md` §3.8): the long-deletion junction judge's scan reads past the one-row window
+     (invariant 1, test geometry only), for its own ticket.
+- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_s3cmt`
+  (274b7486, the code of develop 6d280102). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The
+  HPC ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
 
 ## Now — 6.8.0 starts (tracker #420)
 
