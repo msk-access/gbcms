@@ -33,6 +33,19 @@ regenerating a section.
 
 ---
 
+## [LRN-20261213-001] rule-body | two masks written on the spot printed parts of patient read names
+- **Status:** promoted (2026-12-13).
+- **Cause:** rule-body. `security.md` says to write the sanitizer first and send every printed line
+  through it, but did not say which sanitizer or that a mask written on the spot is not one. In the
+  clip check (RJ-13), two quick looks at traced patient logs used such masks: a count of line kinds by
+  their first characters printed the instrument, run and flowcell fields of a read name; a
+  `sed 's/read=[^ :]+/read=X/'` stopped at the name's first colon and printed its run, flowcell, lane,
+  tile and coordinates. No sample ID or patient path was printed. Every later line went through
+  `judge680/rbr/san`.
+- **Promotion target:** `.agents/rules/security.md`, the "Whoever inspects patient reads" bullet:
+  `DONE:` a mask written on the spot is not a sanitizer; patient log lines print only through the
+  tested `~/test/gbcms/harness/plan670/judge680/rbr/san`.
+
 ## [LRN-20261201-002] rule-body | operator tags and chat quotes were written into public website pages
 - **Status:** promoted (2026-12-01).
 - **Cause:** rule-body. The decision protocol sends every count decision to the register
