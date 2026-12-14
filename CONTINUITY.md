@@ -81,7 +81,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      13.4%; memory at most 1.039x). The arm64 loss is accepted as a platform effect (E-e, decided
      2026-12-14), and E1 is merged into develop as PR #466 (d5160d4a; no actionable bot comment). Its
      builds (`src_e1a`; HPC `e1lt`, `o335e1a`) are retired when #335 closes. Next in phase 3 (P1 (a)): W+T
-     and A, each timed against d5160d4a; each needs the operator's word first.
+     timed against d5160d4a, then A timed against W+T's merge (or d5160d4a if W+T does not merge); each
+     needs the operator's word first.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up

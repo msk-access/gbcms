@@ -143,9 +143,11 @@ tool reports proof that a skip costs nothing.
 
 ## 7. What this means for the options
 
-1. **H1 and H2 change counts and drop a decided rule.** At 29% of plain SNV rows they would count fewer reads
-   (RJ-13's clipped reads) and move REF and neither. They also amend RJ-33. The change per row is small
-   (VAF moves by 0.01 or more in 0.36% of rows), but the protocol needs truth, and none is measured.
+1. **H1 and H2 change counts and drop a decided rule.** At 18.7% of plain SNV rows (2,815 of 15,088) they
+   would count fewer reads in depth (RJ-13's clipped reads), and fewer ALT reads at 16.7% (2,514); some
+   count differs at 29.5% (4,444). They would also move REF and neither, and they amend RJ-33. The change
+   per row is small (VAF moves by 0.01 or more in 0.36% of rows), but the protocol needs truth, and none is
+   measured.
 2. **A route by row type sees only listed rows.** Pileup fails at an SNV for reasons the rows do not list: a
    clip, an unlisted indel, a second mismatch nearby. Other tools route by these signs in the reads.
 3. **H3 has a concrete exact form: per read and state, not per row (G1).** The judge's scorer
@@ -153,7 +155,10 @@ tool reports proof that a skip costs nothing.
    any alignment with a gap scores −7 or less. Along the read's own gapless diagonal:
    - a score of 0 is the best any alignment can score, so it is the optimum;
    - a score of −4 (one confident mismatch) beats every gapped alignment; it is the optimum unless the read
-     fits exactly at another offset on the haplotype (the copy check's case).
+     fits exactly at another offset on the haplotype (the copy check's case), or another listed row's
+     length-changing allele lies in the read's reach: in the state's graph that allele is a branch, not a
+     gap, so the read can change diagonal at no cost and score 0 (measured later: `335-phase3.md` §3, 1,334
+     states in `c246`; `335-g1.md` §2).
 
    For a read with no clip and no indel near the site, each state's score at an SNV row is then known
    without the fill. The fill, the sources, the edge walk and the traceback are about 66% of the judge's

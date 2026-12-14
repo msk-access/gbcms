@@ -141,7 +141,8 @@ fill). The timing (2026-12-13, `335-g1.md` §9): on the panels G1 is slower than
 and the traceback over the sets count, so G1 stops; E1 is next.
 E1 (`335-e1.md`) is merged into develop (PR #466, d5160d4a, 2026-12-14): exact on the 18-arm gate, the
 judge's own CPU 12.5% lower on HPC (x86), 8.7% higher on one local arm64 set (accepted as a platform effect,
-E-e). Next in the order (P1 (a)): W+T and A, each against d5160d4a.
+E-e). Next in the order (P1 (a), each against the commit before it): W+T against d5160d4a, then A against
+W+T's merge (or against d5160d4a if W+T does not merge).
 
 ## 4. Decisions for the operator
 
