@@ -1,15 +1,15 @@
 # RJ-13 at substitution rows: are reads whose soft clip holds the site real evidence? (clip check)
 
-Status: research, 2026-12-13 · a count question: it follows `.agents/rules/decision-protocol.md` · base develop
+Status: decided 2026-12-13: option K, RJ-13 kept as it is · a count question: it follows `.agents/rules/decision-protocol.md` · base develop
 6d280102 (the current code) and 44b02197 (batch680's traced arms) · parents: `335-hybrid.md` §5 and §8 (the
 hybrid by type, rejected by the operator on 2026-12-13), #304 (clip admission decided 2026-10-26), #331, #333.
-No count changes on this page: it measures and ends with options.
+No count changes on this page: it measures, sets out options (§8) and records the decision (§9).
 
 **In short.** The clipped reads the judge admits at SNV rows are real evidence with a small excess of errors:
 240 of 242 right on HG002, about 98% right on the patient rows (E2 by the strictest measure), no class below 90%.
 No narrowing passes its bar on both truth sets, and turning clips off at substitution rows removes about 56 right
-reads per wrong one (and 8% of MNV ALT reads). The measurements favour keeping RJ-13 (option K, §8). The
-REF-to-neither reads are the judge's decided margin (§6 M3), not a clip effect.
+reads per wrong one (and 8% of MNV ALT reads). The measurements favour keeping RJ-13 (option K, §8), decided on
+2026-12-13 (§9). The REF-to-neither reads are the judge's decided margin (§6 M3), not a clip effect.
 
 ## 1. The question
 
@@ -566,3 +566,18 @@ rows, before any build; no count changes on this page.
 | RNA | out by D1 | | none admitted |
 
 ACCESS is not split by collapser generation (42 admitted reads in all).
+
+## 9. Decision (2026-12-13)
+
+- **K is decided (2026-12-13).** RJ-13 stays as it is at every row type: a soft clip inside the fragment, on an
+  inward pair, holds the read's own bases and is judged by the same rules at SNV, MNV and indel rows.
+- **N (`clean:0`) is not taken:** it fails bar O at HG002 (it keeps 68% of the right clip reads) and removes about
+  14 right reads per wrong one on the patient rows.
+- **X (no clip at substitution rows) is not taken:** it removes about 56 right reads per wrong one at plain SNVs
+  and 8% of the ALT reads at MNV rows, brings back the read-end reference bias, and splits one clip rule by row
+  type against #304.
+- **The residual stays named:** about 1.7% wrong ALT among admitted clips at IMPACT tumour, most in long clips with
+  many mismatches. The matched-normal settling test (§8) stays listed as the way to settle it. It is not
+  scheduled; on HPC it is a new kind of job that reads clinical BAMs, so it runs only after the operator's yes.
+- **The REF-to-neither moves stay as they are:** they are the judge's decided margin (§6 M3), so nothing changes
+  there.
