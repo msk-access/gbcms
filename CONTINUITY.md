@@ -4,11 +4,12 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-13_
+_Last updated: 2026-12-14_
 
-## Resume here — the floor after #335 phase 2 (2026-12-13)
+## Resume here — #335 phase 3 after E1 (2026-12-14)
 
-#335's phase 2 options are all in develop, at 6d280102 (PR #463, S3c, the last). The floor after them is
+Phase 3's E1 (the edge flag in the fill) is in develop at d5160d4a (PR #466); the next phase-3 options
+(W+T, A, then K1) start from it. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
 measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
 D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
 operator's word first. #333 (the RNA judge) resumes from
@@ -25,6 +26,7 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
   per bin (#462); S3c, one band, one copy check and shared first columns per site (#463).
+- **Merged, phase 3:** E1, the edge flag carried in the fill (#466, d5160d4a, 2026-12-14).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -76,8 +78,10 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      lower on IMPACT 20,000 x 1 (the walk's 23.8% gone, the fill 8.4 points dearer, no single hot line).
      E1 went on to §5.3 (E-d, decided 2026-12-14) and passed it: the 18-arm gate is exact (0 differences,
      every arm), and the HPC timing (pf106, §11) cuts the judge's own CPU 12.5% (every DNA cell 11.2% to
-     13.4%; memory at most 1.039x). Open with the operator: accept the arm64 loss as a platform effect,
-     and push `feature/335-e1-edge-flag` for a PR to develop.
+     13.4%; memory at most 1.039x). The arm64 loss is accepted as a platform effect (E-e, decided
+     2026-12-14), and E1 is merged into develop as PR #466 (d5160d4a; no actionable bot comment). Its
+     builds (`src_e1a`; HPC `e1lt`, `o335e1a`) are retired when #335 closes. Next in phase 3 (P1 (a)): W+T
+     and A, each timed against d5160d4a; each needs the operator's word first.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up

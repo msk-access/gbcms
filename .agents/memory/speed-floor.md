@@ -87,4 +87,11 @@ a plan page; `docs/harness/plan-first.md` (item 3) carries the same rule.
 - Report times with the rows (variants) and reads per data set, so a ratio such as "2× slower" has
   concrete numbers behind it.
 
+**x86 decides where arm64 disagrees** (decided 2026-12-14, #335's E1). Local timings run on Apple arm64;
+production runs on x86 (HPC). A change to the judge's fill moved in opposite directions: E1 was 8.7%
+slower in the judge's own CPU on one local arm64 set (runs under 5 s) and 12.5% faster on every x86
+production cell. The operator accepted the arm64 loss as a platform effect, and E1 merged (PR #466).
+How to apply: for a fill-level change (K1 and the like), profile on x86 (`perf` on HPC) early, before a
+local arm64 bar stops it; name any arm64 loss to the operator.
+
 Related: [[universal-haplotype-judge]], [[working-agreements]].
