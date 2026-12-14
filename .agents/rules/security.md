@@ -56,6 +56,10 @@ of the conversation. The operator decided (2026-10-26, after asking what reaches
     name (positions are allowed since 2026-11-14), not even while debugging. Every brief that touches
     patient reads says so.
     (Operator 2026-10-29, after two agents printed patient positions and a read name.)
+    A mask written on the spot (a `sed` on `read=`, a count of line prefixes) is not a sanitizer:
+    patient log lines print only through the tested one, `~/test/gbcms/harness/plan670/judge680/rbr/san`.
+    (2026-12-13: a prefix count printed the first fields of a read name, and a `read=[^ :]+` mask
+    stopped at the name's first colon and printed the rest.)
   - The sanitizer covers stderr too. Libraries print file names (htslib's "index older than
     data" warning names the BAM, which is a sample ID); merge stderr into the filtered stream or
     send it to a file that never prints. (2026-10-30: an agent's tool output showed WES BAM names.)
