@@ -14620,7 +14620,7 @@ it shows in review instead of slipping in with an unrelated fix.</p>
 <td style="text-align: left;">RJ-13</td>
 <td style="text-align: left;">An aligner clips the bases it cannot place, often the variant itself; they are still the molecule's bases.</td>
 <td style="text-align: left;">Soft-clipped bases inside the fragment are the read's own bases, judged by the same rules (an RNA read's clips are not evidence, RJ-18); split reads (SA) join their molecule and count once across the given breakpoints. Policy adopted now, built in 6.7.0.</td>
-<td style="text-align: left;">C15 #173, C7 #144, C18 #177, decided 2026-10-02</td>
+<td style="text-align: left;">C15 #173, C7 #144, C18 #177, decided 2026-10-02. Re-checked 2026-12-13 at SNV and MNV rows (<code>docs/harness/plans/rj13-clip-check.md</code>): kept.</td>
 </tr>
 <tr>
 <td style="text-align: left;">RJ-14</td>
@@ -14991,6 +14991,12 @@ mask, or hard); samtools and bcftools mpileup always discard unmapped reads, nul
 overlapping mates' duplicate bases by quality 0, and bcftools caps base quality at
 max-BQ; bam-readcount filters nothing by default; VarDict, Strelka2, freebayes,
 LoFreq and GetBaseCounts document none of these cases.</p>
+<p>Re-check of RJ-13 at SNV and MNV rows (2026-12-13, <code>docs/harness/plans/rj13-clip-check.md</code>).
+On HG002 (GIAB truth per read) 240 of 242 clip-admitted reads were right; on IMPACT
+tumour rows about 98% were right by a third-base estimate (E2), no class below 90%.
+No narrowing passed its bar on both truth sets. No clip at substitution rows would
+remove about 56 right reads per wrong one and bring back the read-end reference
+bias. RJ-13 kept as it is.</p>
 <p>Evidence behind RJ-14 and RJ-15 (2026-10-02). RJ-14 changed no row on RC DNA,
 FORTE or WES (144 of 144 files byte-identical); it decides synthetic shapes the
 read census calls ALT. RJ-15 was prototyped three ways and measured against
