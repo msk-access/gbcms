@@ -83,6 +83,16 @@ impl ErrorModel for ShortReads {
 /// Unreachable.
 const NEG: i32 = i32::MIN / 4;
 
+/// The empty cell of the programme's arrays ([`run_from`]): each cell holds 2 × its value + its
+/// edge flag, so the empty cell reads back as [`NEG`].
+const NEG2: i32 = 2 * NEG;
+
+/// A cell's value: the cell without its edge flag ([`run_from`]).
+#[inline(always)]
+fn value(cell: i32) -> i32 {
+    cell >> 1
+}
+
 /// One segment of the graph: the reference's bases over a span, or the allele a row
 /// spells in place of the REF bases over its span.
 #[derive(Debug, Clone)]
@@ -748,7 +758,7 @@ fn poison(ws: &mut Workspace) {
     ws.marks.iter_mut().for_each(|c| *c = (g() % stale) as u32);
     ws.ends.iter_mut().chain(ws.interiors.iter_mut()).for_each(|c| *c = (g() as u32, g() as u32));
     ws.stack.iter_mut().for_each(|c| *c = (g() as u32, g() as u32, g() as u8));
-    ws.snap = ((g() % 2_001) as i32 - 1_000, (0..g() % 8).map(|_| (g() as u32, g() as u32)).collect());
+    ws.snap = ((g() % 2_001) as i32 - 1_000, (0..g() % 8).map(|_| (g() as u32, g() as u32)).collect(), g() % 2 == 0);
     ws.copy_reach.iter_mut().for_each(|c| *c = g() % 2 == 0);
     ws.copy_states.iter_mut().for_each(|c| *c = g());
     ws.cert.poison(g);
@@ -779,7 +789,8 @@ impl Workspace {
     }
 }
 
-/// Reusable arrays for the programme: per cell of the band, A, E and F (the insertion), the
+/// Reusable arrays for the programme: per cell of the band, A, E and F (the insertion; each
+/// 2 × its value + its edge flag after [`run_from`], the values alone after [`run_reference`]), the
 /// read's leftover costs, one column's view of its predecessors, the cells the best ends
 /// lie at, and the edge search's marks and stack; the reference programme's edge bits and
 /// directions.
@@ -804,9 +815,9 @@ pub(crate) struct Workspace {
     last_cert: bool,
     /// The certificate's sets ([`cert::certify`]): the last band it was run over.
     cert: cert::Cert,
-    /// The programme's best total and ends as they stood before a base's column, kept for
-    /// the states laid out alike that start from it ([`decided_states`]).
-    snap: (i32, Vec<(u32, u32)>),
+    /// The programme's best total, ends and edge flag as they stood before a base's column,
+    /// kept for the states laid out alike that start from it ([`decided_states`]).
+    snap: (i32, Vec<(u32, u32)>, bool),
     /// The last full check for copies off the band ([`Lanes::scan`]): whether each base of its
     /// band is in the read's reach, and each base's lanes up to the copy it found; a check
     /// started from another's ([`Lanes::scan_after`]) keeps its own lanes in the second.
@@ -839,7 +850,7 @@ pub(super) trait Cells {
     fn f(&self, v: usize, i: u32, x: usize) -> i32;
 }
 
-/// The programme's arrays.
+/// The programme's arrays, their values ([`value`]).
 struct Arrays<'w> {
     a: &'w [i32],
     e: &'w [i32],
@@ -849,15 +860,15 @@ struct Arrays<'w> {
 impl Cells for Arrays<'_> {
     #[inline(always)]
     fn a(&self, _: usize, _: u32, x: usize) -> i32 {
-        self.a[x]
+        value(self.a[x])
     }
     #[inline(always)]
     fn e(&self, _: usize, _: u32, x: usize) -> i32 {
-        self.e[x]
+        value(self.e[x])
     }
     #[inline(always)]
     fn f(&self, _: usize, _: u32, x: usize) -> i32 {
-        self.f[x]
+        value(self.f[x])
     }
 }
 
@@ -905,9 +916,11 @@ fn interior(g: &Graph, band: &GraphBand, v: usize, lo: u32, hi: u32, n: u32) -> 
 /// Column by column (each base's rows in one pass): the predecessors' cells are read a
 /// predecessor at a time over the rows it holds, into the column's diagonal and deletion,
 /// then the column's rows are filled in order (the insertion runs down the column). A, E
-/// and F are kept per cell, so the edge (`TRACK`, [`touches_edge`]) and the traceback
-/// ([`traceback`]) are read back from them for the cells they need ([`sources_in`]) instead of
-/// being carried through every cell. Every value, the best end and the edge flag are
+/// and F are kept per cell, each as 2 × its value + its edge flag: the flag is set on the
+/// cells on the band's edge ([`interior`], where `TRACK`), and the maximum of two cells is the
+/// maximum value with the OR of the flags of those that tie, so the flag is carried through
+/// every cell at the cost of the values. The traceback ([`traceback`]) reads the values back
+/// for the cells it needs ([`sources`]). Every value, the best end and the edge flag are
 /// [`run_reference`]'s, cell for cell: a maximum keeps the first predecessor reaching it,
 /// the edge flag is the OR over every tie, and the best end the first by row, then base.
 fn run<M: ErrorModel, const TRACK: bool>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace) -> GraphRun {
@@ -916,9 +929,10 @@ fn run<M: ErrorModel, const TRACK: bool>(m: &M, read: &[u8], g: &Graph, band: &G
 
 /// [`run`], its columns before base `start.1` taken from `start.0`'s run over the same
 /// band of a graph laid out alike whose bases are the same before it ([`Graph::layout_until`];
-/// its best total and ends there from its snapshot), and with `snap_at` its own best total
-/// and ends kept as they stand before that base's column. Every cell, the score and its end
-/// are [`run`]'s.
+/// its best total, ends and edge flag there from its snapshot), and with `snap_at` its own best
+/// total, ends and edge flag kept as they stand before that base's column. Every cell, the
+/// score, its end and the edge flag are [`run`]'s. Without `TRACK` the cells are doubled too,
+/// every flag 0, so the readers ([`value`]) read every run's cells alike.
 fn run_from<M: ErrorModel, const TRACK: bool>(
     m: &M,
     read: &[u8],
@@ -929,7 +943,8 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
     snap_at: Option<usize>,
 ) -> GraphRun {
     let n = read.len() as u32;
-    let (open, ext) = (m.gap_open(), m.gap_extend());
+    // the costs as the cells hold them: doubled, the edge flag below them
+    let (open, ext) = (2 * m.gap_open(), 2 * m.gap_extend());
     ws.lead.clear();
     ws.lead.push(0);
     for &b in read {
@@ -941,18 +956,20 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
     // first, a row's cell before the next row's), so the arrays need no clearing.
     for v in [&mut ws.a, &mut ws.e, &mut ws.f] {
         if v.len() < cells {
-            v.resize(cells, NEG);
+            v.resize(cells, NEG2);
         }
     }
     let rows = n as usize + 1;
     for v in [&mut ws.col.diag, &mut ws.col.en] {
         if v.len() < rows {
-            v.resize(rows, NEG);
+            v.resize(rows, NEG2);
         }
     }
     ws.ends.clear();
     let total_lead = ws.lead[n as usize];
     let mut score = total_lead;
+    // whether the path of a cell scoring the best total (or one as good) touches the band's edge
+    let mut clipped = false;
     let mut from = band.v0;
     if let Some((src, q)) = start {
         let q = q.clamp(band.v0, band.v1);
@@ -962,6 +979,7 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
         ws.f[..cells].copy_from_slice(&src.f[..cells]);
         score = src.snap.0;
         ws.ends.extend_from_slice(&src.snap.1);
+        clipped = src.snap.2;
         from = q;
     }
     let snap_at = snap_at.map(|q| q.clamp(band.v0, band.v1));
@@ -970,7 +988,7 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
         let lead = &lead[..];
         for v in from..band.v1 {
             if snap_at == Some(v) {
-                *snap = (score, ends.clone());
+                *snap = (score, ends.clone(), clipped);
             }
             let (lo, hi) = (band.lo[v - band.v0], band.hi[v - band.v0]);
             if lo > hi {
@@ -984,8 +1002,8 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
             // over this column's rows (index j: row lo + j).
             let diag = &mut col.diag[lo_u..lo_u + len];
             let en = &mut col.en[lo_u..lo_u + len];
-            diag.fill(NEG);
-            en.fill(NEG);
+            diag.fill(NEG2);
+            en.fill(NEG2);
             for &u in g.preds(v) {
                 let u = u as usize;
                 if u < band.v0 || u >= band.v1 {
@@ -1028,11 +1046,11 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
             let (diag, en) = (&*diag, &*en);
             // D (kept in F's place for now), the best of D and E (in A's), and the column's
             // best total
-            let mut col_best = NEG;
+            let mut col_best = NEG2;
             let rows = diag.iter().zip(lead_up).zip(lead_at).zip(rd).zip(en.iter());
             let cells = a_col.iter_mut().zip(e_col.iter_mut()).zip(f_col.iter_mut());
             // the substitution as compared bases where the model allows (no branch per row)
-            let mismatch = m.uniform_mismatch().map(|c| if base == WILD { 0 } else { c });
+            let mismatch = m.uniform_mismatch().map(|c| if base == WILD { 0 } else { 2 * c });
             for (((((&dg, &lu), &la), &r), &enj), ((ao, eo), fo)) in rows.zip(cells) {
                 let sub = match mismatch {
                     Some(c) => {
@@ -1042,41 +1060,61 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
                             c
                         }
                     }
-                    None => m.substitution(r, base),
+                    None => 2 * m.substitution(r, base),
                 };
-                let d = dg.max(lu) + sub;
+                let d = dg.max(2 * lu) + sub;
                 *ao = d.max(enj);
                 *eo = enj;
                 *fo = d;
-                col_best = col_best.max(d - la);
+                col_best = col_best.max(d - 2 * la);
+            }
+            // The column's rows on the band's edge (where `TRACK`): the rows before `j0` and
+            // from `j1` on ([`interior`]). Their D, E and so A take the flag here, their F below.
+            let (j0, j1) = if TRACK {
+                let (i0, i1) = interior(g, band, v, lo, hi, n);
+                if i0 > i1 {
+                    (len, len)
+                } else {
+                    ((i0 - lo) as usize, (i1 - lo) as usize + 1)
+                }
+            } else {
+                (0, len)
+            };
+            for j in (0..j0).chain(j1..len) {
+                a_col[j] |= 1;
+                e_col[j] |= 1;
+                f_col[j] |= 1;
             }
             // the best ends: every cell scoring the best total (a tie with the read left over
-            // whole keeps that, no base aligned)
-            if col_best + total_lead >= score {
+            // whole keeps that, no base aligned), and whether one's path touches the edge
+            if value(col_best) + total_lead >= score {
                 for j in 0..len {
-                    let total = f_col[j] + (total_lead - lead_at[j]);
+                    let cell = f_col[j] + 2 * (total_lead - lead_at[j]);
+                    let total = value(cell);
                     if total >= score {
                         if total > score {
                             score = total;
                             ends.clear();
+                            clipped = false;
                         }
                         ends.push((lo + j as u32, v as u32));
+                        clipped |= cell & 1 != 0;
                     }
                 }
             }
             if open >= ext {
-                let mut best = NEG;
-                for j in 0..len {
-                    let a0 = a_col[j];
-                    let fnew = if j > 0 { best - open - (j as i32 - 1) * ext } else { NEG };
-                    a_col[j] = a0.max(fnew);
-                    f_col[j] = fnew;
-                    best = best.max(a0 + j as i32 * ext);
-                }
+                // the edge rows apart, so the interior's rows add no work
+                let mut best = NEG2;
+                insertions::<true>(a_col, f_col, 0..j0, &mut best, open, ext);
+                insertions::<false>(a_col, f_col, j0..j1, &mut best, open, ext);
+                insertions::<true>(a_col, f_col, j1..len, &mut best, open, ext);
             } else {
-                let (mut fv, mut a_prev) = (NEG, NEG);
+                let (mut fv, mut a_prev) = (NEG2, NEG2);
                 for j in 0..len {
-                    let fnew = if j > 0 { (a_prev - open).max(fv - ext) } else { NEG };
+                    let mut fnew = if j > 0 { (a_prev - open).max(fv - ext) } else { NEG2 };
+                    if j < j0 || j >= j1 {
+                        fnew |= 1;
+                    }
                     let av = a_col[j].max(fnew);
                     a_col[j] = av;
                     f_col[j] = fnew;
@@ -1087,12 +1125,40 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
         }
     }
     if snap_at == Some(band.v1) {
-        ws.snap = (score, ws.ends.clone());
+        ws.snap = (score, ws.ends.clone(), clipped);
+    }
+    #[cfg(test)]
+    if let Some((src, _)) = start {
+        if src.snap.2 && ws.ends.iter().any(|&(_, v)| (v as usize) < from) {
+            tally(&SNAP_FLAG_KEPT);
+        }
+        if score > src.snap.0 {
+            tally(&SNAP_BEATEN);
+        }
     }
     // The first end by row, then base; none where the read left over whole scores as well.
     let end = if score > total_lead { ws.ends.iter().copied().min() } else { None };
-    let clipped = TRACK && touches_edge(m, read, g, band, ws);
-    GraphRun { score, end, clipped }
+    GraphRun { score, end, clipped: TRACK && clipped }
+}
+
+/// The insertion down rows `rows` of a column ([`run_from`], the costs doubled): F at row j is
+/// `best`, the best of D and E above lifted by the rows from it, less the opening and the
+/// extensions down to row j; then row j's D and E join `best`. `EDGE`: the rows are on the
+/// band's edge, so each F takes the flag, as do the openings above it, whose insertions run
+/// through it to the rows below.
+#[inline(always)]
+fn insertions<const EDGE: bool>(a_col: &mut [i32], f_col: &mut [i32], rows: std::ops::Range<usize>, best: &mut i32, open: i32, ext: i32) {
+    for j in rows {
+        let a0 = a_col[j];
+        let mut fnew = if j > 0 { *best - open - (j as i32 - 1) * ext } else { NEG2 };
+        if EDGE {
+            fnew |= 1;
+            *best |= 1;
+        }
+        a_col[j] = a0.max(fnew);
+        f_col[j] = fnew;
+        *best = (*best).max(a0 + j as i32 * ext);
+    }
 }
 
 /// A cell's sources, read back from the programme's arrays: its diagonal (the best of its
@@ -1133,8 +1199,9 @@ fn sources_in<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, b
     Sources { diag, d, from_a, en: cells.e(v, i, idx), fo, fe, f: cells.f(v, i, idx), a: cells.a(v, i, idx) }
 }
 
-/// A cell's sources ([`Sources`]), read from the programme's arrays: [`sources_in`] for the
-/// programme's own walks ([`touches_edge`], [`traceback`]).
+/// A cell's sources ([`Sources`]), read from the programme's arrays (their values,
+/// [`value`]): [`sources_in`] for the programme's own walk ([`traceback`]) and the tests'
+/// [`touches_edge`].
 #[inline]
 fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, v: usize, i: u32) -> Sources {
     let (open, ext) = (m.gap_open(), m.gap_extend());
@@ -1144,15 +1211,23 @@ fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &
     if i >= 2 {
         for &u in g.preds(v) {
             if let Some(x) = band.cell(u as usize, i - 1) {
-                diag = diag.max(ws.a[x]);
+                diag = diag.max(value(ws.a[x]));
             }
         }
     }
     let start = ws.lead[i as usize - 1];
     let sub = m.substitution(read[i as usize - 1], g.bases[v]);
     let (d, from_a) = if diag >= start { (diag + sub, true) } else { (start + sub, false) };
-    let (fo, fe) = if i > lo { (ws.a[idx - 1] - open, ws.f[idx - 1] - ext) } else { (NEG, NEG) };
-    Sources { diag, d, from_a, en: ws.e[idx], fo, fe, f: ws.f[idx], a: ws.a[idx] }
+    let (fo, fe) = if i > lo { (value(ws.a[idx - 1]) - open, value(ws.f[idx - 1]) - ext) } else { (NEG, NEG) };
+    #[cfg(test)]
+    {
+        let tied: Vec<i32> = if i >= 2 { g.preds(v).iter().filter_map(|&u| band.cell(u as usize, i - 1)).map(|x| ws.a[x]).filter(|&c| value(c) == diag).collect() } else { Vec::new() };
+        let (ra, rf, re) = (ws.a[idx], ws.f[idx], ws.e[idx]);
+        if tied.iter().any(|&c| c != tied[0]) || (value(ra) == value(rf) && ra != rf) || (value(ra) == value(re) && ra != re) {
+            tally(&TIE_FLAGS_DIFFER);
+        }
+    }
+    Sources { diag, d, from_a, en: value(ws.e[idx]), fo, fe, f: value(ws.f[idx]), a: value(ws.a[idx]) }
 }
 
 /// Whether a best end's path (or one as good) touches the band's edge: from each cell
@@ -1160,8 +1235,9 @@ fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &
 /// predecessors' A one row up when it extends an aligned path; E through each tying
 /// predecessor's A by an opening or its E by an extension; F through the cell above's A by
 /// an opening or its F by an extension; A through whichever of D, E and F it equals), to
-/// any cell on the edge ([`interior`]). The reference programme carries the same flag
-/// through every cell instead.
+/// any cell on the edge ([`interior`]). The programmes carry the same flag through every cell
+/// instead ([`run_from`], [`run_reference`]); the walk stays as the tests' check of it.
+#[cfg(test)]
 fn touches_edge<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace) -> bool {
     let n = read.len() as u32;
     let (open, ext) = (m.gap_open(), m.gap_extend());
@@ -1210,7 +1286,7 @@ fn touches_edge<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, 
             D => {
                 if c.from_a {
                     for &u in g.preds(vu) {
-                        if band.cell(u as usize, i - 1).is_some_and(|x| ws.a[x] == c.diag) && c.diag > NEG / 2 {
+                        if band.cell(u as usize, i - 1).is_some_and(|x| value(ws.a[x]) == c.diag) && c.diag > NEG / 2 {
                             stack.push((i - 1, u, A));
                         }
                     }
@@ -1219,7 +1295,7 @@ fn touches_edge<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, 
             E => {
                 for &u in g.preds(vu) {
                     if let Some(x) = band.cell(u as usize, i) {
-                        let (eo, ee) = (ws.a[x] - open, ws.e[x] - ext);
+                        let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
                         let val = eo.max(ee);
                         if val == c.en {
                             if eo == val {
@@ -1856,14 +1932,11 @@ pub(crate) fn score<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mut 
     decided(m, read, g, ws).0
 }
 
-/// The banded programme, its edge flag searched for only where the band could stand on it
-/// (the score at least `floor`): below it the band falls to the next whatever the flag.
+/// The banded programme, its edge flag read only where the band could stand on it (the score
+/// at least `floor`): below it the band falls to the next whatever the flag.
 fn run_tracked<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &mut Workspace, floor: i32) -> GraphRun {
-    let r = run::<M, false>(m, read, g, band, ws);
-    if r.score < floor {
-        return r;
-    }
-    GraphRun { clipped: touches_edge(m, read, g, band, ws), ..r }
+    let r = run::<M, true>(m, read, g, band, ws);
+    GraphRun { clipped: r.clipped && r.score >= floor, ..r }
 }
 
 #[cfg(test)]
@@ -1889,6 +1962,14 @@ thread_local! {
     pub(crate) static CHAIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CHAIN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_AFTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the runs started from another's columns ([`run_from`]) whose best ends keep an
+    /// end from the snapshot with its edge flag set; and those a column past the snapshot beat.
+    pub(crate) static SNAP_FLAG_KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SNAP_BEATEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the cells [`sources`] reads where values tie and the cells' edge flags differ
+    /// (predecessors tying for the diagonal, or A and its F or E), so a reader comparing encoded
+    /// cells would choose otherwise.
+    pub(crate) static TIE_FLAGS_DIFFER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -2105,14 +2186,18 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
                     run_reference::<M, false, false>(m, read.seq, g, &band, ws)
                 }
             } else {
-                run_from::<M, false>(m, read.seq, g, &band, ws, start, snap_at[i])
+                // the edge flag carried where a band could stand on it (steps 0 and 1)
+                if step < 2 {
+                    run_from::<M, true>(m, read.seq, g, &band, ws, start, snap_at[i])
+                } else {
+                    run_from::<M, false>(m, read.seq, g, &band, ws, start, snap_at[i])
+                }
             };
             filled[i] = true;
             let stands = match step {
                 0 | 1 => {
                     let floor = floor_for([BAND_SLACK, WIDE_SLACK][step], read);
-                    let clipped = if g.topological { r.score >= floor && touches_edge(m, read.seq, g, &band, ws) } else { r.clipped };
-                    !clipped
+                    !r.clipped
                         && r.score >= floor
                         && (r.score == 0 || {
                             let off = match &lanes {
@@ -2311,7 +2396,7 @@ fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws:
                     break;
                 }
                 // the first predecessor reaching the diagonal
-                let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| ws.a[x] == c.diag));
+                let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| value(ws.a[x]) == c.diag));
                 let Some(u) = first else { break };
                 v = u;
                 i -= 1;
@@ -2335,7 +2420,7 @@ fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws:
                 // the first predecessor reaching the deletion, and whether it extends one
                 let first = g.preds(v as usize).iter().copied().find_map(|u| {
                     let x = band.cell(u as usize, i)?;
-                    let (eo, ee) = (ws.a[x] - open, ws.e[x] - ext);
+                    let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
                     (eo.max(ee) == c.en).then_some((u, ee > eo))
                 });
                 let Some((u, extends)) = first else { break };
@@ -2849,13 +2934,21 @@ pub(crate) mod tests {
         let r1 = run::<ShortReads, true>(&ShortReads, read, g, band, ws);
         let c = band.cells;
         assert_eq!((r0.score, r0.end, r0.clipped), (r1.score, r1.end, r1.clipped), "case {case}");
-        assert_eq!(w0.a[..c], ws.a[..c], "A, case {case}");
-        assert_eq!(w0.e[..c], ws.e[..c], "E, case {case}");
+        let values = |cells: &[i32]| cells.iter().map(|&x| value(x)).collect::<Vec<i32>>();
+        assert_eq!(w0.a[..c], values(&ws.a[..c])[..], "A, case {case}");
+        assert_eq!(w0.e[..c], values(&ws.e[..c])[..], "E, case {case}");
+        // each cell's flags (A, F, E) are the cell programme's
+        for x in 0..c {
+            let t = w0.touched[x];
+            assert_eq!((ws.a[x] & 1, ws.f[x] & 1, ws.e[x] & 1), (i32::from(t & 1), i32::from(t >> 1 & 1), i32::from(t >> 2 & 1)), "flags of cell {x}, case {case}");
+        }
         let (p0, p1) = (traceback_reference(g, band, &w0, r0), traceback(&ShortReads, read, g, band, ws, r1, None));
         assert_eq!((p0.score, &p0.rows), (p1.score, &p1.rows), "path, case {case}");
         // the plain programme: the same values and end, no flag
         let r2 = run::<ShortReads, false>(&ShortReads, read, g, band, ws);
         assert_eq!((r0.score, r0.end, false), (r2.score, r2.end, r2.clipped), "plain, case {case}");
+        assert_eq!(w0.a[..c], values(&ws.a[..c])[..], "plain A, case {case}");
+        assert!(ws.a[..c].iter().chain(&ws.e[..c]).chain(&ws.f[..c]).all(|&x| x & 1 == 0), "plain flags, case {case}");
     }
 
     /// [`decided`] and [`path`] on the reference programme.
@@ -3255,6 +3348,116 @@ pub(crate) mod tests {
         assert_eq!(seen[2], 0, "columns refused");
     }
 
+    /// Costs no read technology has: a gap's opening below its extension, and substitutions and
+    /// bases left over that depend on the bases, so the insertion's row-by-row branch and the
+    /// substitution by the model run in the column programme.
+    #[derive(Debug, Clone, Copy)]
+    struct OddCosts;
+
+    impl ErrorModel for OddCosts {
+        fn substitution(&self, read_base: u8, graph_base: u8) -> i32 {
+            if read_base == graph_base {
+                0
+            } else {
+                -((i32::from(read_base) + 3 * i32::from(graph_base)) % 5) - 1
+            }
+        }
+        fn overhang(&self, read_base: u8) -> i32 {
+            -(i32::from(read_base) % 3) - 2
+        }
+        fn gap_open(&self) -> i32 {
+            2
+        }
+        fn gap_extend(&self) -> i32 {
+            3
+        }
+    }
+
+    #[test]
+    fn the_edge_flag_is_carried_under_costs_no_read_technology_has() {
+        // the column programme against the cell programme under OddCosts: the score, its end and
+        // the edge flag, every cell's values and flags, and the path
+        let mut st = 0x0dd5_c057_e1e1_0001u64;
+        let mut ws = Workspace::default();
+        let mut clipped = 0;
+        for case in 0..3000u64 {
+            let g = random_graph(&mut st);
+            let (read, rp) = random_read(&g, &mut st);
+            let half = (roll(&mut st, 5) != 0).then(|| roll(&mut st, 24) as i64);
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let trim = if roll(&mut st, 4) == 0 { (i64::MIN / 4, i64::MAX / 4) } else { (lo - roll(&mut st, 70) as i64, hi + 1 + roll(&mut st, 70) as i64) };
+            let band = GraphBand::new(&g, &rp, half, trim);
+            let mut w0 = Workspace::default();
+            let r0 = run_reference::<OddCosts, true, true>(&OddCosts, &read, &g, &band, &mut w0);
+            let r1 = run::<OddCosts, true>(&OddCosts, &read, &g, &band, &mut ws);
+            assert_eq!((r0.score, r0.end, r0.clipped), (r1.score, r1.end, r1.clipped), "case {case}");
+            clipped += usize::from(r1.clipped);
+            for x in 0..band.cells {
+                let tb = w0.touched[x];
+                assert_eq!((w0.a[x], w0.e[x]), (value(ws.a[x]), value(ws.e[x])), "values of cell {x}, case {case}");
+                assert_eq!((ws.a[x] & 1, ws.f[x] & 1, ws.e[x] & 1), (i32::from(tb & 1), i32::from(tb >> 1 & 1), i32::from(tb >> 2 & 1)), "flags of cell {x}, case {case}");
+            }
+            let (p0, p1) = (traceback_reference(&g, &band, &w0, r0), traceback(&OddCosts, &read, &g, &band, &ws, r1, None));
+            assert_eq!((p0.score, &p0.rows), (p1.score, &p1.rows), "path, case {case}");
+        }
+        assert!(clipped > 300, "the cases reach the band's edge ({clipped})");
+    }
+
+    #[test]
+    fn the_walk_meets_ties_whose_edge_flags_differ_and_keeps_the_cell_programmes_path() {
+        // the path read back from the encoded cells (values only) against the cell programme's,
+        // on random cases where the walk meets cells whose values tie and whose flags differ
+        let mut st = 0x7105_f1a6_d1ff_0003u64;
+        let mut ws = Workspace::default();
+        let before = TIE_FLAGS_DIFFER.with(std::cell::Cell::get);
+        for case in 0..3000u64 {
+            let g = random_graph(&mut st);
+            let (read, rp) = random_read(&g, &mut st);
+            let half = (roll(&mut st, 5) != 0).then(|| roll(&mut st, 24) as i64);
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let band = GraphBand::new(&g, &rp, half, (lo - roll(&mut st, 70) as i64, hi + 1 + roll(&mut st, 70) as i64));
+            let mut w0 = Workspace::default();
+            let r0 = run_reference::<ShortReads, true, true>(&ShortReads, &read, &g, &band, &mut w0);
+            let r1 = run::<ShortReads, true>(&ShortReads, &read, &g, &band, &mut ws);
+            let (p0, p1) = (traceback_reference(&g, &band, &w0, r0), traceback(&ShortReads, &read, &g, &band, &ws, r1, None));
+            assert_eq!((r0.clipped, p0.score, &p0.rows), (r1.clipped, p1.score, &p1.rows), "case {case}");
+        }
+        let seen = TIE_FLAGS_DIFFER.with(std::cell::Cell::get) - before;
+        assert!(seen > 30, "the walk meets ties whose flags differ ({seen})");
+    }
+
+    #[test]
+    fn a_taking_state_carries_its_sources_edge_flag_from_the_snapshot() {
+        // states of one frame decided together (taking columns, their sources' snapshots holding
+        // the edge flag, the arrays poisoned now and then) and each alone: the same score, band
+        // and path; the cases keep a flagged end from a snapshot and beat a snapshot's total
+        let mut st = 0x5a9f_1a6e_0e1e_0002u64;
+        let counters = [&SNAP_FLAG_KEPT, &SNAP_BEATEN, &CHAIN_TAKEN, &KIN_TAKEN, &KIN_LOWERED];
+        let before: Vec<usize> = counters.iter().map(|c| c.with(std::cell::Cell::get)).collect();
+        for case in 0..4000u64 {
+            let graphs = random_frames(&mut st, 200, case % 2 == 1);
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let shares = links(&refs);
+            let (read, rp, full, lies_in) = frame_read(&graphs, &mut st);
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full, long: true, lies_in };
+            let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            if case % 3 == 0 {
+                POISON.with(|p| p.set((case + 7, 0)));
+            }
+            let all = cert_off(|| decided_states(&ShortReads, &gr, &refs, &shares, &mut wss));
+            POISON.with(|p| p.set((0, 0)));
+            for (k, g) in graphs.iter().enumerate() {
+                let mut ws = Workspace::default();
+                let one = cert_off(|| decided(&ShortReads, &gr, g, &mut ws));
+                assert_eq!(all[k], one, "case {case} state {k}: score and band");
+                let (p0, p1) = (kept_path(&ShortReads, &gr, g, one.1, &ws), kept_path(&ShortReads, &gr, g, all[k].1, &wss[k]));
+                assert_eq!((p0.score, &p0.rows, p0.copy, p0.reach), (p1.score, &p1.rows, p1.copy, p1.reach), "case {case} state {k}: path");
+            }
+        }
+        let seen: Vec<usize> = counters.iter().zip(&before).map(|(c, b)| c.with(std::cell::Cell::get) - b).collect();
+        assert!(seen.iter().all(|&n| n > 0), "a flagged end kept from a snapshot, a snapshot's total beaten, chained columns, the root's columns, the root's columns before a taker's base ({seen:?})");
+    }
+
     #[test]
     fn a_copy_check_from_an_earlier_states_check_is_the_full_check() {
         // two graphs of one frame over one band (the same bases in reach): the check from the
@@ -3365,7 +3568,7 @@ pub(crate) mod tests {
             for i in lo..=hi {
                 let x = band.cell(v, i).expect("a cell of the band");
                 f = if i > lo { (w0.a[band.cell(v, i - 1).expect("the cell above")] - open).max(f - ext) } else { NEG };
-                let cells = [("A", w0.a[x], ws.a[x], wc.cert.a(v, i, x)), ("E", w0.e[x], ws.e[x], wc.cert.e(v, i, x)), ("F", f, ws.f[x], wc.cert.f(v, i, x))];
+                let cells = [("A", w0.a[x], value(ws.a[x]), wc.cert.a(v, i, x)), ("E", w0.e[x], value(ws.e[x]), wc.cert.e(v, i, x)), ("F", f, value(ws.f[x]), wc.cert.f(v, i, x))];
                 for (what, reference, column, got) in cells {
                     assert_eq!(reference, column, "{what} of base {v} row {i}, case {case}");
                     if reference >= cert::LEVEL {
@@ -3693,7 +3896,7 @@ pub(crate) mod tests {
                         if !c.from_a || i == 1 {
                             break;
                         }
-                        let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| ws.a[x] == c.diag));
+                        let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| value(ws.a[x]) == c.diag));
                         let Some(u) = first else { break };
                         v = u;
                         i -= 1;
@@ -3712,7 +3915,7 @@ pub(crate) mod tests {
                         visited.push(v);
                         let first = g.preds(v as usize).iter().copied().find_map(|u| {
                             let x = band.cell(u as usize, i)?;
-                            let (eo, ee) = (ws.a[x] - open, ws.e[x] - ext);
+                            let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
                             (eo.max(ee) == c.en).then_some((u, ee > eo))
                         });
                         let Some((u, extends)) = first else { break };
@@ -3759,7 +3962,7 @@ pub(crate) mod tests {
                             if !c.from_a || i == 1 {
                                 break;
                             }
-                            let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| ws.a[x] == c.diag));
+                            let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| value(ws.a[x]) == c.diag));
                             let Some(u) = first else { break };
                             v = u;
                             i -= 1;
@@ -3778,7 +3981,7 @@ pub(crate) mod tests {
                             skipped_after[i as usize - 1] += 1;
                             let first = g.preds(v as usize).iter().copied().find_map(|u| {
                                 let x = band.cell(u as usize, i)?;
-                                let (eo, ee) = (ws.a[x] - open, ws.e[x] - ext);
+                                let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
                                 (eo.max(ee) == c.en).then_some((u, ee > eo))
                             });
                             let Some((u, extends)) = first else { break };
