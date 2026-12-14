@@ -15,7 +15,7 @@ here with their home, so none is lost. Keep this index under 5 KB.
 - [Genotyper, not caller](genotyper-not-caller.md) - count the given allele; judge bases, not placement; rescues are opt-in; the insert band survives only in the CIGAR fallback; no new columns or flags; a score's truth is the reads' bases, never what a sample should hold (no CH or error model).
 
 ## Decided behaviour and facts
-- [Decided counting rules](decided-counting-rules.md) - wrong-length indels are `partial_alt`; complex events and 50+ bp deletions are judged by bases; RNA `--min-mapq` 1; pseudogene loci at 0; `vaf` = AD/(RD+AD).
+- [Decided counting rules](decided-counting-rules.md) - wrong-length indels are `partial_alt`; complex events and 50+ bp deletions are judged by bases; RNA `--min-mapq` 1; pseudogene loci at 0; `vaf` = AD/(RD+AD); clips count (RJ-13, kept 2026-12-13).
 - [mFSD is graded evidence](mfsd-graded-evidence.md) - leans somatic or says nothing; never an origin call; the buffy coat decides CH.
 - [Universal haplotype judge](universal-haplotype-judge.md) - its purpose: be better at MNVs and complex events (check there first); DECIDED 2026-10-23: one per-haplotype read judge; opt-in in 6.7.0, default in 6.8.0 for DNA (#331), RNA under it via #333, back in 6.8.0 opt-in (2026-11-17); speed work covers both, no route by row type (rejected 2026-12-13); SV and fusions 6.9.0 (#322-#327).
 - [Run-length reads](run-length-reads.md) - #334/#333 DECIDED as RJ-36: A1 narrowed at every site, MNV part landed as a1q (read-on, then the mate's call; keeps RJ-23; do not re-measure the other options); SNV rows moving only in RD beside a changed cis delins row are the REF guard, a known effect (do not re-trace).

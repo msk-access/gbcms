@@ -184,3 +184,5 @@ tool reports proof that a skip costs nothing.
 3. **The question the hybrid raised is measured as its own task:** are the clipped reads at plain SNV rows
    real evidence (RJ-13), and which rule moves REF to neither at about 1,100 rows. Plan page
    `rj13-clip-check.md` (a separate branch). A change that it finds goes to the judge for every row type.
+   Result: the clipped reads are real evidence (HG002 240 of 242 right, patients about 98%), so RJ-13 is
+   kept as it is (option K, decided 2026-12-13). REF to neither is the judge's margin of 4, not the clips.

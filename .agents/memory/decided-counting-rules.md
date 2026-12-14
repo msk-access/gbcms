@@ -1,6 +1,6 @@
 ---
 name: decided-counting-rules
-description: "Operator-decided counting behaviours to keep: wrong-length indels are another allele (partial_alt), complex events and 50+ bp deletions are judged by their bases, the 50 bp gate is an artifact-size prior, the RNA --min-mapq default of 1, pseudogene loci run at --min-mapq 0, and vaf = AD/(RD+AD). Read the register (docs/reference/read-judgment.md) to its end before you state any of them."
+description: "Operator-decided counting behaviours to keep: wrong-length indels are another allele (partial_alt), complex events and 50+ bp deletions are judged by their bases, the 50 bp gate is an artifact-size prior, the RNA --min-mapq default of 1, pseudogene loci run at --min-mapq 0, vaf = AD/(RD+AD), and clipped bases count (RJ-13, re-checked and kept 2026-12-13). Read the register (docs/reference/read-judgment.md) to its end before you state any of them."
 metadata:
   type: project
 ---
@@ -47,6 +47,16 @@ not an event-rarity claim. Slippage, stutter and alignment artifacts make small 
 50 bp or longer `D` by artifact, so a big observed op is trusted as a real deletion in that molecule.
 Below 50 bp no length tolerance is safe (the under-5 bp windowed noise gates of the CIGAR fallback
 encode the same prior).
+
+## Clipped bases count (RJ-13)
+
+Soft-clipped bases inside the fragment are the read's own bases (RJ-13, decided 2026-10-02). Re-checked
+at SNV and MNV rows and kept as it is (decided 2026-12-13, `docs/harness/plans/rj13-clip-check.md`):
+HG002 240 of 242 admitted clipped reads right; patient IMPACT tumour about 98% right; no narrowing
+(`clean:N`, `anchored:N`) passes its bar on both truth sets; clips off at substitution rows removes about
+56 right reads per wrong one and brings back the read-end reference bias. Do not re-propose a narrowing
+without new truth: the matched-normal test is the listed way to settle the residual of about 1.7%. REF
+moving to neither at those rows is the judge's margin of 4, not the clips.
 
 ## RNA `--min-mapq` defaults to 1
 

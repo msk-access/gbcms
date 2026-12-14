@@ -63,9 +63,12 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      8 findings, all folded in); G-a to G-d decided 2026-12-13. The timing (G-a, local, 0 mismatches):
      on the panels G1 is slower once the gate and the traceback over the sets count (tier: G1b -9%,
      across -2%; HG002 +6% to +15%), so G1 stops as designed (`335-g1.md` §9). Next in phase 3: E1.
-     The hybrid by type (H1, H2): rejected 2026-12-13 (`335-hybrid.md` §9). Its open question, whether
-     RJ-13's clipped reads at SNV rows are real and what moves REF to neither, is measured in its own
-     session and branch (`rj13-clip-check`, plan `docs/harness/plans/rj13-clip-check.md`).
+     The hybrid by type (H1, H2): rejected 2026-12-13 (`335-hybrid.md` §9). Its open question was
+     measured in its own session and branch (`rj13-clip-check`, branch `claude/rj13-clip-check-0f6501`,
+     not merged; plan `docs/harness/plans/rj13-clip-check.md`): the clipped reads at SNV rows are real
+     evidence (HG002 240 of 242 right, patients about 98%), so RJ-13 is kept as it is (option K, decided
+     2026-12-13). REF to neither is the judge's margin of 4, not the clips. The matched-normal test stays
+     listed as the way to settle the residual of about 1.7% (not scheduled).
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
