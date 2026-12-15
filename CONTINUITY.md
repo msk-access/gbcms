@@ -89,7 +89,10 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      into develop as PR #468 (77fa91ac; no actionable bot comment). Its builds (`src_wt`; HPC `o335wt`) are
      retired when #335 closes. Two double reads stay out of its scope (`335-wt.md` §8): the certificate's
      `edge_walk` and the linear aligner's `traceback_values`. Next in phase 3 (P1 (a)): A, timed against
-     77fa91ac; it needs the operator's word first.
+     77fa91ac (started 2026-12-15 on `feature/335-a`). Its call-graph profile (pf109, `335-a.md` §1, exact):
+     on ACCESS 20,000 x 1 the allocator 7.1%, copies 2.2% and aux-tag reads 2.3% of the judge run; the fill
+     is SSE2 already (pf105). The plan page `335-a.md` (A1 to A8, reviewed: revise, folded in) waits on the
+     operator's A-a to A-d; A1 (tags once per record per bin) first gets a counter build (§5.1).
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
