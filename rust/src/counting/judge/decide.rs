@@ -509,7 +509,7 @@ fn judge_graph(site: &Site, read: &ReadView, min_baseq: u8, ask_anchor: bool, ke
         // the alignment a candidate's call is examined on: its traced path's
         let graphs = scored.graphs(site);
         let on_path = |k: usize, hap: &Hap| scored.steps[k].as_ref().map(|st| site.alignment_on_path_in(graphs, k, st, hap, &read.seq));
-        let ex = Examined::new(
+        let ex = Examined::kept_by_build(
             site,
             &scorer,
             |k| {
@@ -606,9 +606,7 @@ fn named_rows(site: &Site, gr: &graph::GraphRead, scored: &Scored) -> Named {
 fn scores_on(site: &Site, gr: &graph::GraphRead, left_out: Option<usize>) -> [Option<i32>; 3] {
     let laid = left_out.map(|t| site.graphs_without(t));
     let graphs: &[StateGraph] = laid.as_deref().map_or_else(|| site.first_graphs(), |g| &g[..]);
-    let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-    let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
-    let decided = graph::with_workspaces(graphs.len(), |wss| graph::decided_states(&ShortReads, gr, &refs, &shares, wss));
+    let decided = graph::with_workspaces(graphs.len(), |wss| graph::decided_over(&ShortReads, gr, graphs, wss));
     let mut best: [Option<(i32, usize)>; 3] = [None; 3];
     for (k, (st, &(s, _))) in graphs.iter().zip(&decided).enumerate() {
         raise(&mut best, st.class as usize, s, k);
@@ -665,9 +663,7 @@ fn lying_copy(site: &Site, first: &Scored) -> Option<(Vec<usize>, Vec<usize>, Ve
 /// copy scores best, unless the read is held to some ([`graph::GraphRead::lies_in`]).
 fn score_once(graphs: &[StateGraph], gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
     let mut best: [Option<(i32, usize)>; 3] = [None; 3];
-    let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
-    let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
-    let decided = graph::decided_states(&ShortReads, gr, &refs, &shares, wss);
+    let decided = graph::decided_over(&ShortReads, gr, graphs, wss);
     let mut halves = Vec::with_capacity(graphs.len());
     for (k, (st, &(s, half))) in graphs.iter().zip(&decided).enumerate() {
         halves.push(half);
@@ -792,7 +788,8 @@ pub(crate) struct Examined<'h, 'a, F: Fn(usize) -> std::rc::Rc<Hap>> {
     site: &'h Site,
     scorer: &'a Scorer<'a>,
     build: F,
-    haps: std::cell::RefCell<Vec<(usize, std::rc::Rc<Hap>)>>,
+    /// The haplotypes built so far, where `build` keeps none itself.
+    haps: Option<Built>,
     /// The read's alignments to the candidates: the call's own, or those kept for the reads
     /// alike in bases and placement ([`Scored`]), which the alignment is fixed by.
     aligns: &'a std::cell::RefCell<Vec<(usize, Aligned)>>,
@@ -803,6 +800,9 @@ pub(crate) struct Examined<'h, 'a, F: Fn(usize) -> std::rc::Rc<Hap>> {
     on_path: &'a OnPath<'a>,
 }
 
+/// The haplotypes [`Examined`] has built, by candidate.
+type Built = std::cell::RefCell<Vec<(usize, std::rc::Rc<Hap>)>>;
+
 /// A candidate's alignment read off its graph path ([`Examined`]).
 type OnPath<'a> = dyn Fn(usize, &Hap) -> Option<Laid> + 'a;
 
@@ -812,17 +812,27 @@ type Laid = (Alignment, usize);
 type Aligned = std::rc::Rc<Laid>;
 
 impl<'h, 'a, F: Fn(usize) -> std::rc::Rc<Hap>> Examined<'h, 'a, F> {
+    #[cfg(test)]
     pub(crate) fn new(site: &'h Site, scorer: &'a Scorer<'a>, build: F, aligns: &'a std::cell::RefCell<Vec<(usize, Aligned)>>, on_path: &'a OnPath<'a>) -> Self {
-        Examined { site, scorer, build, haps: Default::default(), aligns, on_path }
+        Examined { site, scorer, build, haps: Some(Default::default()), aligns, on_path }
+    }
+
+    /// [`Examined::new`] for a `build` that keeps each haplotype it builds and gives it again
+    /// (the graph path keeps them on the read's [`Scored`]): no second list of them is kept.
+    pub(crate) fn kept_by_build(site: &'h Site, scorer: &'a Scorer<'a>, build: F, aligns: &'a std::cell::RefCell<Vec<(usize, Aligned)>>, on_path: &'a OnPath<'a>) -> Self {
+        Examined { site, scorer, build, haps: None, aligns, on_path }
     }
 
     /// Candidate `k`'s haplotype.
     fn hap(&self, k: usize) -> std::rc::Rc<Hap> {
-        if let Some((_, h)) = self.haps.borrow().iter().find(|(j, _)| *j == k) {
+        let Some(haps) = &self.haps else {
+            return (self.build)(k);
+        };
+        if let Some((_, h)) = haps.borrow().iter().find(|(j, _)| *j == k) {
             return h.clone();
         }
         let h = (self.build)(k);
-        self.haps.borrow_mut().push((k, h.clone()));
+        haps.borrow_mut().push((k, h.clone()));
         h
     }
 
@@ -1243,7 +1253,7 @@ fn conclude_margin<'h, F: Fn(usize) -> std::rc::Rc<Hap>>(
     };
     let mut confirmed = call == Call::Alt;
     let mut reads_all = true;
-    let mut telling_at = Vec::new();
+    let mut telling_at = Vec::with_capacity(telling.len());
     for (col, base) in telling {
         match wa.placed.iter().position(|p| column(p) == Some(col)) {
             None => reads_all = false,
@@ -1410,23 +1420,18 @@ fn neither_bases(site: &Site, read: &ReadView, hap: &Hap, al: &Alignment, off: u
     Some(t)
 }
 
-/// What one read base costs in an alignment, and the haplotype bases skipped on each
-/// side of it.
-fn base_costs(a: &Alignment) -> Vec<(i32, u32, u32)> {
-    (0..a.costs.len())
-        .map(|i| {
-            let before = if i > 0 { a.skipped_after[i - 1] } else { 0 };
-            (a.costs[i], before, a.skipped_after[i])
-        })
-        .collect()
+/// What read base `i` costs in an alignment, and the haplotype bases skipped on each side
+/// of it.
+fn base_cost(a: &Alignment, i: usize) -> (i32, u32, u32) {
+    let before = if i > 0 { a.skipped_after[i - 1] } else { 0 };
+    (a.costs[i], before, a.skipped_after[i])
 }
 
 /// The lowest quality among the read's confident bases where the winning and the best
 /// losing haplotype's alignments differ: the bases that decided the call. None when no
 /// confident base differs.
 fn deciding_quality(read: &ReadView, won: &Alignment, lost: &Alignment) -> Option<u8> {
-    let (w, l) = (base_costs(won), base_costs(lost));
-    (0..read.seq.len()).filter(|&i| w[i] != l[i] && read.seq[i] != WILD).map(|i| read.quals[i]).min()
+    (0..read.seq.len()).filter(|&i| base_cost(won, i) != base_cost(lost, i) && read.seq[i] != WILD).map(|i| read.quals[i]).min()
 }
 
 /// The read as the judge reads it, or None: a record whose CIGAR splices (judged depth
@@ -1439,11 +1444,22 @@ pub(crate) fn read_view(record: &Record, quals: &[u8], min_baseq: u8, rules: &Re
     if cigar.iter().any(|op| matches!(op, Cigar::RefSkip(_))) {
         return None;
     }
-    let seq = record.seq().as_bytes();
     let readable = readable_range(record, rules)?;
     let (best, elsewhere) = placement_scores(record);
     let tags = AlnTags { mapq: record.mapq(), best, elsewhere, nm: int_tag(record, b"NM") };
-    ReadView::new(&seq, quals, record.pos(), &cigar, readable, min_baseq).map(|v| v.named(record.qname()).tagged(tags))
+    // the bases decoded as `Seq::as_bytes` decodes them, into the thread's scratch
+    BASES.with_borrow_mut(|bases| {
+        let seq = record.seq();
+        bases.clear();
+        bases.extend((0..seq.len()).map(|i| seq[i]));
+        ReadView::new(bases, quals, record.pos(), &cigar, readable, min_baseq).map(|v| v.named(record.qname()).tagged(tags))
+    })
+}
+
+thread_local! {
+    /// A record's bases as [`read_view`] decodes them: scratch, its length set to the read's
+    /// for each record and kept for the next; no byte count reads it.
+    static BASES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The haplotype judge's call for one read at `variant` (after the splice-skip triage),
@@ -1731,6 +1747,77 @@ mod tests {
     use crate::counting::judge::haplotypes::tests::{random_seq, row, site};
     use crate::counting::judge::{Haplotypes, ReadJudge, Row};
     use rust_htslib::bam::record::CigarString;
+
+    #[test]
+    fn a_records_view_is_develops_after_records_of_every_length() {
+        // Random records read one after another (the bases decoded into the thread's scratch,
+        // records longer and shorter than the one before), with their aligner's tags or not (AS
+        // and XS of every integer width, a character XS, AS and XS both 0, YO `N/A`, `N/A:<pos>`
+        // or another string), at their own qualities or fewer: each view is develop's, which
+        // decoded the bases anew, field by field and capacity by capacity.
+        use crate::counting::judge::haplotypes::view_tests::{assert_same, new_develop};
+        use crate::shared::bam_utils::oracle::{random_cigar, record as random_record, Lcg};
+        use rust_htslib::bam::record::Aux;
+        fn read_view_develop(record: &Record, quals: &[u8], min_baseq: u8, rules: &ReadRules) -> Option<ReadView> {
+            let cigar = cigar_of(record);
+            if cigar.iter().any(|op| matches!(op, Cigar::RefSkip(_))) {
+                return None;
+            }
+            let seq = record.seq().as_bytes();
+            let readable = readable_range(record, rules)?;
+            let (best, elsewhere) = placement_scores(record);
+            let tags = AlnTags { mapq: record.mapq(), best, elsewhere, nm: int_tag(record, b"NM") };
+            new_develop(&seq, quals, record.pos(), &cigar, readable, min_baseq).map(|v| v.named(record.qname()).tagged(tags))
+        }
+        let mut rng = Lcg::new(0x335a_5a5e);
+        let mut seen = [0usize; 3];
+        for case in 0..20_000 {
+            let (cigar, pos) = (random_cigar(&mut rng), rng.below(5_000) as i64);
+            let mut rec = random_record(&mut rng, format!("r{case}").as_bytes(), cigar, pos);
+            rec.set_mapq(rng.below(61) as u8);
+            let int = |rng: &mut Lcg, v: i64| match rng.below(4) {
+                0 => Aux::U8(v as u8),
+                1 => Aux::I16(v as i16),
+                2 => Aux::U32(v as u32),
+                _ => Aux::I32(v as i32),
+            };
+            if rng.chance(2, 3) {
+                let (a, x) = if rng.chance(1, 8) { (0, 0) } else { (rng.below(150) as i64, rng.below(150) as i64) };
+                let (aa, xx) = (int(&mut rng, a), int(&mut rng, x));
+                rec.push_aux(b"AS", aa).unwrap();
+                if rng.chance(1, 10) {
+                    rec.push_aux(b"XS", Aux::Char(b'Z')).unwrap();
+                } else if rng.chance(3, 4) {
+                    rec.push_aux(b"XS", xx).unwrap();
+                }
+            }
+            match rng.below(8) {
+                0 => rec.push_aux(b"YO", Aux::String("N/A")).unwrap(),
+                1 => rec.push_aux(b"YO", Aux::String("N/A:1234")).unwrap(),
+                2 => rec.push_aux(b"YO", Aux::String("chr1:100")).unwrap(),
+                _ => {}
+            }
+            if rng.chance(1, 2) {
+                let v = rng.below(9) as i64;
+                let nm = int(&mut rng, v);
+                rec.push_aux(b"NM", nm).unwrap();
+            }
+            let own = rec.qual().to_vec();
+            let quals = if rng.chance(1, 5) { own[..own.len().saturating_sub(1 + rng.below(10) as usize)].to_vec() } else { own };
+            let min_bq = rng.below(35) as u8;
+            let what = format!("case {case}");
+            match (read_view(&rec, &quals, min_bq, &ReadRules::DNA), read_view_develop(&rec, &quals, min_bq, &ReadRules::DNA)) {
+                (None, None) => seen[2] += 1,
+                (Some(a), Some(b)) => {
+                    assert_same(&a, &b, &what);
+                    seen[usize::from(a.tags.best.is_none())] += 1;
+                }
+                (a, b) => panic!("{what}: a view {} against develop's {}", a.is_some(), b.is_some()),
+            }
+        }
+        let [tagged, untagged, none] = seen;
+        assert!(tagged > 5_000 && untagged > 3_000 && none > 1_000, "tagged {tagged}, untagged {untagged}, none {none}");
+    }
 
     fn record(seq: &[u8], pos: i64, cigar: Vec<Cigar>) -> Record {
         let mut rec = Record::new();
