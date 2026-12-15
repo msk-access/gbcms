@@ -63,8 +63,10 @@ that item run). The share of work the check could skip is not a gain. This holds
 a plan page; `docs/harness/plan-first.md` (item 3) carries the same rule.
 
 **How to apply:**
-- Measure against the production C++ binary 1.2.5 on HPC (run in place; the operator allowed it)
-  on the same BAMs, variant list, reference, filters, counts and threads. Use production sizes, not
+- Measure against the production C++ binary 1.2.5 on HPC, run in place from the production folder
+  (allowed 2026-10-30; `kit/run_prod.sbatch`; no copy into the work folder is needed, and a batch without
+  C++ lines left them out by its own design, not for want of the tool), on the same BAMs, variant
+  list, reference, filters, counts and threads. Use production sizes, not
   the harness's small lists: the C++ tool spends about 8 s loading the reference, which hides the
   per-row cost on small lists. The kit is `kit/run_prod.sbatch` with `kit/manifests/pf71.*`
   (IMPACT and ACCESS, 1 BAM × 1k/5k/20k rows and a 9–10-BAM fillout, whole nodes, 3 repeats).
@@ -84,5 +86,12 @@ a plan page; `docs/harness/plan-first.md` (item 3) carries the same rule.
   8 cases, rules wall over C++ 0.39–0.94; ACCESS 1 BAM × 20,000 rows still the closest (0.94).
 - Report times with the rows (variants) and reads per data set, so a ratio such as "2× slower" has
   concrete numbers behind it.
+
+**x86 decides where arm64 disagrees** (decided 2026-12-14, #335's E1). Local timings run on Apple arm64;
+production runs on x86 (HPC). A change to the judge's fill moved in opposite directions: E1 was 8.7%
+slower in the judge's own CPU on one local arm64 set (runs under 5 s) and 12.5% faster on every x86
+production cell. The operator accepted the arm64 loss as a platform effect, and E1 merged (PR #466).
+How to apply: for a fill-level change (K1 and the like), profile on x86 (`perf` on HPC) early, before a
+local arm64 bar stops it; name any arm64 loss to the operator.
 
 Related: [[universal-haplotype-judge]], [[working-agreements]].

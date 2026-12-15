@@ -79,7 +79,8 @@ worst cell. M3 tells whether the fast path can carry the rest.
 **Out (not exact; on record):** any cap or sample of reads; early exits that skip a read whose result
 is read later; any floating-point reordering (a SIMD PairHMM in `bio`, other sums in mFSD or Fisher,
 `f32`, fast-math); WFA or bit-parallel distance as the scorer; a CPU target above the wheel's
-baseline; `panic = "abort"`; the htslib decode threads (they compete with the bin threads).
+baseline (except a copy of a function chosen at run time when the CPU has the feature, with the baseline copy
+kept and tested against it, integer only: decided 2026-12-13, `335-phase3.md` K1); `panic = "abort"`; the htslib decode threads (they compete with the bin threads).
 
 ## 4. Measurement, fixed before the runs
 

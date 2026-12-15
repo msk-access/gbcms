@@ -4,12 +4,15 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-14_
 
-## Resume here — #335 phase 2 merged (2026-12-12)
+## Resume here — #335 phase 3 after E1 (2026-12-14)
 
-#335's phase 2 options are all in develop, at 6d280102 (PR #463, S3c, the last). The next steps are
-"Left" in "Now — #335" below; each needs the operator's word first. #333 (the RNA judge) resumes from
+Phase 3's E1 (the edge flag in the fill) is in develop at d5160d4a (PR #466); the next phase-3 options
+(W+T, A, then K1) start from it. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
+measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
+D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
+operator's word first. #333 (the RNA judge) resumes from
 `docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes are in the archive.
 
 ## Now — #335, exact speed-ups (plans `335-exact-speedups.md`, `335-phase2.md`, `335-source-fixes.md`)
@@ -23,6 +26,7 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
   per bin (#462); S3c, one band, one copy check and shared first columns per site (#463).
+- **Merged, phase 3:** E1, the edge flag carried in the fill (#466, d5160d4a, 2026-12-14).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -31,14 +35,56 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   - Four cells read above 1.03 in 3 repeats (S3a: RNA 1,000 x 1; S3b: three rules cells). The reruns with
     12 more repeats (pf98, pf100) put all four at or below 1.023. Peak memory: no cell above 1.5 times
     phase 2's base (the highest 1.192).
-- **The floor, last measured with S1 only** (pf73 times pf75, about +/-10%): the rules path 0.25 to 0.74 of
-  the C++ tool's wall time; the judge path 1.14 at IMPACT 5,000 x 1 and 2.2 to 5.0 at the deep ACCESS and
-  the 9- and 10-BAM cells. pf97 and pf99 timed the builds against each other only: the C++ tool is in the
-  production resources folder, and the work folder has no copy.
+- **The floor after phase 2** (pf101, 2026-12-13: pf73's 8 DNA cells, 3 repeats, the C++ tool 1.2.5 in
+  place, develop 6d280102 and pf73's build on the same nodes; pf102: IMPACT 5,000 x 10 with 12 more
+  repeats; plan `docs/harness/plans/335-floor-pf101.md` §6). The median wall over the C++ tool's:
+  - the rules path 0.14 to 0.24 in every cell;
+  - the judge meets it at IMPACT 1,000 x 1 (0.42), IMPACT 5,000 x 1 (0.84) and ACCESS 1,000 x 1 (0.47); 1.00
+    at IMPACT 5,000 x 10 (15 repeats); 1.29 at ACCESS 5,000 x 1; above 1.5 in three cells: IMPACT
+    20,000 x 1 2.02, ACCESS 20,000 x 1 3.25, ACCESS 5,000 x 9 1.88 (cuts of 29%, 57% and 23% in the
+    judge's time beyond the rules path). Not level: the ratio still climbs with rows;
+  - against pf73's build: the judge 0.608 of the wall time, the rules path 0.334.
 - **Left:**
-  1. The floor after phase 2: the C++ tool's lines need a copy of it in the work folder (the operator's
-     approval: a copy inside HPC).
-  2. K, a SIMD fill (`335-phase2.md` §3.6), decided after that measurement.
+  1. D3 of the floor plan, decided (a) on 2026-12-13: profile the judge on ACCESS 20,000 x 1, then a plan
+     page for the next exact option. The profile is done (pf103; the floor plan §7): the fill `run_from` 38.75%
+     of the judge's cycles, the edge walk (`touches_edge` with `sources`) 23.8%, the allocator about 9.5%,
+     the band, traceback and copy check 11.5%, aux-tag reads 2.3%. The plan page is
+     `docs/harness/plans/335-phase3.md` (P1 to P3 decided 2026-12-13): E1 (the edge flag in the fill),
+     K1 (a dispatched AVX2 fill), W+T (lighter sources, fewer tracebacks), A (fewer allocations, tags once).
+     Added the same day: a hybrid by variant type, researched in `docs/harness/plans/335-hybrid.md`. At the
+     tier plain SNV rows the judge and the rules path differ in 29% of rows (most by RJ-13's clipped reads;
+     VAF moves by 0.01 or more in 0.36%); no truth set holds a differing row; no tool surveyed routes by
+     type. The page's exact option G1 (a read's own diagonal scored without the fill, where the gap cost
+     proves it optimal) is a phase-3 option. Its reach (a Python model, `335-phase3.md` "G1"): every state
+     covered for 69.7% of read and row pairs in tier and 47.7% in across (87% to 93% at SNV rows); by the
+     bar, a profile decides. The profile (pf104, build g1m: a counter only, MAFs equal to pf101's): G1's
+     prediction held for 86% of step-0 states in ACCESS and IMPACT 20,000 x 1, holding 86% of the fill and
+     edge time (an estimate of about 48% of the judge's cycles). At 0 the proof held; at -4 a design must
+     close two gaps (a free route through another row's length-changing allele; the floor of 0 in
+     repeats). The design is `docs/harness/plans/335-g1.md`, reviewed by an independent agent (revise:
+     8 findings, all folded in); G-a to G-d decided 2026-12-13. The timing (G-a, local, 0 mismatches):
+     on the panels G1 is slower once the gate and the traceback over the sets count (tier: G1b -9%,
+     across -2%; HG002 +6% to +15%), so G1 stops as designed (`335-g1.md` §9). Next in phase 3: E1.
+     The hybrid by type (H1, H2): rejected 2026-12-13 (`335-hybrid.md` §9). Its open question was
+     measured in its own session (`rj13-clip-check`, merged into develop as PR #465, 22b29066; plan
+     `docs/harness/plans/rj13-clip-check.md`): the clipped reads at SNV rows are real
+     evidence (HG002 240 of 242 right, patients about 98%), so RJ-13 is kept as it is (option K, decided
+     2026-12-13). REF to neither is the judge's margin of 4, not the clips. The matched-normal test stays
+     listed as the way to settle the residual of about 1.7% (not scheduled). E1, the
+     edge flag carried in the fill (`335-e1.md`): built in its own worktree (`feature/335-e1-edge-flag`,
+     local only, 71197afb), exact against develop on 91 runs, but below the local (arm64) timing bar (§9:
+     the judge's own CPU 1% lower on tier, 8.7% higher on across). The x86 profile on HPC (pf105, §10,
+     2026-12-14) is exact and shows the opposite: the judge's own cycles 11.8% lower on ACCESS and 13.2%
+     lower on IMPACT 20,000 x 1 (the walk's 23.8% gone, the fill 8.4 points dearer, no single hot line).
+     E1 went on to §5.3 (E-d, decided 2026-12-14) and passed it: the 18-arm gate is exact (0 differences,
+     every arm), and the HPC timing (pf106, §11) cuts the judge's own CPU 12.5% (every DNA cell 11.2% to
+     13.4%; memory at most 1.039x). The arm64 loss is accepted as a platform effect (E-e, decided
+     2026-12-14), and E1 is merged into develop as PR #466 (d5160d4a; no actionable bot comment). Its
+     builds (`src_e1a`; HPC `e1lt`, `o335e1a`) are retired when #335 closes. Next in phase 3 (P1 (a)): W+T
+     timed against d5160d4a, then A timed against W+T's merge (or d5160d4a if W+T does not merge); each
+     needs the operator's word first.
+  2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
+     it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.
