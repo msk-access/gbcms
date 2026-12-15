@@ -1177,13 +1177,28 @@ struct Sources {
     a: i32,
 }
 
+/// The greatest of the values `cells` gives (`NEG` where none is above it) and the first item
+/// holding it, in one pass: a cell's diagonal ([`Sources::diag`]) and the predecessor a walk
+/// back takes for it ([`traceback`]). An item is taken where its value is above the greatest
+/// so far, or equal to it with none taken yet; so the item taken is the first whose value is
+/// the greatest, and where every value is below `NEG` none is.
+#[inline]
+fn greatest_and_first<T>(cells: impl Iterator<Item = (T, i32)>) -> (i32, Option<T>) {
+    let mut best = NEG;
+    let mut first = None;
+    for (u, a) in cells {
+        if a > best || (a == best && first.is_none()) {
+            best = a;
+            first = Some(u);
+        }
+    }
+    (best, first)
+}
+
 /// A cell's sources ([`Sources`]), read from `cells` (the read's leftover costs `lead`).
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn sources_in<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, v: usize, i: u32) -> Sources {
-    let (open, ext) = (m.gap_open(), m.gap_extend());
-    let lo = band.lo[v - band.v0];
-    let idx = (band.off[v - band.v0] + i - lo) as usize;
     let mut diag = NEG;
     if i >= 2 {
         for &u in g.preds(v) {
@@ -1192,6 +1207,18 @@ fn sources_in<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, b
             }
         }
     }
+    sources_in_at(m, read, g, band, lead, cells, v, i, diag)
+}
+
+/// [`sources_in`] given the cell's diagonal `diag` (the greatest of its predecessors' A one
+/// row up, `NEG` where none is above it): a walk back finds it with the predecessor it takes
+/// ([`greatest_and_first`]).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn sources_in_at<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, v: usize, i: u32, diag: i32) -> Sources {
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    let lo = band.lo[v - band.v0];
+    let idx = (band.off[v - band.v0] + i - lo) as usize;
     let start = lead[i as usize - 1];
     let sub = m.substitution(read[i as usize - 1], g.bases[v]);
     let (d, from_a) = if diag >= start { (diag + sub, true) } else { (start + sub, false) };
@@ -1200,13 +1227,11 @@ fn sources_in<M: ErrorModel, C: Cells + ?Sized>(m: &M, read: &[u8], g: &Graph, b
 }
 
 /// A cell's sources ([`Sources`]), read from the programme's arrays (their values,
-/// [`value`]): [`sources_in`] for the programme's own walk ([`traceback`]) and the tests'
-/// [`touches_edge`].
+/// [`value`]): [`sources_in`] for the tests' [`touches_edge`] and develop's walks. The
+/// programme's own walk ([`traceback`]) reads them with [`sources_at`].
+#[cfg(test)]
 #[inline]
 fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, v: usize, i: u32) -> Sources {
-    let (open, ext) = (m.gap_open(), m.gap_extend());
-    let lo = band.lo[v - band.v0];
-    let idx = (band.off[v - band.v0] + i - lo) as usize;
     let mut diag = NEG;
     if i >= 2 {
         for &u in g.preds(v) {
@@ -1215,6 +1240,18 @@ fn sources<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &
             }
         }
     }
+    sources_at(m, read, g, band, ws, v, i, diag)
+}
+
+/// [`sources`] given the cell's diagonal `diag` (the greatest of its predecessors' A one row
+/// up, `NEG` where none is above it): a walk back finds it with the predecessor it takes
+/// ([`greatest_and_first`]).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn sources_at<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, v: usize, i: u32, diag: i32) -> Sources {
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    let lo = band.lo[v - band.v0];
+    let idx = (band.off[v - band.v0] + i - lo) as usize;
     let start = ws.lead[i as usize - 1];
     let sub = m.substitution(read[i as usize - 1], g.bases[v]);
     let (d, from_a) = if diag >= start { (diag + sub, true) } else { (start + sub, false) };
@@ -1966,9 +2003,9 @@ thread_local! {
     /// end from the snapshot with its edge flag set; and those a column past the snapshot beat.
     pub(crate) static SNAP_FLAG_KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SNAP_BEATEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Tests only: the cells [`sources`] reads where values tie and the cells' edge flags differ
-    /// (predecessors tying for the diagonal, or A and its F or E), so a reader comparing encoded
-    /// cells would choose otherwise.
+    /// Tests only: the cells [`sources_at`] reads (a walk back reads each of its cells once)
+    /// where values tie and the cells' edge flags differ (predecessors tying for the diagonal, or
+    /// A and its F or E), so a reader comparing encoded cells would choose otherwise.
     pub(crate) static TIE_FLAGS_DIFFER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -2311,10 +2348,12 @@ pub(crate) struct GraphPath {
     pub(crate) reach: (i64, i64),
 }
 
-/// The read's best path in `g` traced back from the values `ws` still holds from
+/// Tests only: the read's best path in `g` traced back from the values `ws` still holds from
 /// [`decided`] on this read and graph (its band and run, the band `half`): the programme
 /// [`path`] would run again holds the same values. Where `ws` holds none (an empty read, a
-/// graph not laid out in order), [`path`] runs it.
+/// graph not laid out in order), [`path`] runs it. A read's scoring traces only the states a
+/// call can be examined on, with their steps ([`kept_path_steps`]).
+#[cfg(test)]
 pub(crate) fn kept_path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Option<i64>, ws: &Workspace) -> GraphPath {
     match &ws.last {
         Some((band, r)) => ws.kept_traceback(m, read.seq, g, band, *r, None),
@@ -2367,12 +2406,15 @@ pub(crate) fn path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Opti
 }
 
 /// The best path back from its end, each cell's move read back from the programme's arrays
-/// ([`sources`]) as the reference programme's directions hold it: D extends an aligned path
+/// ([`sources_at`]) as the reference programme's directions hold it: D extends an aligned path
 /// from the first predecessor reaching the diagonal, else starts there; A is D where they
 /// are equal, else E, else F; E extends a deletion where the first predecessor reaching it
 /// does so by more than by opening one; F extends an insertion where that beats opening one.
-/// Where `steps` is given (every read base left over, nothing skipped), the walk also writes
-/// what the path does with each read base it passes ([`PathSteps`]).
+/// Each cell's sources are read once: A does not move, so the move it picks is taken in the
+/// same pass; the diagonal's first predecessor is found with the diagonal
+/// ([`greatest_and_first`]). Where `steps` is given (every read base left over, nothing
+/// skipped), the walk also writes what the path does with each read base it passes
+/// ([`PathSteps`]).
 fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, r: GraphRun, mut steps: Option<&mut PathSteps>) -> GraphPath {
     let (open, ext) = (m.gap_open(), m.gap_extend());
     let mut visited: Vec<u32> = Vec::new();
@@ -2385,7 +2427,19 @@ fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws:
         if band.cell(v as usize, i).is_none() {
             break;
         }
-        let c = sources(m, read, g, band, ws, v as usize, i);
+        // the cell's diagonal and the first predecessor reaching it, in one pass
+        let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, value(ws.a[x]))))) } else { (NEG, None) };
+        let c = sources_at(m, read, g, band, ws, v as usize, i, diag);
+        if state == 1 {
+            // A moves nowhere: D, E or F goes on from the same cell, with the same sources
+            state = if c.d == c.a {
+                0
+            } else if c.en == c.a {
+                2
+            } else {
+                3
+            };
+        }
         match state {
             0 => {
                 visited.push(v);
@@ -2395,21 +2449,10 @@ fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws:
                 if !c.from_a || i == 1 {
                     break;
                 }
-                // the first predecessor reaching the diagonal
-                let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| value(ws.a[x]) == c.diag));
                 let Some(u) = first else { break };
                 v = u;
                 i -= 1;
                 state = 1;
-            }
-            1 => {
-                state = if c.d == c.a {
-                    0
-                } else if c.en == c.a {
-                    2
-                } else {
-                    3
-                }
             }
             2 => {
                 visited.push(v);
@@ -2458,7 +2501,19 @@ fn traceback_in<M: ErrorModel, C: Cells>(m: &M, read: &[u8], g: &Graph, band: &G
         if band.cell(v as usize, i).is_none() {
             break;
         }
-        let c = sources_in(m, read, g, band, lead, cells, v as usize, i);
+        // the cell's diagonal and the first predecessor reaching it, in one pass
+        let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, cells.a(u as usize, i - 1, x))))) } else { (NEG, None) };
+        let c = sources_in_at(m, read, g, band, lead, cells, v as usize, i, diag);
+        if state == 1 {
+            // A moves nowhere: D, E or F goes on from the same cell, with the same sources
+            state = if c.d == c.a {
+                0
+            } else if c.en == c.a {
+                2
+            } else {
+                3
+            };
+        }
         match state {
             0 => {
                 visited.push(v);
@@ -2468,21 +2523,10 @@ fn traceback_in<M: ErrorModel, C: Cells>(m: &M, read: &[u8], g: &Graph, band: &G
                 if !c.from_a || i == 1 {
                     break;
                 }
-                // the first predecessor reaching the diagonal
-                let first = g.preds(v as usize).iter().copied().find(|&u| band.cell(u as usize, i - 1).is_some_and(|x| cells.a(u as usize, i - 1, x) == c.diag));
                 let Some(u) = first else { break };
                 v = u;
                 i -= 1;
                 state = 1;
-            }
-            1 => {
-                state = if c.d == c.a {
-                    0
-                } else if c.en == c.a {
-                    2
-                } else {
-                    3
-                }
             }
             2 => {
                 visited.push(v);
@@ -3404,13 +3448,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_diagonal_and_its_first_predecessor_come_from_one_pass_as_from_two() {
+        // random predecessors' cells (absent ones, ties, `NEG` and values below it): the one
+        // pass's greatest value and first item are the greatest of the values and the first item
+        // holding it found again, as the walk back found them in two passes
+        let mut st = 0x7105_f1a6_d1ff_0005u64;
+        let (mut tied, mut none) = (0usize, 0usize);
+        for case in 0..20_000u64 {
+            let n = roll(&mut st, 6) as u32;
+            let cells: Vec<(u32, Option<i32>)> = (0..n)
+                .map(|u| {
+                    let a = match roll(&mut st, 6) {
+                        0 => None,
+                        1 => Some(NEG),
+                        2 => Some(NEG - 1 - roll(&mut st, 3) as i32),
+                        _ => Some(roll(&mut st, 4) as i32 - 2),
+                    };
+                    (u, a)
+                })
+                .collect();
+            let mut diag = NEG;
+            for a in cells.iter().filter_map(|c| c.1) {
+                diag = diag.max(a);
+            }
+            let first = cells.iter().find(|c| c.1 == Some(diag)).map(|c| c.0);
+            assert_eq!(greatest_and_first(cells.iter().filter_map(|&(u, a)| a.map(|a| (u, a)))), (diag, first), "case {case}: {cells:?}");
+            tied += usize::from(cells.iter().filter(|c| c.1 == Some(diag)).count() > 1);
+            none += usize::from(first.is_none() && cells.iter().any(|c| c.1.is_some()));
+        }
+        assert!(tied > 2_000 && none > 200, "{tied} cases tying for the greatest, {none} with values and none taken");
+    }
+
+    #[test]
     fn the_walk_meets_ties_whose_edge_flags_differ_and_keeps_the_cell_programmes_path() {
         // the path read back from the encoded cells (values only) against the cell programme's,
         // on random cases where the walk meets cells whose values tie and whose flags differ
+        // (each cell counted once: 83 at this seed)
         let mut st = 0x7105_f1a6_d1ff_0003u64;
         let mut ws = Workspace::default();
         let before = TIE_FLAGS_DIFFER.with(std::cell::Cell::get);
-        for case in 0..3000u64 {
+        for case in 0..6000u64 {
             let g = random_graph(&mut st);
             let (read, rp) = random_read(&g, &mut st);
             let half = (roll(&mut st, 5) != 0).then(|| roll(&mut st, 24) as i64);

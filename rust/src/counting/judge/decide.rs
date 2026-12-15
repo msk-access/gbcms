@@ -428,6 +428,9 @@ pub(crate) fn judge_kept(site: &Site, read: &ReadView, min_baseq: u8, ask_anchor
 pub(crate) struct Scored {
     best: [Option<(i32, usize)>; 3],
     halves: Vec<Option<i64>>,
+    /// Per state a call can be examined on (each class's best, and state 0), the rows its best
+    /// path takes; for the other states, which no reader asks, those of a read with no path:
+    /// none, copy 0 and no reach ([`score_once`]).
     rows: Vec<Vec<usize>>,
     /// Per state, the copy of its graph's mirror zone its best path runs through
     /// ([`graph::GraphPath::copy`]).
@@ -614,8 +617,8 @@ fn scores_on(site: &Site, gr: &graph::GraphRead, left_out: Option<usize>) -> [Op
 }
 
 /// The read's programmes over the site's states, a workspace each (`wss`): each state's
-/// score, the band that decided it, and its best path traced back from the values its
-/// scoring left there ([`Scored`]).
+/// score and the band that decided it, and the best path of each state a call can be examined
+/// on, traced back from the values its scoring left there ([`Scored`]).
 fn score_states(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
     // Where the site lays the guard's masks by copy (a listed change moves a mask's offset on
     // every haplotype a read carrying it lies on), a read is scored first on the graphs with no
@@ -675,12 +678,26 @@ fn score_once(graphs: &[StateGraph], gr: &graph::GraphRead, wss: &mut [Workspace
     let examined = |k: usize| k == 0 || best.iter().flatten().any(|&(_, h)| h == k);
     let (mut rows, mut copies, mut reach, mut steps) = (Vec::with_capacity(graphs.len()), Vec::with_capacity(graphs.len()), Vec::with_capacity(graphs.len()), Vec::with_capacity(graphs.len()));
     for k in 0..graphs.len() {
+        if !examined(k) {
+            // no reader asks for the path of a state no call is examined on (its haplotype, the
+            // copy a read lies in and the rows a read names are all asked of examined states):
+            // it keeps the values of a read with no path ([`graph::GraphPath`])
+            #[cfg(test)]
+            if let Some(p) = untraced_for_tests(gr, &graphs[k].graph, halves[k], &wss[k]) {
+                rows.push(p.rows);
+                copies.push(p.copy);
+                reach.push(p.reach);
+                steps.push(None);
+                continue;
+            }
+            rows.push(Vec::new());
+            copies.push(0);
+            reach.push((i64::MAX, i64::MIN));
+            steps.push(None);
+            continue;
+        }
         // an examined state's path and steps from one walk back
-        let (p, st) = if examined(k) {
-            graph::kept_path_steps(&ShortReads, gr, &graphs[k].graph, halves[k], &wss[k])
-        } else {
-            (graph::kept_path(&ShortReads, gr, &graphs[k].graph, halves[k], &wss[k]), None)
-        };
+        let (p, st) = graph::kept_path_steps(&ShortReads, gr, &graphs[k].graph, halves[k], &wss[k]);
         if best.iter().flatten().any(|&(s, h)| h == k && s != p.score) {
             trace!("haplotype judge: state {k}'s traced path scores {} against its score", p.score);
         }
@@ -690,6 +707,32 @@ fn score_once(graphs: &[StateGraph], gr: &graph::GraphRead, wss: &mut [Workspace
         steps.push(st);
     }
     Scored { best, halves, rows, copies, reach, over: None, over_kept: false, lies_in: None, haps: Default::default(), aligns: Default::default(), steps }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: what a read's scoring keeps for a state no call is examined on
+    /// ([`score_once`]): 0 no path (the build's), 1 its traced path (develop's), 2 a poisoned
+    /// one (every row of its graph, copy `u32::MAX`, every coordinate); and the states
+    /// poisoned.
+    pub(crate) static UNTRACED: std::cell::Cell<(u8, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Tests only: the path [`UNTRACED`] has a read's scoring keep for a state no call is examined
+/// on; None for the build's (no path).
+#[cfg(test)]
+fn untraced_for_tests(gr: &graph::GraphRead, g: &graph::Graph, half: Option<i64>, ws: &Workspace) -> Option<graph::GraphPath> {
+    match UNTRACED.with(std::cell::Cell::get).0 {
+        1 => Some(graph::kept_path(&ShortReads, gr, g, half, ws)),
+        2 => {
+            UNTRACED.with(|u| u.set((2, u.get().1 + 1)));
+            let mut rows: Vec<usize> = g.segments.iter().filter_map(|s| s.row).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            Some(graph::GraphPath { score: i32::MIN, rows, copy: u32::MAX, reach: (i64::MIN, i64::MAX) })
+        }
+        _ => None,
+    }
 }
 
 /// Tests only: for a read scored a second time (it spans a listed change), whether the graphs
@@ -710,9 +753,10 @@ pub(crate) fn second_scoring(site: &Site, read: &ReadView) -> Option<(bool, usiz
 pub(crate) fn examined_alignments(site: &Site, read: &ReadView, free: Option<i64>) -> Vec<(i32, Laid, Laid)> {
     let gr = site.graph_read(read);
     let scored = graph::with_workspaces(site.graphs.len(), |wss| score_states(site, &gr, wss));
-    // every state's score and steps (a call keeps the steps of those it can examine only)
+    // every state's score, path and steps (a call keeps the paths and steps of those it can
+    // examine only)
     let graphs = scored.graphs(site);
-    let (decided, steps): (Vec<i32>, Vec<Option<graph::PathSteps>>) = {
+    let (decided, paths): (Vec<i32>, Vec<(graph::GraphPath, Option<graph::PathSteps>)>) = {
         let refs: Vec<&graph::Graph> = graphs.iter().map(|st| &st.graph).collect();
         let shares: Vec<graph::Share> = graphs.iter().map(|st| st.share).collect();
         let gr = match &scored.lies_in {
@@ -721,14 +765,14 @@ pub(crate) fn examined_alignments(site: &Site, read: &ReadView, free: Option<i64
         };
         graph::with_workspaces(graphs.len(), |wss| {
             let d = graph::decided_states(&ShortReads, &gr, &refs, &shares, wss);
-            let st = (0..graphs.len()).map(|k| graph::kept_path_steps(&ShortReads, &gr, &graphs[k].graph, d[k].1, &wss[k]).1).collect();
+            let st = (0..graphs.len()).map(|k| graph::kept_path_steps(&ShortReads, &gr, &graphs[k].graph, d[k].1, &wss[k])).collect();
             (d.into_iter().map(|x| x.0).collect(), st)
         })
     };
     let scorer = Scorer::new(read);
-    let on_path = |k: usize, hap: &Hap| steps[k].as_ref().map(|st| site.alignment_on_path_in(graphs, k, st, hap, &read.seq));
+    let on_path = |k: usize, hap: &Hap| paths[k].1.as_ref().map(|st| site.alignment_on_path_in(graphs, k, st, hap, &read.seq));
     let aligns = Default::default();
-    let ex = Examined::new(site, &scorer, |k| std::rc::Rc::new(site.hap_on_path_in(graphs, k, &scored.rows[k], scored.copies[k])), &aligns, &on_path);
+    let ex = Examined::new(site, &scorer, |k| std::rc::Rc::new(site.hap_on_path_in(graphs, k, &paths[k].0.rows, paths[k].0.copy)), &aligns, &on_path);
     (0..site.graphs.len())
         .map(|k| {
             let hap = ex.hap(k);
@@ -2043,13 +2087,16 @@ mod tests {
         // Random sites (X of every kind, items beside it as contexts, long deletions among them)
         // and their reads (as their aligners write them, aligned through, clipped, masked, alike
         // and nearly alike): a read's scoring over the site's states, on the first graphs and on
-        // the site's own, keeps develop's scores, bands, paths and steps, and holds the bytes
-        // develop's held (the thread's budget charges them), with the certificate on and off
-        // (develop's walks read the programme's arrays: its run is the certificate's off).
+        // the site's own, keeps develop's scores and bands, and the paths and steps of the states
+        // a call can be examined on (each class's best, and state 0), with the certificate on and
+        // off (develop's walks read the programme's arrays: its run is the certificate's off).
+        // The states no reader asks for keep no path, which develop traced: the scoring holds at
+        // most the bytes develop's held (the thread's budget charges them), the same where every
+        // state is examined.
         use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
         use crate::shared::bam_utils::oracle::Lcg;
         let mut rng = Lcg::new(0x5eed_3a04);
-        let (mut scorings, mut examined, mut walked_alone, mut skipped, mut inserted) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut scorings, mut examined, mut untraced, mut skipped, mut inserted, mut lighter) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         for case in 0..60 {
             let (c, x, items, reads) = need_case(&mut rng);
             let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
@@ -2059,27 +2106,40 @@ mod tests {
                     let ours = if on { graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss)) } else { graph::cert_off(|| graph::with_workspaces(graphs.len(), |wss| score_once(graphs, &gr, wss))) };
                     let theirs = graph::cert_off(|| graph::with_workspaces(graphs.len(), |wss| score_once_develop(graphs, &gr, wss)));
                     let what = format!("case {case} read {i}, certificate on {on}");
-                    assert_eq!((ours.best, &ours.halves, &ours.rows, &ours.copies, &ours.reach), (theirs.best, &theirs.halves, &theirs.rows, &theirs.copies, &theirs.reach), "{what}");
+                    assert_eq!((ours.best, &ours.halves), (theirs.best, &theirs.halves), "{what}");
+                    let looked = |k: usize| k == 0 || ours.best.iter().flatten().any(|&(_, h)| h == k);
+                    // per examined state: its rows, their capacity, its copy and its reach
+                    type Path = (usize, Vec<usize>, usize, u32, (i64, i64));
+                    let paths = |s: &Scored| -> Vec<Path> { (0..s.rows.len()).filter(|&k| looked(k)).map(|k| (k, s.rows[k].clone(), s.rows[k].capacity(), s.copies[k], s.reach[k])).collect() };
+                    assert_eq!(paths(&ours), paths(&theirs), "{what}: the examined states' paths and their capacities");
+                    assert!((0..ours.rows.len()).filter(|&k| !looked(k)).all(|k| ours.rows[k].capacity() == 0 && ours.copies[k] == 0 && ours.reach[k] == (i64::MAX, i64::MIN)), "{what}: no path kept for the others");
                     assert_eq!(ours.steps, theirs.steps, "{what}: steps");
                     let caps = |s: &Scored| {
-                        let rows: Vec<usize> = s.rows.iter().map(Vec::capacity).collect();
                         let steps: Vec<Option<(usize, usize)>> = s.steps.iter().map(|p| p.as_ref().map(|p| (p.steps.capacity(), p.skipped_after.capacity()))).collect();
-                        (s.rows.capacity(), rows, s.steps.capacity(), steps)
+                        (s.rows.len(), s.rows.capacity(), s.steps.capacity(), steps)
                     };
                     assert_eq!(caps(&ours), caps(&theirs), "{what}: capacities");
-                    assert_eq!(ours.heap_bytes(), theirs.heap_bytes(), "{what}: bytes");
+                    if (0..ours.rows.len()).all(looked) {
+                        assert_eq!(ours.heap_bytes(), theirs.heap_bytes(), "{what}: bytes");
+                    } else {
+                        assert!(ours.heap_bytes() <= theirs.heap_bytes(), "{what}: bytes");
+                    }
                     if !on {
                         continue;
                     }
+                    lighter += usize::from(ours.heap_bytes() < theirs.heap_bytes());
                     scorings += 1;
                     examined += ours.steps.iter().flatten().count();
-                    walked_alone += ours.steps.iter().filter(|p| p.is_none()).count();
+                    untraced += (0..ours.rows.len()).filter(|&k| !looked(k)).count();
                     skipped += ours.steps.iter().flatten().filter(|p| p.skipped_after.iter().any(|&k| k > 0)).count();
                     inserted += ours.steps.iter().flatten().filter(|p| p.steps.contains(&graph::Step::Inserted)).count();
                 }
             }
         }
-        assert!(scorings > 2_000 && examined > 4_000 && walked_alone > 500 && skipped > 200 && inserted > 300, "{scorings} scorings, {examined} examined, {walked_alone} paths alone, {skipped} skipping bases, {inserted} inserting");
+        assert!(
+            scorings > 2_000 && examined > 4_000 && untraced > 500 && skipped > 200 && inserted > 300 && lighter > 300,
+            "{scorings} scorings, {examined} examined, {untraced} states untraced, {skipped} skipping bases, {inserted} inserting, {lighter} lighter than develop's"
+        );
     }
 
     #[test]
@@ -2228,6 +2288,45 @@ mod tests {
             assert_eq!(a, b, "case {} read {} asking the anchor {}", a.0, a.1, a.2);
         }
         assert!(clean.len() > 2_000 && written > 1_000_000, "{} verdicts, {written} garbage values", clean.len());
+    }
+
+    #[test]
+    fn a_state_no_call_is_examined_on_needs_no_path() {
+        // Random sites (X of every kind, items beside it, reads aligned through, clipped, masked,
+        // alike and nearly alike), every read judged three ways: each state no call is examined
+        // on (not a class's best, not state 0) keeping no path (the build's), its traced path
+        // (develop's), or a poisoned one (every row of its graph, copy `u32::MAX`, every
+        // coordinate). The verdicts, with the rows a held-back read names, are the same three
+        // ways: no reader asks for those states' paths.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        let verdicts = |mode: u8| {
+            UNTRACED.with(|u| u.set((mode, 0)));
+            let mut rng = Lcg::new(0x5eed_3a08);
+            let mut out = Vec::new();
+            for case in 0..40 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    for ask_anchor in [false, true] {
+                        out.push((case, i, ask_anchor, format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    }
+                }
+            }
+            (out, UNTRACED.with(|u| u.replace((0, 0)).1))
+        };
+        let (none, _) = verdicts(0);
+        let (traced, _) = verdicts(1);
+        let (poisoned, states) = verdicts(2);
+        assert_eq!((none.len(), traced.len()), (poisoned.len(), poisoned.len()), "the same sites built");
+        for ((a, b), c) in none.iter().zip(&traced).zip(&poisoned) {
+            assert_eq!(a, b, "no path against the traced one: case {} read {} asking the anchor {}", a.0, a.1, a.2);
+            assert_eq!(a, c, "no path against a poisoned one: case {} read {} asking the anchor {}", a.0, a.1, a.2);
+        }
+        // 888 states poisoned at this seed; the rows a held-back read names are asked of each
+        // class's best only, which these sites never tie (tests/test_tied_with_contract.py
+        // holds them)
+        assert!(none.len() > 2_000 && states > 500, "{} verdicts, {states} states poisoned", none.len());
     }
 
     #[test]
