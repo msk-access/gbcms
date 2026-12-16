@@ -108,7 +108,11 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      are K1's base, retired when #335 closes. Next in phase 3 (P1 (a)): K1, timed against 502e35ef.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13). Started 2026-12-16 on
-     `feature/335-k1` from 502e35ef (the operator's yes the same day); its plan page is `335-k1.md`.
+     `feature/335-k1` from 502e35ef (the operator's yes the same day); its plan page is `335-k1.md`. Its pricing
+     (pf112, §2: the same source built whole for SSE4.1 and for AVX2 against A's build, every MAF the same) cuts
+     the judge's own CPU by 5.6% (SSE4.1) and 9.3% (AVX2): by the rule fixed before it, K1 goes on and targets
+     AVX2. An outside review (§9: revise) is folded in: release-mode tests on x86 CI, a counter that shows the
+     wide copy ran, an `unsafe fn` entry behind one feature check. Decisions K-a to K-c (§8) are the operator's.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.
