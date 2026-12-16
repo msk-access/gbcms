@@ -9,7 +9,10 @@ _Last updated: 2026-12-15_
 ## Resume here — #335 phase 3 after W+T (2026-12-15)
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
-states traced, PR #468) are in develop at 77fa91ac; the next phase-3 options (A, then K1) start from it. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
+states traced, PR #468) are in develop at 77fa91ac; the next phase-3 options (A, then K1) start from it. A
+(A2 to A8; A1 dropped after pf110) is committed locally on `feature/335-a` and passed its checks (exact
+locally, on the 18-arm gate and on HPC; pf111 2.1% less judge CPU); its push and PR wait on the operator
+("Now — #335", Left 1). #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
 measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
 D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
 operator's word first. #333 (the RNA judge) resumes from
@@ -91,8 +94,18 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      `edge_walk` and the linear aligner's `traceback_values`. Next in phase 3 (P1 (a)): A, timed against
      77fa91ac (started 2026-12-15 on `feature/335-a`). Its call-graph profile (pf109, `335-a.md` §1, exact):
      on ACCESS 20,000 x 1 the allocator 7.1%, copies 2.2% and aux-tag reads 2.3% of the judge run; the fill
-     is SSE2 already (pf105). The plan page `335-a.md` (A1 to A8, reviewed: revise, folded in) waits on the
-     operator's A-a to A-d; A1 (tags once per record per bin) first gets a counter build (§5.1).
+     is SSE2 already (pf105). The plan page `335-a.md` (A1 to A8, reviewed: revise, folded in) was decided
+     2026-12-15 (A-a to A-d, (a) each). A1 (tags once per record per bin) is not built: its counter run
+     (pf110, §5.1) found too few reads that repeat a record (ACCESS 20,000 x 1 0.382, IMPACT 0.088; the go
+     was 0.5 on both). A2 to A8 are committed locally on `feature/335-a` (08e17eca, not pushed): scratch
+     reuse in the walk back and the step loop, the early stop, one decode buffer, the view keeping its
+     vectors, one record read into in place; three new tests against develop's copies; the whole gate
+     passed. Its checks (§5): exact locally against `src_wt` on all 544 runs (MAF, Parquet, VCF and DEBUG
+     log lines; frozen copy `src_a`); the HPC timing pf111 (build `o335a`; `make_pf111.py`, `agg_pf111.py`)
+     met the bar: the judge's own CPU 0.979 of W+T's over all cells (a 2.1% cut, lower in 8 of 8), no cell
+     of 5 s or more above 1.03, peak at most 1.086, every MAF the same (252 files); the 18-arm gate
+     (`batch680/gate335.py a --base wt`) passed with 0 differences on every arm, DNA and RNA. Next, on the
+     operator's word: push `feature/335-a` and open its PR to develop.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
