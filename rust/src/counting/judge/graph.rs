@@ -3217,6 +3217,11 @@ pub(crate) mod tests {
         }
         assert!(clipped > 600, "the cases reach the band's edge ({clipped})");
         assert!(copies > 30, "the cases find copies off the band ({copies})");
+        // where the CPU has AVX2, these runs went to the fill's AVX2 copy
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            assert!(AVX2_RUNS.with(std::cell::Cell::get) > 0, "the fill ran its AVX2 copy");
+        }
     }
 
     #[test]
@@ -3266,11 +3271,6 @@ pub(crate) mod tests {
             copies += usize::from(copy);
         }
         assert!(copies > 300, "the cases find copies off the band ({copies})");
-        // where the CPU has AVX2, these runs went to the fill's AVX2 copy
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            assert!(AVX2_RUNS.with(std::cell::Cell::get) > 0, "the fill ran its AVX2 copy");
-        }
     }
 
     #[test]
