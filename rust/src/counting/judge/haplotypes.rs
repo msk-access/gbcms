@@ -190,6 +190,11 @@ impl ReadView {
         if first >= after {
             return None;
         }
+        // where every base is readable and a vector holds no more than its bases, the view
+        // keeps it as it is: what a copy would hold, length and capacity alike
+        let whole = first == 0 && after == seq.len();
+        let refpos = if whole && refpos.capacity() == refpos.len() { refpos } else { refpos[first..after].to_vec() };
+        let aligned = if whole && aligned.capacity() == aligned.len() { aligned } else { aligned[first..after].to_vec() };
         let masked = seq[first..after]
             .iter()
             .zip(&quals[first..after])
@@ -205,12 +210,12 @@ impl ReadView {
         Some(ReadView {
             seq: masked,
             quals: quals[first..after].to_vec(),
-            refpos: refpos[first..after].to_vec(),
+            refpos,
             ref_start,
             ref_end: r.max(ref_start + 1),
             inserts,
             indels,
-            aligned: aligned[first..after].to_vec(),
+            aligned,
             name: Vec::new(),
             tags: AlnTags::default(),
         })
@@ -302,7 +307,20 @@ impl ReadView {
     /// The view without its qualities, its aligner's tags and its name: its bases (masked)
     /// and placement alone, which a read's programmes and alignments are fixed by.
     pub(crate) fn placed_alone(&self) -> ReadView {
-        ReadView { quals: Vec::new(), tags: AlnTags::default(), name: Vec::new(), ..self.clone() }
+        // field by field: the qualities and the name are not copied to be dropped (each copy
+        // holds no more than its values, as a clone's)
+        ReadView {
+            seq: self.seq.clone(),
+            quals: Vec::new(),
+            refpos: self.refpos.clone(),
+            ref_start: self.ref_start,
+            ref_end: self.ref_end,
+            inserts: self.inserts.clone(),
+            indels: self.indels.clone(),
+            aligned: self.aligned.clone(),
+            name: Vec::new(),
+            tags: AlnTags::default(),
+        }
     }
 
     /// The genome position its own alignment places base `i` at; None for a base it leaves
@@ -942,6 +960,19 @@ pub(crate) struct StateGraph {
     /// ([`graph::Kin`]: REF's graph, not cut at a substitution's span, beside its states), whose
     /// band and first columns it takes where the read's band over the two is equal.
     pub(crate) share: graph::Share,
+}
+
+/// A site's state graphs read where they are ([`graph::decided_over`]).
+impl graph::States for [StateGraph] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn graph(&self, i: usize) -> &Graph {
+        &self[i].graph
+    }
+    fn share(&self, i: usize) -> graph::Share {
+        self[i].share
+    }
 }
 
 /// The rows a site is built from, besides X: the input's other rows within reach (a
@@ -1653,12 +1684,11 @@ fn weighed(weights: &[usize], met: impl Fn(usize) -> bool, mut needs: impl FnMut
 /// state from `wss` (grown to the site's states).
 fn call(site: &Site, read: &ReadView, wss: &mut Vec<Workspace>) -> super::decide::Call {
     let gr = site.graph_read(read);
-    let refs: Vec<&Graph> = site.graphs.iter().map(|g| &g.graph).collect();
-    let shares: Vec<graph::Share> = site.graphs.iter().map(|g| g.share).collect();
-    if wss.len() < refs.len() {
-        wss.resize_with(refs.len(), Workspace::default);
+    let k = site.graphs.len();
+    if wss.len() < k {
+        wss.resize_with(k, Workspace::default);
     }
-    let decided = graph::decided_states(&ShortReads, &gr, &refs, &shares, &mut wss[..refs.len()]);
+    let decided = graph::decided_over(&ShortReads, &gr, &site.graphs[..], &mut wss[..k]);
     let mut best: [Option<i32>; 3] = [None; 3];
     for (g, &(s, _)) in site.graphs.iter().zip(&decided) {
         let b = &mut best[g.class as usize];
@@ -6095,5 +6125,154 @@ pub(crate) mod shared_work_tests {
         let [told, beaten, silent] = kinds;
         assert!(sites > 60 && verdicts > 8_000, "{sites} sites, {verdicts} verdicts");
         assert!(told > 400 && beaten > 4_000 && silent > 300 && dropped > 50, "told {told}, beaten {beaten}, silent {silent}, dropped {dropped}");
+    }
+}
+
+/// Tests of a read's view against develop's build of it (the view keeping its vectors as they
+/// are where every base is readable, the key built field by field): every field, every capacity
+/// and the bytes held the same.
+#[cfg(test)]
+pub(crate) mod view_tests {
+    use super::*;
+    use crate::shared::bam_utils::oracle::{query_len, random_cigar, Lcg};
+
+    /// develop's [`ReadView::new`].
+    pub(crate) fn new_develop(seq: &[u8], quals: &[u8], ref_start: i64, cigar: &[Cigar], (first, after): (usize, usize), min_baseq: u8) -> Option<ReadView> {
+        let mut refpos = Vec::with_capacity(seq.len());
+        let mut aligned = Vec::with_capacity(seq.len());
+        let (mut inserts, mut indels) = (Vec::new(), Vec::new());
+        let mut r = ref_start;
+        let side = |q: usize| q as isize - first as isize;
+        for op in cigar {
+            match *op {
+                Cigar::Match(n) | Cigar::Equal(n) | Cigar::Diff(n) => {
+                    for _ in 0..n {
+                        refpos.push(r);
+                        aligned.push(true);
+                        r += 1;
+                    }
+                }
+                Cigar::Ins(n) => {
+                    let q = refpos.len();
+                    if let Some(bases) = seq.get(q..q + n as usize) {
+                        inserts.push((r, bases.to_ascii_uppercase()));
+                    }
+                    indels.push((side(q) - 1, side(q + n as usize)));
+                    refpos.extend(std::iter::repeat_n((r - 1).max(ref_start), n as usize));
+                    aligned.extend(std::iter::repeat_n(false, n as usize));
+                }
+                Cigar::SoftClip(n) => {
+                    let n = n as i64;
+                    if refpos.is_empty() {
+                        refpos.extend((0..n).map(|t| r - (n - t)));
+                    } else {
+                        refpos.extend((0..n).map(|t| r + t));
+                    }
+                    aligned.extend(std::iter::repeat_n(false, n as usize));
+                }
+                Cigar::Del(n) => {
+                    let q = refpos.len();
+                    indels.push((side(q) - 1, side(q)));
+                    r += n as i64
+                }
+                Cigar::RefSkip(n) => r += n as i64,
+                Cigar::HardClip(_) | Cigar::Pad(_) => {}
+            }
+        }
+        refpos.resize(seq.len(), r);
+        aligned.resize(seq.len(), false);
+        let after = after.min(seq.len()).min(quals.len());
+        if first >= after {
+            return None;
+        }
+        let masked = seq[first..after]
+            .iter()
+            .zip(&quals[first..after])
+            .map(|(&b, &q)| {
+                let b = b.to_ascii_uppercase();
+                if q < min_baseq || !matches!(b, b'A' | b'C' | b'G' | b'T') {
+                    WILD
+                } else {
+                    b
+                }
+            })
+            .collect();
+        Some(ReadView {
+            seq: masked,
+            quals: quals[first..after].to_vec(),
+            refpos: refpos[first..after].to_vec(),
+            ref_start,
+            ref_end: r.max(ref_start + 1),
+            inserts,
+            indels,
+            aligned: aligned[first..after].to_vec(),
+            name: Vec::new(),
+            tags: AlnTags::default(),
+        })
+    }
+
+    /// develop's [`ReadView::placed_alone`].
+    pub(crate) fn placed_alone_develop(v: &ReadView) -> ReadView {
+        ReadView { quals: Vec::new(), tags: AlnTags::default(), name: Vec::new(), ..v.clone() }
+    }
+
+    /// `a` and `b` alike in every field, every capacity (each insertion's bases too) and the
+    /// bytes they hold.
+    pub(crate) fn assert_same(a: &ReadView, b: &ReadView, what: &str) {
+        assert_eq!((&a.seq, a.seq.capacity()), (&b.seq, b.seq.capacity()), "{what}: bases");
+        assert_eq!((&a.quals, a.quals.capacity()), (&b.quals, b.quals.capacity()), "{what}: qualities");
+        assert_eq!((&a.refpos, a.refpos.capacity()), (&b.refpos, b.refpos.capacity()), "{what}: positions");
+        assert_eq!((a.ref_start, a.ref_end), (b.ref_start, b.ref_end), "{what}: reference span");
+        assert_eq!((&a.inserts, a.inserts.capacity()), (&b.inserts, b.inserts.capacity()), "{what}: insertions");
+        let caps = |v: &ReadView| v.inserts.iter().map(|(_, s)| s.capacity()).collect::<Vec<_>>();
+        assert_eq!(caps(a), caps(b), "{what}: insertions' bases");
+        assert_eq!((&a.indels, a.indels.capacity()), (&b.indels, b.indels.capacity()), "{what}: indels");
+        assert_eq!((&a.aligned, a.aligned.capacity()), (&b.aligned, b.aligned.capacity()), "{what}: aligned");
+        assert_eq!((&a.name, a.name.capacity()), (&b.name, b.name.capacity()), "{what}: name");
+        assert_eq!(a.tags, b.tags, "{what}: tags");
+        assert_eq!(a.heap_bytes(), b.heap_bytes(), "{what}: bytes held");
+    }
+
+    #[test]
+    fn a_reads_view_and_its_key_are_develops_in_every_field_and_capacity() {
+        // Random CIGARs (every op), bases as long as the CIGAR's query or longer or shorter,
+        // qualities as many as the bases or fewer, the readable range whole or part (an exon
+        // edge's cut) or past the bases, lower and mixed-case bases and N: the view and its key
+        // (named and tagged first) are develop's, field by field and capacity by capacity.
+        let mut rng = Lcg::new(0x335a_5a6a);
+        // kept as built (every base readable, a CIGAR no longer than the bases), copied whole
+        // (a CIGAR longer than the bases), part, none
+        let mut seen = [0usize; 4];
+        for case in 0..30_000 {
+            let cigar = random_cigar(&mut rng);
+            let q = query_len(&cigar);
+            let len = match rng.below(4) {
+                0 => q + 1 + rng.below(30) as usize,
+                1 => q.saturating_sub(1 + rng.below(30) as usize),
+                _ => q,
+            };
+            let seq: Vec<u8> = (0..len).map(|_| b"ACGTNacgtn"[rng.below(10) as usize]).collect();
+            let nq = if rng.chance(1, 5) { len.saturating_sub(1 + rng.below(20) as usize) } else { len };
+            let quals: Vec<u8> = (0..nq).map(|_| rng.below(42) as u8).collect();
+            let first = if rng.chance(1, 3) { rng.below(len as u64 + 1) as usize } else { 0 };
+            let after = if rng.chance(1, 3) { first + rng.below((len - first) as u64 + 5) as usize } else { len };
+            let (pos, min_bq) = (rng.below(5_000) as i64, rng.below(35) as u8);
+            let what = format!("case {case}");
+            match (ReadView::new(&seq, &quals, pos, &cigar, (first, after), min_bq), new_develop(&seq, &quals, pos, &cigar, (first, after), min_bq)) {
+                (None, None) => seen[3] += 1,
+                (Some(a), Some(b)) => {
+                    assert_same(&a, &b, &what);
+                    let whole = first == 0 && after.min(len).min(nq) == len;
+                    seen[if !whole { 2 } else if q <= len { 0 } else { 1 }] += 1;
+                    let tags = AlnTags { mapq: rng.below(61) as u8, best: Some(rng.below(150) as i64), elsewhere: rng.chance(1, 2).then(|| rng.below(150) as i64), nm: Some(rng.below(9) as i64) };
+                    let (a, b) = (a.named(b"read/1").tagged(tags), b.named(b"read/1").tagged(tags));
+                    assert_same(&a, &b, &format!("{what}, named and tagged"));
+                    assert_same(&a.placed_alone(), &placed_alone_develop(&b), &format!("{what}, its key"));
+                }
+                (a, b) => panic!("{what}: a view {} against develop's {}", a.is_some(), b.is_some()),
+            }
+        }
+        let [kept, copied, part, none] = seen;
+        assert!(kept > 5_000 && copied > 1_000 && part > 3_000 && none > 500, "kept {kept}, copied whole {copied}, part {part}, none {none}");
     }
 }

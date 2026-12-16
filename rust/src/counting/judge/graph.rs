@@ -712,6 +712,12 @@ pub(crate) fn pool_bytes() -> usize {
     })
 }
 
+thread_local! {
+    /// The graph bases a walk back visits ([`traceback`], [`traceback_in`]): scratch, cleared
+    /// for each walk and kept for the next; not a workspace's, so no byte count reads it.
+    static VISITED: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Frees this thread's pooled workspaces (they grow again as reads need them).
 pub(crate) fn free_pool() {
     POOL.with(|p| p.borrow_mut().clear());
@@ -1704,8 +1710,16 @@ impl Lanes {
         if n < COPY_K {
             return None;
         }
-        let mut offsets = vec![0, (n - COPY_K) / 2, n - COPY_K];
-        offsets.dedup();
+        // three lanes at most, consecutive equal offsets dropped (they never fall)
+        let mut offsets = [0usize; 3];
+        let mut kept = 0;
+        for o in [0, (n - COPY_K) / 2, n - COPY_K] {
+            if kept == 0 || offsets[kept - 1] != o {
+                offsets[kept] = o;
+                kept += 1;
+            }
+        }
+        let offsets = &offsets[..kept];
         let (mut firsts, mut tops, mut pick, mut rows) = (0u64, [0u64; 3], [0u64; 4], [u32::MAX; 3]);
         let mut any = false;
         for (l, &o) in offsets.iter().enumerate() {
@@ -1995,6 +2009,10 @@ thread_local! {
     /// refused because that one started its run past them; the copy checks started from an
     /// earlier one ([`Lanes::scan_after`]), and those of them that stopped before the band's end.
     pub(crate) static KIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the step loop of [`decided_over`] run to its last step though every state is
+    /// decided (off: it stops there), and the calls it stopped early.
+    pub(crate) static EARLY_STOP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static EARLY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static KIN_LOWERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CHAIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CHAIN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2114,8 +2132,40 @@ fn certified<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, band: &GraphBand
 /// ([`Kin::bands_alike`]). A state whose band an earlier state of its frame checked in full for
 /// copies off the band starts its check from that one ([`Lanes::scan_after`]). Each state's
 /// score and band are its [`decided`]'s.
+#[cfg(test)]
 pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&Graph], shares: &[Share], wss: &mut [Workspace]) -> Vec<(i32, Option<i64>)> {
-    let k = graphs.len();
+    decided_over(m, read, &(graphs, shares), wss)
+}
+
+/// The states a read's programmes run over together ([`decided_over`]): per state, its graph
+/// and what it shares with the earlier ones.
+pub(crate) trait States {
+    /// The states' number.
+    fn count(&self) -> usize;
+    /// State `i`'s graph.
+    fn graph(&self, i: usize) -> &Graph;
+    /// What state `i` shares with the earlier states.
+    fn share(&self, i: usize) -> Share;
+}
+
+/// The graphs and their shares as two lists ([`decided_states`]).
+#[cfg(test)]
+impl States for (&[&Graph], &[Share]) {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+    fn graph(&self, i: usize) -> &Graph {
+        self.0[i]
+    }
+    fn share(&self, i: usize) -> Share {
+        self.1[i]
+    }
+}
+
+/// [`decided_states`] over `states` read where they are (no list of their graphs and shares
+/// made for the call).
+pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &GraphRead, states: &S, wss: &mut [Workspace]) -> Vec<(i32, Option<i64>)> {
+    let k = states.count();
     let mut out: Vec<Option<(i32, Option<i64>)>> = vec![None; k];
     for ws in wss.iter_mut() {
         ws.last = None;
@@ -2126,59 +2176,80 @@ pub(crate) fn decided_states<M: ErrorModel>(m: &M, read: &GraphRead, graphs: &[&
     if read.seq.is_empty() {
         return vec![(0, None); k];
     }
-    let planned: Vec<Planned> = graphs.iter().map(|g| bands(g, read)).collect();
+    let planned: Vec<Planned> = (0..k).map(|i| bands(states.graph(i), read)).collect();
     // per state of a frame, whether the read's band over it is its root's (asked once, where needed)
     let mut alike: Vec<Option<bool>> = vec![None; k];
     // per state, its frame's root (itself for a root) and the stretch its bases differ from the root's in
-    let root = |i: usize| shares[i].kin.map_or(i, |kin| kin.root);
-    let differs = |i: usize| shares[i].kin.and_then(|kin| kin.bases);
+    let root = |i: usize| states.share(i).kin.map_or(i, |kin| kin.root);
+    let differs = |i: usize| states.share(i).kin.and_then(|kin| kin.bases);
     let lanes = Lanes::of(read.seq);
     // per state, whether the programme ran at this step (its arrays hold this step's band),
     // and the base its run started from
     let mut filled = vec![false; k];
     let mut began = vec![0usize; k];
+    // the per-step vectors below, made once and filled again at each step
+    let mut runs: Vec<bool> = Vec::with_capacity(k);
+    let mut stepped: Vec<Option<std::rc::Rc<GraphBand>>> = Vec::with_capacity(k);
+    let mut from: Vec<Option<(usize, usize)>> = Vec::with_capacity(k);
+    let mut snap_at: Vec<Option<usize>> = Vec::with_capacity(k);
+    let mut checked: Vec<Option<(std::rc::Rc<GraphBand>, Option<usize>)>> = Vec::with_capacity(k);
     for step in (if read.full { 2 } else { 0 })..3 {
+        // every state decided: no state runs at a later step, which then changes nothing
+        #[cfg(not(test))]
+        let stop = true;
+        #[cfg(test)]
+        let stop = !EARLY_STOP_OFF.with(std::cell::Cell::get);
+        if stop && out.iter().all(Option::is_some) {
+            #[cfg(test)]
+            tally(&EARLY_STOPPED);
+            break;
+        }
         filled.fill(false);
         // a state that skips its bands runs the full programme alone
-        let runs: Vec<bool> = out.iter().enumerate().map(|(i, o)| o.is_none() && !(step < 2 && skips_bands(graphs[i], read))).collect();
+        runs.clear();
+        runs.extend(out.iter().enumerate().map(|(i, o)| o.is_none() && !(step < 2 && skips_bands(states.graph(i), read))));
         // this step's band per state; a state that takes another's band has that band
-        let mut stepped: Vec<Option<std::rc::Rc<GraphBand>>> = vec![None; k];
+        stepped.clear();
+        stepped.resize(k, None);
         // a state takes at this step from one that runs it too (the state laid out alike, else
         // its frame's root where their bands are equal), and from the first base where their
         // bases differ; that state keeps its total and ends before the first base any of them
         // takes over. A state that takes from its root takes no further than the first base the
         // states laid out as it take over from it (their bases the same as its own before that
         // base, its own the same as the root's): it keeps its total and ends from where it starts
-        let mut from: Vec<Option<(usize, usize)>> = vec![None; k];
+        from.clear();
+        from.resize(k, None);
         for i in (0..k).filter(|&i| runs[i]) {
-            from[i] = shares[i].layout.filter(|&(s, _)| runs[s]).or_else(|| {
-                let kin = shares[i].kin.filter(|kin| runs[kin.root])?;
-                let ok = *alike[i].get_or_insert_with(|| kin.bands_alike(graphs[i], graphs[kin.root], &planned[i], &planned[kin.root]));
+            from[i] = states.share(i).layout.filter(|&(s, _)| runs[s]).or_else(|| {
+                let kin = states.share(i).kin.filter(|kin| runs[kin.root])?;
+                let ok = *alike[i].get_or_insert_with(|| kin.bands_alike(states.graph(i), states.graph(kin.root), &planned[i], &planned[kin.root]));
                 #[cfg(test)]
                 if ok {
                     tally(&KIN_TAKEN);
                 }
-                let laid = (i + 1..k).filter_map(|j| shares[j].layout.filter(|&(s, _)| s == i && runs[j]).map(|(_, p)| p));
-                let p = laid.fold(kin.first(graphs[i].len()), usize::min);
+                let laid = (i + 1..k).filter_map(|j| states.share(j).layout.filter(|&(s, _)| s == i && runs[j]).map(|(_, p)| p));
+                let p = laid.fold(kin.first(states.graph(i).len()), usize::min);
                 #[cfg(test)]
-                if ok && p < kin.first(graphs[i].len()) {
+                if ok && p < kin.first(states.graph(i).len()) {
                     tally(&KIN_LOWERED);
                 }
                 ok.then_some((kin.root, p))
             });
         }
-        let mut snap_at: Vec<Option<usize>> = vec![None; k];
+        snap_at.clear();
+        snap_at.resize(k, None);
         for &(s, p) in from.iter().flatten() {
             snap_at[s] = Some(snap_at[s].map_or(p, |q: usize| q.min(p)));
         }
         // per state, the band it checked in full for copies off the band at this step and the
         // copy it found ([`Lanes::scan`]: its workspace keeps the check's reach and lanes)
-        let mut checked: Vec<Option<(std::rc::Rc<GraphBand>, Option<usize>)>> = vec![None; k];
+        checked.clear();
+        checked.resize(k, None);
         for i in 0..k {
             if !runs[i] {
                 continue;
             }
-            let g = graphs[i];
+            let g = states.graph(i);
             let (trim, halves) = planned[i];
             let half = (step < 2).then(|| halves[step]);
             let band = match from[i].and_then(|(s, _)| stepped[s].clone()) {
@@ -2417,148 +2488,154 @@ pub(crate) fn path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Opti
 /// ([`PathSteps`]).
 fn traceback<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &Workspace, r: GraphRun, mut steps: Option<&mut PathSteps>) -> GraphPath {
     let (open, ext) = (m.gap_open(), m.gap_extend());
-    let mut visited: Vec<u32> = Vec::new();
     let Some((mut i, mut v)) = r.end else {
         return GraphPath { score: r.score, rows: Vec::new(), copy: 0, reach: (i64::MAX, i64::MIN) };
     };
-    // states: 0 D, 1 A, 2 E, 3 F
-    let mut state = 0u8;
-    while i > 0 {
-        if band.cell(v as usize, i).is_none() {
-            break;
-        }
-        // the cell's diagonal and the first predecessor reaching it, in one pass
-        let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, value(ws.a[x]))))) } else { (NEG, None) };
-        let c = sources_at(m, read, g, band, ws, v as usize, i, diag);
-        if state == 1 {
-            // A moves nowhere: D, E or F goes on from the same cell, with the same sources
-            state = if c.d == c.a {
-                0
-            } else if c.en == c.a {
-                2
-            } else {
-                3
-            };
-        }
-        match state {
-            0 => {
-                visited.push(v);
-                if let Some(s) = steps.as_deref_mut() {
-                    s.steps[i as usize - 1] = Step::At(v);
-                }
-                if !c.from_a || i == 1 {
-                    break;
-                }
-                let Some(u) = first else { break };
-                v = u;
-                i -= 1;
-                state = 1;
+    // the bases visited: the thread's scratch, cleared for this walk
+    VISITED.with_borrow_mut(|visited| {
+        visited.clear();
+        // states: 0 D, 1 A, 2 E, 3 F
+        let mut state = 0u8;
+        while i > 0 {
+            if band.cell(v as usize, i).is_none() {
+                break;
             }
-            2 => {
-                visited.push(v);
-                // graph base v skipped after read base i - 1
-                if let Some(s) = steps.as_deref_mut() {
-                    s.skipped_after[i as usize - 1] += 1;
-                }
-                // the first predecessor reaching the deletion, and whether it extends one
-                let first = g.preds(v as usize).iter().copied().find_map(|u| {
-                    let x = band.cell(u as usize, i)?;
-                    let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
-                    (eo.max(ee) == c.en).then_some((u, ee > eo))
-                });
-                let Some((u, extends)) = first else { break };
-                state = if extends { 2 } else { 1 };
-                v = u;
+            // the cell's diagonal and the first predecessor reaching it, in one pass
+            let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, value(ws.a[x]))))) } else { (NEG, None) };
+            let c = sources_at(m, read, g, band, ws, v as usize, i, diag);
+            if state == 1 {
+                // A moves nowhere: D, E or F goes on from the same cell, with the same sources
+                state = if c.d == c.a {
+                    0
+                } else if c.en == c.a {
+                    2
+                } else {
+                    3
+                };
             }
-            _ => {
-                if let Some(s) = steps.as_deref_mut() {
-                    s.steps[i as usize - 1] = Step::Inserted;
+            match state {
+                0 => {
+                    visited.push(v);
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.steps[i as usize - 1] = Step::At(v);
+                    }
+                    if !c.from_a || i == 1 {
+                        break;
+                    }
+                    let Some(u) = first else { break };
+                    v = u;
+                    i -= 1;
+                    state = 1;
                 }
-                state = if c.fe > c.fo { 3 } else { 1 };
-                i -= 1;
+                2 => {
+                    visited.push(v);
+                    // graph base v skipped after read base i - 1
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.skipped_after[i as usize - 1] += 1;
+                    }
+                    // the first predecessor reaching the deletion, and whether it extends one
+                    let first = g.preds(v as usize).iter().copied().find_map(|u| {
+                        let x = band.cell(u as usize, i)?;
+                        let (eo, ee) = (value(ws.a[x]) - open, value(ws.e[x]) - ext);
+                        (eo.max(ee) == c.en).then_some((u, ee > eo))
+                    });
+                    let Some((u, extends)) = first else { break };
+                    state = if extends { 2 } else { 1 };
+                    v = u;
+                }
+                _ => {
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.steps[i as usize - 1] = Step::Inserted;
+                    }
+                    state = if c.fe > c.fo { 3 } else { 1 };
+                    i -= 1;
+                }
             }
         }
-    }
-    let mut rows: Vec<usize> = visited.iter().filter_map(|&v| g.segment_of(v as usize).row).collect();
-    rows.sort_unstable();
-    rows.dedup();
-    let copy = visited.iter().map(|&v| g.segment_of(v as usize).copy).find(|&c| c != 0).unwrap_or(0);
-    let reach = g.reach_of(&visited);
-    GraphPath { score: r.score, rows, copy, reach }
+        let mut rows: Vec<usize> = visited.iter().filter_map(|&v| g.segment_of(v as usize).row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let copy = visited.iter().map(|&v| g.segment_of(v as usize).copy).find(|&c| c != 0).unwrap_or(0);
+        let reach = g.reach_of(visited);
+        GraphPath { score: r.score, rows, copy, reach }
+    })
 }
 
 /// [`traceback`] over `cells` (the read's leftover costs `lead`): the certificate's bands' walk.
 #[allow(clippy::too_many_arguments)]
 fn traceback_in<M: ErrorModel, C: Cells>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, r: GraphRun, mut steps: Option<&mut PathSteps>) -> GraphPath {
     let (open, ext) = (m.gap_open(), m.gap_extend());
-    let mut visited: Vec<u32> = Vec::new();
     let Some((mut i, mut v)) = r.end else {
         return GraphPath { score: r.score, rows: Vec::new(), copy: 0, reach: (i64::MAX, i64::MIN) };
     };
-    // states: 0 D, 1 A, 2 E, 3 F
-    let mut state = 0u8;
-    while i > 0 {
-        if band.cell(v as usize, i).is_none() {
-            break;
-        }
-        // the cell's diagonal and the first predecessor reaching it, in one pass
-        let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, cells.a(u as usize, i - 1, x))))) } else { (NEG, None) };
-        let c = sources_in_at(m, read, g, band, lead, cells, v as usize, i, diag);
-        if state == 1 {
-            // A moves nowhere: D, E or F goes on from the same cell, with the same sources
-            state = if c.d == c.a {
-                0
-            } else if c.en == c.a {
-                2
-            } else {
-                3
-            };
-        }
-        match state {
-            0 => {
-                visited.push(v);
-                if let Some(s) = steps.as_deref_mut() {
-                    s.steps[i as usize - 1] = Step::At(v);
-                }
-                if !c.from_a || i == 1 {
-                    break;
-                }
-                let Some(u) = first else { break };
-                v = u;
-                i -= 1;
-                state = 1;
+    // the bases visited: the thread's scratch, cleared for this walk
+    VISITED.with_borrow_mut(|visited| {
+        visited.clear();
+        // states: 0 D, 1 A, 2 E, 3 F
+        let mut state = 0u8;
+        while i > 0 {
+            if band.cell(v as usize, i).is_none() {
+                break;
             }
-            2 => {
-                visited.push(v);
-                // graph base v skipped after read base i - 1
-                if let Some(s) = steps.as_deref_mut() {
-                    s.skipped_after[i as usize - 1] += 1;
-                }
-                // the first predecessor reaching the deletion, and whether it extends one
-                let first = g.preds(v as usize).iter().copied().find_map(|u| {
-                    let x = band.cell(u as usize, i)?;
-                    let (eo, ee) = (cells.a(u as usize, i, x) - open, cells.e(u as usize, i, x) - ext);
-                    (eo.max(ee) == c.en).then_some((u, ee > eo))
-                });
-                let Some((u, extends)) = first else { break };
-                state = if extends { 2 } else { 1 };
-                v = u;
+            // the cell's diagonal and the first predecessor reaching it, in one pass
+            let (diag, first) = if i >= 2 { greatest_and_first(g.preds(v as usize).iter().filter_map(|&u| band.cell(u as usize, i - 1).map(|x| (u, cells.a(u as usize, i - 1, x))))) } else { (NEG, None) };
+            let c = sources_in_at(m, read, g, band, lead, cells, v as usize, i, diag);
+            if state == 1 {
+                // A moves nowhere: D, E or F goes on from the same cell, with the same sources
+                state = if c.d == c.a {
+                    0
+                } else if c.en == c.a {
+                    2
+                } else {
+                    3
+                };
             }
-            _ => {
-                if let Some(s) = steps.as_deref_mut() {
-                    s.steps[i as usize - 1] = Step::Inserted;
+            match state {
+                0 => {
+                    visited.push(v);
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.steps[i as usize - 1] = Step::At(v);
+                    }
+                    if !c.from_a || i == 1 {
+                        break;
+                    }
+                    let Some(u) = first else { break };
+                    v = u;
+                    i -= 1;
+                    state = 1;
                 }
-                state = if c.fe > c.fo { 3 } else { 1 };
-                i -= 1;
+                2 => {
+                    visited.push(v);
+                    // graph base v skipped after read base i - 1
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.skipped_after[i as usize - 1] += 1;
+                    }
+                    // the first predecessor reaching the deletion, and whether it extends one
+                    let first = g.preds(v as usize).iter().copied().find_map(|u| {
+                        let x = band.cell(u as usize, i)?;
+                        let (eo, ee) = (cells.a(u as usize, i, x) - open, cells.e(u as usize, i, x) - ext);
+                        (eo.max(ee) == c.en).then_some((u, ee > eo))
+                    });
+                    let Some((u, extends)) = first else { break };
+                    state = if extends { 2 } else { 1 };
+                    v = u;
+                }
+                _ => {
+                    if let Some(s) = steps.as_deref_mut() {
+                        s.steps[i as usize - 1] = Step::Inserted;
+                    }
+                    state = if c.fe > c.fo { 3 } else { 1 };
+                    i -= 1;
+                }
             }
         }
-    }
-    let mut rows: Vec<usize> = visited.iter().filter_map(|&v| g.segment_of(v as usize).row).collect();
-    rows.sort_unstable();
-    rows.dedup();
-    let copy = visited.iter().map(|&v| g.segment_of(v as usize).copy).find(|&c| c != 0).unwrap_or(0);
-    let reach = g.reach_of(&visited);
-    GraphPath { score: r.score, rows, copy, reach }
+        let mut rows: Vec<usize> = visited.iter().filter_map(|&v| g.segment_of(v as usize).row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let copy = visited.iter().map(|&v| g.segment_of(v as usize).copy).find(|&c| c != 0).unwrap_or(0);
+        let reach = g.reach_of(visited);
+        GraphPath { score: r.score, rows, copy, reach }
+    })
 }
 
 /// What a read's best path does with each of its bases: aligned to a graph base, inserted, or
@@ -4172,5 +4249,57 @@ pub(crate) mod tests {
         same_walks(&gr, &g, half, &ws, &ws0, 99_999, &mut seen);
         let [inserted, skipped, left, rows] = seen;
         assert!(inserted > 500 && skipped > 500 && left > 1_000 && rows > 2_000, "inserted {inserted}, skipped {skipped}, left over {left}, rows {rows}");
+    }
+
+    #[test]
+    fn the_states_stop_at_the_step_that_decides_the_last_of_them_as_if_run_to_the_end() {
+        // Random states laid out alike (their runs share first columns), some read in full, run
+        // with the step loop stopping once every state is decided and with it run to its last
+        // step: every state's score, band, kept run, path and steps the same; and the loop
+        // stopped early in most calls.
+        let mut st = 0x335a_0a3e_57e9_0001u64;
+        let mut rows = 0usize;
+        let (mut calls, stopped0) = (0usize, EARLY_STOPPED.with(std::cell::Cell::get));
+        for case in 0..1500u64 {
+            let g0 = if case % 5 == 0 { random_graph_of(&mut st, 400, 20) } else { random_graph_of(&mut st, 200, 6) };
+            let mut graphs: Vec<Graph> = vec![g0.clone()];
+            for _ in 0..1 + roll(&mut st, 4) {
+                let mut g = g0.clone();
+                let p = roll(&mut st, g.len() as u64) as usize;
+                for v in p..(p + 1 + roll(&mut st, 3) as usize).min(g.len()) {
+                    g.bases[v] = b"ACGT"[roll(&mut st, 4) as usize];
+                }
+                graphs.push(g);
+            }
+            let mut shares: Vec<Option<(usize, usize)>> = Vec::new();
+            for k in 0..graphs.len() {
+                let share = (0..k).filter(|&s| shares[s].is_none()).find_map(|s| graphs[s].layout_until(&graphs[k]).map(|p| (s, p)));
+                shares.push(share);
+            }
+            let (read, rp) = random_read_of(&g0, &mut st, 100);
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift: 0, full: roll(&mut st, 10) == 0, long: true, lies_in: None };
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            let mut wss0: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            let all = decided_states(&ShortReads, &gr, &refs, &laid_out(&shares), &mut wss);
+            EARLY_STOP_OFF.with(|c| c.set(true));
+            let all0 = decided_states(&ShortReads, &gr, &refs, &laid_out(&shares), &mut wss0);
+            EARLY_STOP_OFF.with(|c| c.set(false));
+            calls += 1;
+            assert_eq!(all, all0, "scores and bands, case {case}");
+            for (k, g) in graphs.iter().enumerate() {
+                assert_eq!(wss[k].last_cert, wss0[k].last_cert, "the kept run's source, case {case} state {k}");
+                assert_eq!(format!("{:?}", wss[k].last), format!("{:?}", wss0[k].last), "the kept band and run, case {case} state {k}");
+                let (p, steps) = kept_path_steps(&ShortReads, &gr, g, all[k].1, &wss[k]);
+                let (p0, steps0) = kept_path_steps(&ShortReads, &gr, g, all0[k].1, &wss0[k]);
+                assert_eq!(format!("{p:?}"), format!("{p0:?}"), "the path (rows, copy, reach), case {case} state {k}");
+                assert_eq!(steps, steps0, "the steps, case {case} state {k}");
+                rows += usize::from(!p.rows.is_empty());
+            }
+        }
+        let stopped = EARLY_STOPPED.with(std::cell::Cell::get) - stopped0;
+        assert!(stopped * 2 > calls && stopped < calls, "{stopped} of {calls} calls stopped early");
+        assert!(rows > 1_000, "paths taking rows: {rows}");
     }
 }

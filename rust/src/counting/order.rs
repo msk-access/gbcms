@@ -364,7 +364,7 @@ pub(crate) fn read_fetch(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64,
     }
     let (first, further) = wide_steps().split_first().map_or((i64::MAX, &[][..]), |(w, rest)| (*w, rest));
     let end = hi.saturating_add(first).min(contig_end);
-    match read_wide(bam, tid, (lo, hi), end, each)? {
+    match read_wide(bam, tid, (lo, hi), end, Some(each))? {
         Wide::Read(past) if past <= LOOK_AHEAD && end < contig_end => check_further(bam, tid, (lo, hi), further, contig_end),
         Wide::Read(_) => Ok(()),
         Wide::UnreadablePast => reopen(bam),
@@ -383,7 +383,7 @@ pub(crate) fn read_fetch(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64,
 fn check_further(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), steps: &[i64], contig_end: i64) -> Result<()> {
     let ends = steps.iter().map(|w| hi.saturating_add(*w).min(contig_end)).chain(std::iter::once(contig_end));
     for end in ends {
-        match read_wide(bam, tid, (lo, hi), end, &mut |_: Record| {})? {
+        match read_wide(bam, tid, (lo, hi), end, None)? {
             Wide::Read(past) if past <= LOOK_AHEAD && end < contig_end => {}
             Wide::Read(_) | Wide::NoFetch => return Ok(()),
             Wide::UnreadablePast | Wide::UnreadableWithin(_) => return reopen(bam),
@@ -436,19 +436,28 @@ fn read_own(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), checke
 }
 
 /// One read of the wide read: it fetches `[lo, end)` and gives `each` each record that starts
-/// before `hi`. At the first record that starts at or past `hi` (where the region's own fetch
-/// stops), it reads [`LOOK_AHEAD`] more records. Check (d) reads every record that it reads.
-fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), end: i64, each: &mut dyn FnMut(Record)) -> Result<Wide> {
+/// before `hi` (a check gives no `each`). At the first record that starts at or past `hi` (where
+/// the region's own fetch stops), it reads [`LOOK_AHEAD`] more records. Check (d) reads every
+/// record that it reads.
+///
+/// Each record is read into a new record (as `bam.records()` reads one) where it is given on;
+/// one it does not give on (past `hi`, or in a check) is read into the record before it, of
+/// which only the start is read. A record given on comes before any record past `hi`: a start
+/// after that one that falls back below `hi` is an order error.
+fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), end: i64, mut each: Option<&mut dyn FnMut(Record)>) -> Result<Wide> {
     #[cfg(test)]
     WIDE_READS_FOR_TESTS.with(|n| n.set(n.get() + 1));
     if bam.fetch((tid, lo, end)).is_err() {
         return Ok(Wide::NoFetch);
     }
     let (mut last, mut handed, mut past) = (i64::MIN, 0usize, 0usize);
-    for result in bam.records() {
-        let Ok(record) = result else {
-            return Ok(if past == 0 { Wide::UnreadableWithin(handed) } else { Wide::UnreadablePast });
-        };
+    let mut record = Record::new();
+    loop {
+        match bam.read(&mut record) {
+            None => break,
+            Some(Ok(())) => {}
+            Some(Err(_)) => return Ok(if past == 0 { Wide::UnreadableWithin(handed) } else { Wide::UnreadablePast }),
+        }
         let start = order_start(&record);
         if start < last {
             let contig = contig_name(bam.header(), tid as i32);
@@ -462,7 +471,9 @@ fn read_wide(bam: &mut bam::IndexedReader, tid: u32, (lo, hi): (i64, i64), end: 
             }
         } else {
             handed += 1;
-            each(record);
+            if let Some(each) = each.as_deref_mut() {
+                each(std::mem::replace(&mut record, Record::new()));
+            }
         }
     }
     Ok(Wide::Read(past))

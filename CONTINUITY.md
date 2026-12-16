@@ -4,12 +4,15 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
-## Resume here — #335 phase 3 after E1 (2026-12-14)
+## Resume here — #335 phase 3 after W+T (2026-12-15)
 
-Phase 3's E1 (the edge flag in the fill) is in develop at d5160d4a (PR #466); the next phase-3 options
-(W+T, A, then K1) start from it. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
+Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
+states traced, PR #468) are in develop at 77fa91ac; the next phase-3 options (A, then K1) start from it. A
+(A2 to A8; A1 dropped after pf110) is committed locally on `feature/335-a` and passed its checks (exact
+locally, on the 18-arm gate and on HPC; pf111 2.1% less judge CPU); its push and PR wait on the operator
+("Now — #335", Left 1). #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
 measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
 D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
 operator's word first. #333 (the RNA judge) resumes from
@@ -26,7 +29,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
   per bin (#462); S3c, one band, one copy check and shared first columns per site (#463).
-- **Merged, phase 3:** E1, the edge flag carried in the fill (#466, d5160d4a, 2026-12-14).
+- **Merged, phase 3:** E1, the edge flag carried in the fill (#466, d5160d4a, 2026-12-14); W+T, each
+  traceback cell read once and only examined states traced (#468, 77fa91ac, 2026-12-15).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -80,9 +84,28 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      every arm), and the HPC timing (pf106, §11) cuts the judge's own CPU 12.5% (every DNA cell 11.2% to
      13.4%; memory at most 1.039x). The arm64 loss is accepted as a platform effect (E-e, decided
      2026-12-14), and E1 is merged into develop as PR #466 (d5160d4a; no actionable bot comment). Its
-     builds (`src_e1a`; HPC `e1lt`, `o335e1a`) are retired when #335 closes. Next in phase 3 (P1 (a)): W+T
-     timed against d5160d4a, then A timed against W+T's merge (or d5160d4a if W+T does not merge); each
-     needs the operator's word first.
+     builds (`src_e1a`; HPC `e1lt`, `o335e1a`) are retired when #335 closes. W+T (`335-wt.md`), timed
+     against d5160d4a: exact on the local check, the 18-arm gate and HPC (pf107: 128 runs, 0 differences on
+     either path). The HPC timing (pf107, §9.8) puts the judge's own CPU at 0.935 of E1's (every cell 0.916
+     to 0.949; peak memory at most 1.099x). One rules-path cell (IMPACT 5,000 x 1, 1.067) did not repeat in
+     the confirmation (pf108, §9.9: 0.978 over 6 repeats), so W+T meets §5.3 (decided 2026-12-15). Merged
+     into develop as PR #468 (77fa91ac; no actionable bot comment). Its builds (`src_wt`; HPC `o335wt`) are
+     retired when #335 closes. Two double reads stay out of its scope (`335-wt.md` §8): the certificate's
+     `edge_walk` and the linear aligner's `traceback_values`. Next in phase 3 (P1 (a)): A, timed against
+     77fa91ac (started 2026-12-15 on `feature/335-a`). Its call-graph profile (pf109, `335-a.md` §1, exact):
+     on ACCESS 20,000 x 1 the allocator 7.1%, copies 2.2% and aux-tag reads 2.3% of the judge run; the fill
+     is SSE2 already (pf105). The plan page `335-a.md` (A1 to A8, reviewed: revise, folded in) was decided
+     2026-12-15 (A-a to A-d, (a) each). A1 (tags once per record per bin) is not built: its counter run
+     (pf110, §5.1) found too few reads that repeat a record (ACCESS 20,000 x 1 0.382, IMPACT 0.088; the go
+     was 0.5 on both). A2 to A8 are committed locally on `feature/335-a` (08e17eca, not pushed): scratch
+     reuse in the walk back and the step loop, the early stop, one decode buffer, the view keeping its
+     vectors, one record read into in place; three new tests against develop's copies; the whole gate
+     passed. Its checks (§5): exact locally against `src_wt` on all 544 runs (MAF, Parquet, VCF and DEBUG
+     log lines; frozen copy `src_a`); the HPC timing pf111 (build `o335a`; `make_pf111.py`, `agg_pf111.py`)
+     met the bar: the judge's own CPU 0.979 of W+T's over all cells (a 2.1% cut, lower in 8 of 8), no cell
+     of 5 s or more above 1.03, peak at most 1.086, every MAF the same (252 files); the 18-arm gate
+     (`batch680/gate335.py a --base wt`) passed with 0 differences on every arm, DNA and RNA. Next, on the
+     operator's word: push `feature/335-a` and open its PR to develop.
   2. K, a SIMD fill (`335-phase2.md` §3.6): its estimate (about 2% after C) does not match the fill's 39%;
      it is K1 in phase 3, allowed under P2 as run-time dispatch (decided 2026-12-13).
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
@@ -95,8 +118,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      harness's "Known effects".
   5. F1 (`335-phase2.md` §3.8): the long-deletion junction judge's scan reads past the one-row window
      (invariant 1, test geometry only), for its own ticket.
-- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_s3cmt`
-  (274b7486, the code of develop 6d280102). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The
+- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_wt`
+  (748ba62c, the engine of develop 77fa91ac; on HPC `o335wt`). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The
   HPC ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
 
 ## Now — 6.8.0 starts (tracker #420)
