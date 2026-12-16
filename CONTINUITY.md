@@ -112,7 +112,9 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      (pf112, §2: the same source built whole for SSE4.1 and for AVX2 against A's build, every MAF the same) cuts
      the judge's own CPU by 5.6% (SSE4.1) and 9.3% (AVX2): by the rule fixed before it, K1 goes on and targets
      AVX2. An outside review (§9: revise) is folded in: release-mode tests on x86 CI, a counter that shows the
-     wide copy ran, an `unsafe fn` entry behind one feature check. Decisions K-a to K-c (§8) are the operator's.
+     wide copy ran, an `unsafe fn` entry behind one feature check. Decided 2026-12-16 (§8): K-a (a) build it for
+     AVX2; K-b (b) the `docker-compare` judge run and the 18-arm gate's sets on HPC as x86 evidence; K-c (a) the
+     insertion scan after K1's own profile.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.

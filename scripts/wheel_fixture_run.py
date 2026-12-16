@@ -5,7 +5,10 @@ It builds a reference, two paired-end BAMs and a variant file (an SNV, an MNV, a
 insertion and a deletion) with a fixed pseudo-random generator, so every machine writes
 the same inputs. It runs ``gbcms dna`` with mFSD on (its statistics call the C maths
 library, so they show a difference between C libraries), checks the counts of the
-variants the data set was built for, and prints a SHA-256 for each output file.
+variants the data set was built for, and prints a SHA-256 for each output file. With
+``--judge`` it runs again with ``--read-judge sequence`` (the sequence judge counts every
+row, so its programme's fill runs: on x86-64 with AVX2 the copy built for it, elsewhere the
+baseline one) and prints those digests too, under ``judge/``.
 
 Two installs that print the same lines counted the same bytes. The lines left out of the
 hash are the ones that hold paths (the command, the reference): they differ by where the
@@ -13,7 +16,7 @@ run happened, not by what it counted.
 
 Usage::
 
-    python scripts/wheel_fixture_run.py WORKDIR   # WORKDIR must not exist or be empty
+    python scripts/wheel_fixture_run.py [--judge] WORKDIR   # WORKDIR must not exist or be empty
 
 Exit status: 0 when the counts are as built and the outputs exist; 1 otherwise.
 """
@@ -199,11 +202,16 @@ def build_inputs(work: Path) -> tuple[Path, Path, list[Path], list[dict]]:
     return fasta, vcf, bams, vars_
 
 
-def run_gbcms(fasta: Path, vcf: Path, bams: list[Path], out: Path) -> None:
-    """Run ``gbcms dna`` from the interpreter's own environment."""
+def run_gbcms(
+    fasta: Path, vcf: Path, bams: list[Path], out: Path, judge: str | None = None
+) -> None:
+    """Run ``gbcms dna`` from the interpreter's own environment (with ``--read-judge
+    judge`` where given)."""
     exe = Path(sys.executable).parent / "gbcms"
     cmd = [str(exe), "dna", "-v", str(vcf), "-f", str(fasta), "-o", str(out)]
     cmd += ["--format", "maf", "--mfsd", "--threads", "2"]
+    if judge is not None:
+        cmd += ["--read-judge", judge]
     for bam in bams:
         cmd += ["-b", str(bam)]
     logger.info("running: %s", " ".join(cmd))
@@ -237,8 +245,9 @@ def check_counts(out: Path, vars_: list[dict]) -> None:
         logger.info("%s: ref %d alt %d depth %d", var["kind"], ref, alt, depth)
 
 
-def digests(out: Path) -> list[str]:
-    """SHA-256 of each output file, the lines that hold paths left out."""
+def digests(out: Path, prefix: str = "") -> list[str]:
+    """SHA-256 of each output file, the lines that hold paths left out; each file named
+    with ``prefix`` before it."""
     lines = []
     for path in sorted(out.iterdir()):
         if not path.is_file():
@@ -248,7 +257,7 @@ def digests(out: Path) -> list[str]:
             for ln in path.read_text().splitlines(keepends=True)
             if not ln.startswith(PATH_LINE_PREFIXES)
         ]
-        lines.append(f"{hashlib.sha256(''.join(body).encode()).hexdigest()}  {path.name}")
+        lines.append(f"{hashlib.sha256(''.join(body).encode()).hexdigest()}  {prefix}{path.name}")
     return lines
 
 
@@ -256,6 +265,11 @@ def main(argv: list[str] | None = None) -> int:
     """Build the inputs, run gbcms, check the counts, print the digests."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("workdir", type=Path, help="a folder that does not exist or is empty")
+    parser.add_argument(
+        "--judge",
+        action="store_true",
+        help="also run with --read-judge sequence and print those digests (under judge/)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     work: Path = args.workdir
@@ -269,6 +283,15 @@ def main(argv: list[str] | None = None) -> int:
     found = digests(out)
     if not found:
         raise SystemExit("gbcms wrote no output file")
+    if args.judge:
+        out_judge = work / "out_judge"
+        out_judge.mkdir()
+        run_gbcms(fasta, vcf, bams, out_judge, judge="sequence")
+        check_counts(out_judge, vars_)
+        judged = digests(out_judge, prefix="judge/")
+        if not judged:
+            raise SystemExit("gbcms wrote no output file with --read-judge sequence")
+        found += judged
     print("\n".join(found))
     return 0
 

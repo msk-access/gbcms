@@ -81,3 +81,11 @@ def test_ci_runs_the_image_on_both_architectures_and_compares_the_outputs():
     # Apptainer: the clusters run x86_64
     apptainer = [s for s in jobs["docker-test"]["steps"] if "pptainer" in s.get("name", "")]
     assert apptainer and all(s.get("if") == "matrix.arch == 'amd64'" for s in apptainer)
+
+
+def test_ci_compares_the_sequence_judge_across_architectures_and_runtimes():
+    # the judge's fill runs in a copy the CPU chooses (AVX2 on amd64, the baseline one on
+    # arm64): the image's counting run takes it under --read-judge sequence (--judge), in
+    # Docker on both architectures and under Apptainer, so the digests compared hold it
+    runs = _runs(_jobs("test.yml")["docker-test"])
+    assert runs.count("wheel_fixture_run.py --judge /work/fixture") == 2, runs
