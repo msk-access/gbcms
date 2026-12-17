@@ -4,14 +4,15 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-16_
+_Last updated: 2026-12-17_
 
 ## Resume here — #335 phase 3 after A (2026-12-16)
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
-pf110) are in develop at 502e35ef. K1 (the AVX2 fill) is built and measured on `feature/335-k1` (2026-12-16;
-"Now — #335", Left 1 and 2; not pushed). #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
+pf110) are in develop at 502e35ef. K1 (the AVX2 fill, PR #470) is in develop at 77f922f2, and its own profile (pf114) is
+done (2026-12-16; "Now — #335", Left 2). K1c (the fill's best ends on lanes) is built and kept on `feature/335-k1c`
+(2026-12-17, plan `335-k1c.md` §9), not yet pushed. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
 measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
 D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
 operator's word first. #333 (the RNA judge) resumes from
@@ -117,7 +118,17 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      insertion scan after K1's own profile. Built and measured 2026-12-16 (§10; 65102548, local, not pushed):
      pf113 met the bar (the judge's own CPU 0.910 of A's, lower in 8 of 8; no cell above 1.03; every MAF the same);
      the gate's sets on HPC with `--verbose` (g335h) and the 18-arm gate locally: 0 differences, data and logs;
-     x86 tests all pass. Next: push and a PR to develop, on the operator's word.
+     x86 tests all pass. Merged into develop as PR #470 (77f922f2, 2026-12-16; CI passed after a rerun of the
+     two docker-test jobs that Docker Hub's pull limit stopped; CodeRabbit skipped a non-default base). K1's own
+     profile (pf114, §11): the fill is 53.4% (ACCESS) and 53.7% (IMPACT) of the judge run; the insertion and the
+     best ends are its two largest named parts, each about 9% of the fill (about 5% of the judge run). Decided
+     2026-12-16 (K-d, §11): the best ends first (K1c), then the insertion scan (K1b), each its own change, timed
+     against the build before it and kept only if it pays. K1c's plan page is `335-k1c.md` (on
+     `feature/335-k1c`; reviewed, §8: revise, folded in); decided 2026-12-16: K1c-a (a) kept at 1% or more and 6 of 8 cells, K1c-b (b) the `--verbose` gate
+     sets on HPC too, K1c-c (a) the block form; counted (pf115, §3.1): 11.4% of rows stay scalar (bar 0.5), so
+     K1c is built. Built, measured and kept 2026-12-17 (§9, `feature/335-k1c` 9e532d29): the judge's own CPU
+     4.4% lower than K1's (pf116, lower in 8 of 8 cells); exact on HPC's MAFs, the x86 `--verbose` sets (g335c)
+     and the 18-arm gate. Next: its PR to develop (the operator's word), then K1b's plan page.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.

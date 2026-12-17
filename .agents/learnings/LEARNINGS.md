@@ -33,6 +33,17 @@ regenerating a section.
 
 ---
 
+## [LRN-20261217-001] rule-body | a PR to develop was opened without asking CodeRabbit for its review
+- **Status:** promoted (2026-12-17).
+- **Cause:** rule-body. `git-conventions.md` names Greptile as the bot review, but Greptile has posted on
+  no PR since #466, and CodeRabbit, the bot that does review, skips a PR whose base is not the default
+  branch until someone comments `@coderabbitai review`. The operator had posted that comment by hand on
+  #466, #468 and #469. After opening #471 (K1c) I read the PR status and the bots' comments, but did not
+  post the request; the operator asked for it.
+- **Promotion target:** `.agents/rules/git-conventions.md`, a new paragraph "Ask CodeRabbit for its
+  review" after "Read the bot review as well as the checks" (which now says "the bot", not Greptile):
+  `DONE:` right after opening a PR to `develop`, post `@coderabbitai review`, then read its review.
+
 ## [LRN-20261213-001] rule-body | two masks written on the spot printed parts of patient read names
 - **Status:** promoted (2026-12-13).
 - **Cause:** rule-body. `security.md` says to write the sanitizer first and send every printed line
