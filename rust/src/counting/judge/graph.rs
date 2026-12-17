@@ -1160,21 +1160,33 @@ fn fill<M: ErrorModel, const TRACK: bool>(
                 f_col[j] |= 1;
             }
             // the best ends: every cell scoring the best total (a tie with the read left over
-            // whole keeps that, no base aligned), and whether one's path touches the edge
-            if value(col_best) + total_lead >= score {
-                for j in 0..len {
-                    let cell = f_col[j] + 2 * (total_lead - lead_at[j]);
-                    let total = value(cell);
-                    if total >= score {
-                        if total > score {
-                            score = total;
-                            ends.clear();
-                            clipped = false;
-                        }
-                        ends.push((lo + j as u32, v as u32));
-                        clipped |= cell & 1 != 0;
+            // whole keeps that, no base aligned), and whether one's path touches the edge. The
+            // column's best total is `col_best`'s, so a row's cell scores it exactly when the cell
+            // less twice the row's lead is `col_best` but for the flag bit: a test that needs no
+            // other row, made on 8 rows at once. A block of 8 with an end, and the short last
+            // block, push their ends in row order.
+            let best = value(col_best) + total_lead;
+            #[cfg(test)]
+            let before = (best >= score).then(|| (score, ends.clone(), clipped));
+            if best >= score {
+                if best > score {
+                    score = best;
+                    ends.clear();
+                    clipped = false;
+                }
+                let key = col_best | 1;
+                let (f_blocks, f_rest) = f_col.as_chunks::<8>();
+                let (l_blocks, l_rest) = lead_at.as_chunks::<8>();
+                for (b, (fb, lb)) in f_blocks.iter().zip(l_blocks).enumerate() {
+                    if fb.iter().zip(lb).fold(false, |any, (&c, &l)| any | (((c - 2 * l) | 1) == key)) {
+                        push_ends(ends, &mut clipped, key, fb, lb, lo + 8 * b as u32, v as u32);
                     }
                 }
+                push_ends(ends, &mut clipped, key, f_rest, l_rest, lo + 8 * f_blocks.len() as u32, v as u32);
+            }
+            #[cfg(test)]
+            if let Some(before) = before {
+                same_best_ends(before, f_col, lead_at, total_lead, (lo, v as u32), (score, &ends[..], clipped));
             }
             if open >= ext {
                 // the edge rows apart, so the interior's rows add no work
@@ -1213,6 +1225,60 @@ fn fill<M: ErrorModel, const TRACK: bool>(
     // The first end by row, then base; none where the read left over whole scores as well.
     let end = if score > total_lead { ws.ends.iter().copied().min() } else { None };
     GraphRun { score, end, clipped: TRACK && clipped }
+}
+
+/// The ends among a run of a column's rows (`f` and `lead`, from row `row` of base `v`): each
+/// cell whose value less twice its row's lead is the column's best (`key`: `col_best` with the
+/// flag bit set), in row order, with its edge flag.
+#[inline(always)]
+fn push_ends(ends: &mut Vec<(u32, u32)>, clipped: &mut bool, key: i32, f: &[i32], lead: &[i32], row: u32, v: u32) {
+    for (k, (&c, &l)) in f.iter().zip(lead).enumerate() {
+        if ((c - 2 * l) | 1) == key {
+            ends.push((row + k as u32, v));
+            *clipped |= c & 1 != 0;
+        }
+    }
+}
+
+/// Tests only: the best ends a row at a time (the fill's first form), on a copy of the state
+/// before the column (`before`: score, ends, edge flag), must give what the lanes gave
+/// (`after`): the same score, every end in the same order, the same flag. It counts the cases
+/// the lanes must meet: a tie with the best kept from earlier columns, two rises or more inside
+/// the column, two ends or more in the column, an end in the short last block.
+#[cfg(test)]
+fn same_best_ends(before: (i32, Vec<(u32, u32)>, bool), f_col: &[i32], lead_at: &[i32], total_lead: i32, (lo, v): (u32, u32), after: (i32, &[(u32, u32)], bool)) {
+    let (mut score, mut ends, mut clipped) = before;
+    let kept = !ends.is_empty();
+    let mut rises = 0;
+    for (j, (&f, &l)) in f_col.iter().zip(lead_at).enumerate() {
+        let cell = f + 2 * (total_lead - l);
+        let total = value(cell);
+        if total >= score {
+            if total > score {
+                score = total;
+                ends.clear();
+                clipped = false;
+                rises += 1;
+            }
+            ends.push((lo + j as u32, v));
+            clipped |= cell & 1 != 0;
+        }
+    }
+    assert_eq!((score, &ends[..], clipped), after, "the best ends of base {v}");
+    let here = ends.iter().filter(|&&(_, u)| u == v).count();
+    let short = (f_col.len() / 8 * 8) as u32;
+    if kept && rises == 0 {
+        tally(&BEST_TIES);
+    }
+    if rises >= 2 {
+        tally(&BEST_RISES);
+    }
+    if here >= 2 {
+        tally(&BEST_MANY);
+    }
+    if ends.iter().any(|&(i, u)| u == v && i >= lo + short) {
+        tally(&BEST_SHORT);
+    }
 }
 
 /// The insertion down rows `rows` of a column ([`run_from`], the costs doubled): F at row j is
@@ -2093,6 +2159,13 @@ thread_local! {
     /// where values tie and the cells' edge flags differ (predecessors tying for the diagonal, or
     /// A and its F or E), so a reader comparing encoded cells would choose otherwise.
     pub(crate) static TIE_FLAGS_DIFFER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the columns whose best ends [`same_best_ends`] checked that keep a tie with
+    /// the best of earlier columns; rise two times or more; hold two ends or more; hold an end
+    /// in the short last block.
+    pub(crate) static BEST_TIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BEST_RISES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BEST_MANY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static BEST_SHORT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -3221,6 +3294,42 @@ pub(crate) mod tests {
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") {
             assert!(AVX2_RUNS.with(std::cell::Cell::get) > 0, "the fill ran its AVX2 copy");
+        }
+    }
+
+    #[test]
+    fn the_best_ends_on_lanes_are_the_row_loops_in_every_column() {
+        // random graphs, reads and bands, with and without the edge flag: in every column the
+        // fill checks its best ends on lanes against the row loop ([`same_best_ends`]); the
+        // cases reach ties kept from earlier columns, rises inside a column, columns with many
+        // ends and ends in the short last block
+        let mut st = 0x4b31_c0de_0b1e_0001u64;
+        let mut ws = Workspace::default();
+        let counters = [&BEST_TIES, &BEST_RISES, &BEST_MANY, &BEST_SHORT];
+        let before: Vec<usize> = counters.iter().map(|c| c.with(std::cell::Cell::get)).collect();
+        for case in 0..3000u64 {
+            let (g, (read, rp)) = if case % 2 == 0 {
+                let g = random_graph(&mut st);
+                let r = random_read(&g, &mut st);
+                (g, r)
+            } else {
+                let g = random_graph_of(&mut st, 300, 12);
+                let r = random_read_of(&g, &mut st, 120);
+                (g, r)
+            };
+            let half = match roll(&mut st, 3) {
+                0 => None,
+                _ => Some(roll(&mut st, 30) as i64),
+            };
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let band = GraphBand::new(&g, &rp, half, (lo - 70, hi + 70));
+            run::<ShortReads, true>(&ShortReads, &read, &g, &band, &mut ws);
+            run::<ShortReads, false>(&ShortReads, &read, &g, &band, &mut ws);
+        }
+        let seen: Vec<usize> = counters.iter().zip(&before).map(|(c, b)| c.with(std::cell::Cell::get) - b).collect();
+        eprintln!("best ends: ties kept, rises, many ends, short-block ends {seen:?}");
+        for (name, n) in ["ties kept", "rises", "many ends", "short-block ends"].iter().zip(&seen) {
+            assert!(*n > 100, "the cases reach {name} ({n})");
         }
     }
 
