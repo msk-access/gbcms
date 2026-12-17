@@ -10,6 +10,17 @@ Newest at the top.
 
 ---
 
+## [REJ-20261217-001] Hand-written AVX2 intrinsics for the fill's insertion scan (K1b)
+- **Target:** the judge's fill (`graph.rs`), `docs/harness/plans/335-k1b.md`.
+- **Proposed:** after the x86 compiler left K1b's portable 8-row scan scalar (§9: `cmov`, no `ymm`), write the
+  block in AVX2 intrinsics in the AVX2 copy of the fill.
+- **Reason not chosen (decided 2026-12-17):** hardware-specific code: a third copy of the insertion that must stay
+  exactly equal, `unsafe`, run only on x86 CPUs with AVX2 and never by the local gate; its gain is timed on HPC's
+  CPUs only, and the plan's estimate was 1.5% to 3.5% of the judge. Speed work stays portable (memory
+  `speed-floor`, "Portable code only").
+- **Re-propose only if:** the operator asks, or with a measured gain that portable forms cannot reach and a plan
+  for testing the copy on every CPU it runs on.
+
 ## [REJ-20261213-001] A hybrid by row type: plain or all SNV rows on the rules path, the rest on the judge (H1, H2)
 - **Target:** the read judge's routing (`--read-judge`), `docs/harness/plans/335-hybrid.md`.
 - **Proposed:** for speed, count all SNV rows (H1) or SNV rows with no other listed row within 150 bp (H2)

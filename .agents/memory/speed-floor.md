@@ -1,6 +1,6 @@
 ---
 name: speed-floor
-description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Aim for fast always; only where the judge is more accurate and cannot meet the floor may it be slower (2026-12-01): a level ratio to the C++ tool, at most 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. A speed change makes no arm more than 3% slower in solo CPU on runs of 5 s or more, unless the operator accepts that arm by name (2026-12-02)."
+description: "Speed floor: gbcms runs faster than the original C++ GetBaseCountsMultiSample, as a minimum; production-size benchmark before each release, for the default path. Speed is never bought with accuracy: only exact (count-neutral) speed-ups. Aim for fast always; only where the judge is more accurate and cannot meet the floor may it be slower (2026-12-01): a level ratio to the C++ tool, at most 1.5x in every cell; above 1.5x, discuss with the operator, never cut accuracy. A speed change makes no arm more than 3% slower in solo CPU on runs of 5 s or more, unless the operator accepts that arm by name (2026-12-02). Portable code only: no hand-written CPU-specific instructions (intrinsics, assembly) without the operator's decision (2026-12-17)."
 metadata:
   type: project
 ---
@@ -93,5 +93,14 @@ slower in the judge's own CPU on one local arm64 set (runs under 5 s) and 12.5% 
 production cell. The operator accepted the arm64 loss as a platform effect, and E1 merged (PR #466).
 How to apply: for a fill-level change (K1 and the like), profile on x86 (`perf` on HPC) early, before a
 local arm64 bar stops it; name any arm64 loss to the operator.
+
+**Portable code only** (decided 2026-12-17, #335's K1b). Speed comes from less work, or from portable code that the
+compiler puts on lanes in each CPU's copy, chosen at run time (K1's AVX2 copy of the fill, K1c's blocks). Hand-written
+CPU-specific instructions (intrinsics, inline assembly, a hand-coded copy per instruction set) are not used without
+the operator's decision. They add a copy of the logic that must stay exactly equal, run only on some CPUs (the local
+gate on arm64 never runs an x86 copy), and their gain is timed on HPC's CPUs only.
+How to apply: when a lane form does not go on lanes on x86 (read the line-table build's assembly at the block's lines),
+the form is dropped and reported, not hand-coded. Bring an intrinsics option to the operator only with a measured gain
+and a reason the portable forms cannot reach it.
 
 Related: [[universal-haplotype-judge]], [[working-agreements]].
