@@ -107,9 +107,13 @@ bot's comments: read them with `gh` first, and if none is posted yet, say so wit
 CodeRabbit; Greptile has posted on none since #466. CodeRabbit does not review a PR whose base is not
 the default branch until it is asked. Right after you open a PR to `develop`, post the comment
 `@coderabbitai review` (`gh pr comment <n> --body "@coderabbitai review"`), then read its review as
-above. If Greptile also posts, read it too. Before you call the PR ready or merge it, check that the
-review covers the PR's head: its summary names the last commit it reviewed ("between <base> and
-<commit>"). If later commits are not reviewed, post `@coderabbitai review` again and read that review.
+above. If Greptile also posts, read it too. Before you call the PR ready or merge it, check that
+CodeRabbit has finished a review of the PR's head: its check named "CodeRabbit" on the head has passed
+(`gh pr checks <n>`; it stays pending while the review runs), and its latest review names the head
+(`gh pr view <n> --json reviews,headRefOid`: the review's `commit.oid`; when it finds nothing it may post
+no review, and then its summary says "between <base> and <head>"). A summary that names the head while
+it still says it is processing does not count. If later commits are not reviewed, post
+`@coderabbitai review` again, wait for that review to finish, and read its findings.
 
 ## Shared checkout hazards
 
