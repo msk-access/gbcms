@@ -124,7 +124,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      2026-12-16 (K-d, §11): the best ends first (K1c), then the insertion scan (K1b), each its own change, timed
      against the build before it and kept only if it pays. K1c's plan page is `335-k1c.md` (on
      `feature/335-k1c`; reviewed, §8: revise, folded in); decided 2026-12-16: K1c-a (a) kept at 1% or more and 6 of 8 cells, K1c-b (b) the `--verbose` gate
-     sets on HPC too, K1c-c (a) the block form; next: its counter run (§3).
+     sets on HPC too, K1c-c (a) the block form; counted (pf115, §3.1): 11.4% of rows stay scalar (bar 0.5), so
+     K1c is built; next: the code, the whole gate and the 18-arm gate, then the timing and `--verbose` sets on HPC.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.
