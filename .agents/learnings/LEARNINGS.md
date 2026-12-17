@@ -33,6 +33,17 @@ regenerating a section.
 
 ---
 
+## [LRN-20261217-002] rule-body | hand-written CPU-specific code was offered as K1b's next step
+- **Status:** promoted (2026-12-17).
+- **Cause:** rule-body. The speed rules (memory `speed-floor`) said only that a speed-up must be exact and that x86
+  decides over arm64; they did not say whether speed work may use hand-written instructions for one CPU family.
+  When the x86 compiler left K1b's portable scan scalar, I recommended prototyping AVX2 intrinsics. The operator
+  asked whether this was hardware-based optimization; it was, and K1b was stopped.
+- **Promotion target:** memory `speed-floor`, a new paragraph "Portable code only", and
+  `.agents/rules/code-quality.md`, Rust Standards: `DONE:` no hand-written CPU-specific instructions without the
+  operator's decision; a lane form that x86 does not vectorize is dropped and reported. The vetoed option is
+  `REJECTED.md` REJ-20261217-001.
+
 ## [LRN-20261217-001] rule-body | a PR to develop was opened without asking CodeRabbit for its review
 - **Status:** promoted (2026-12-17).
 - **Cause:** rule-body. `git-conventions.md` names Greptile as the bot review, but Greptile has posted on

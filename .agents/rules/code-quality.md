@@ -58,6 +58,9 @@ are in the qa-check skill (`.agents/skills/qa-check/SKILL.md`).
 - `log` crate for logging (`debug!`, `info!`, `warn!`)
 - No `unwrap()` in production paths — use `?` or explicit error handling
 - Platform-portable code: test with both nosimd and SIMD backends
+- Portable speed code only: no hand-written CPU-specific instructions (intrinsics, inline assembly, a copy
+  per instruction set) without the operator's decision (2026-12-17). Lanes come from portable code the
+  compiler vectorizes, in a copy chosen at run time (memory `speed-floor`)
 
 ## No Duplication
 
