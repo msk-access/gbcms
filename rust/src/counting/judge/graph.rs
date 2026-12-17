@@ -939,7 +939,75 @@ fn run<M: ErrorModel, const TRACK: bool>(m: &M, read: &[u8], g: &Graph, band: &G
 /// total, ends and edge flag kept as they stand before that base's column. Every cell, the
 /// score, its end and the edge flag are [`run`]'s. Without `TRACK` the cells are doubled too,
 /// every flag 0, so the readers ([`value`]) read every run's cells alike.
+///
+/// The fill runs in one of two copies of one body ([`fill`]): on x86-64, where the CPU has
+/// AVX2, the copy built for it ([`run_from_avx2`]); otherwise the copy built for the target's
+/// baseline ([`run_from_scalar`]). The body holds integer additions, maximums, comparisons and
+/// ORs only, so both copies give every cell, end and flag alike; a copy differs only in how many
+/// cells one instruction takes.
 fn run_from<M: ErrorModel, const TRACK: bool>(
+    m: &M,
+    read: &[u8],
+    g: &Graph,
+    band: &GraphBand,
+    ws: &mut Workspace,
+    start: Option<(&Workspace, usize)>,
+    snap_at: Option<usize>,
+) -> GraphRun {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the AVX2 copy needs only AVX2, and the CPU has it (checked just above; std
+        // keeps the answer). Outside its cell-for-cell test this is the only call of that copy.
+        return unsafe { run_from_avx2::<M, TRACK>(m, read, g, band, ws, start, snap_at) };
+    }
+    run_from_scalar::<M, TRACK>(m, read, g, band, ws, start, snap_at)
+}
+
+/// The fill's copy built for the target's baseline ([`run_from`]): on x86-64, SSE2.
+fn run_from_scalar<M: ErrorModel, const TRACK: bool>(
+    m: &M,
+    read: &[u8],
+    g: &Graph,
+    band: &GraphBand,
+    ws: &mut Workspace,
+    start: Option<(&Workspace, usize)>,
+    snap_at: Option<usize>,
+) -> GraphRun {
+    fill::<M, TRACK>(m, read, g, band, ws, start, snap_at)
+}
+
+/// The fill's copy built for x86-64 CPUs with AVX2 ([`run_from`]): the same body ([`fill`]) on
+/// 8 lanes of 32 bits, with a signed maximum in one instruction.
+///
+/// # Safety
+///
+/// The CPU must have AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn run_from_avx2<M: ErrorModel, const TRACK: bool>(
+    m: &M,
+    read: &[u8],
+    g: &Graph,
+    band: &GraphBand,
+    ws: &mut Workspace,
+    start: Option<(&Workspace, usize)>,
+    snap_at: Option<usize>,
+) -> GraphRun {
+    #[cfg(test)]
+    tally(&AVX2_RUNS);
+    let r = fill::<M, TRACK>(m, read, g, band, ws, start, snap_at);
+    #[cfg(test)]
+    if AVX2_BREAK.with(std::cell::Cell::get) && band.cells > 0 {
+        ws.a[0] ^= 2;
+    }
+    r
+}
+
+/// The body of [`run_from`], built into each of its copies. Keep it to integer arithmetic: no
+/// floating point, no `cfg(target_feature)` and no feature check here, so every copy gives the
+/// same cells.
+#[inline(always)]
+fn fill<M: ErrorModel, const TRACK: bool>(
     m: &M,
     read: &[u8],
     g: &Graph,
@@ -2026,6 +2094,15 @@ thread_local! {
     /// A and its F or E), so a reader comparing encoded cells would choose otherwise.
     pub(crate) static TIE_FLAGS_DIFFER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    /// Tests only: the runs the fill's AVX2 copy made ([`run_from_avx2`]); and, where set, a
+    /// break in that copy (one cell's value changed after it runs), which the cell-for-cell
+    /// test must find.
+    pub(crate) static AVX2_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static AVX2_BREAK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Tests only: one more in a counter.
@@ -3140,6 +3217,11 @@ pub(crate) mod tests {
         }
         assert!(clipped > 600, "the cases reach the band's edge ({clipped})");
         assert!(copies > 30, "the cases find copies off the band ({copies})");
+        // where the CPU has AVX2, these runs went to the fill's AVX2 copy
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            assert!(AVX2_RUNS.with(std::cell::Cell::get) > 0, "the fill ran its AVX2 copy");
+        }
     }
 
     #[test]
@@ -3522,6 +3604,150 @@ pub(crate) mod tests {
             assert_eq!((p0.score, &p0.rows), (p1.score, &p1.rows), "path, case {case}");
         }
         assert!(clipped > 300, "the cases reach the band's edge ({clipped})");
+    }
+
+    /// The fill's outputs ([`run_from`]): every cell of A, E and F, the best ends, the snapshot
+    /// (where the run takes one), and the score, its end and the edge flag.
+    #[cfg(target_arch = "x86_64")]
+    type FillOut = (Vec<i32>, Vec<i32>, Vec<i32>, Vec<(u32, u32)>, Option<(i32, Vec<(u32, u32)>, bool)>, (i32, Option<(u32, u32)>, bool));
+
+    /// The fill's two copies on one input, the scalar copy into `w[0]` (started from `starts[0]`)
+    /// and the AVX2 copy into `w[1]` (from `starts[1]`): whether every output ([`FillOut`]) is
+    /// the same.
+    #[cfg(target_arch = "x86_64")]
+    fn fills_agree<M: ErrorModel, const TRACK: bool>(
+        m: &M,
+        read: &[u8],
+        g: &Graph,
+        band: &GraphBand,
+        w: [&mut Workspace; 2],
+        starts: [Option<(&Workspace, usize)>; 2],
+        snap_at: Option<usize>,
+    ) -> bool {
+        assert!(std::arch::is_x86_feature_detected!("avx2"), "the AVX2 copy runs only where the CPU has AVX2");
+        let [w0, w1] = w;
+        let r0 = run_from_scalar::<M, TRACK>(m, read, g, band, w0, starts[0], snap_at);
+        // SAFETY: the CPU has AVX2 (asserted above).
+        let r1 = unsafe { run_from_avx2::<M, TRACK>(m, read, g, band, w1, starts[1], snap_at) };
+        let out = |ws: &Workspace, r: GraphRun| -> FillOut {
+            let c = band.cells;
+            (ws.a[..c].to_vec(), ws.e[..c].to_vec(), ws.f[..c].to_vec(), ws.ends.clone(), snap_at.map(|_| ws.snap.clone()), (r.score, r.end, r.clipped))
+        };
+        out(&*w0, r0) == out(&*w1, r1)
+    }
+
+    /// The fill's two copies ([`fills_agree`]) on a run of graph `g` with its snapshot at base
+    /// `q`, then on runs of `g1` (laid out as `g`, its bases the same before `q`) started from
+    /// those columns: each copy from its own source's, and each from the other copy's. Whether
+    /// each of the three agrees.
+    #[cfg(target_arch = "x86_64")]
+    #[allow(clippy::too_many_arguments)]
+    fn chain_agrees<const TRACK: bool>(
+        read: &[u8],
+        g: &Graph,
+        g1: &Graph,
+        band: &GraphBand,
+        q: usize,
+        snap_at: Option<usize>,
+        src: &mut [Workspace; 2],
+        ws: &mut [Workspace; 2],
+    ) -> [bool; 3] {
+        let [s0, s1] = &mut *src;
+        let first = fills_agree::<ShortReads, TRACK>(&ShortReads, read, g, band, [s0, s1], [None, None], Some(q));
+        let (s0, s1) = (&src[0], &src[1]);
+        let [w0, w1] = &mut *ws;
+        let own = fills_agree::<ShortReads, TRACK>(&ShortReads, read, g1, band, [&mut *w0, &mut *w1], [Some((s0, q)), Some((s1, q))], snap_at);
+        let other = fills_agree::<ShortReads, TRACK>(&ShortReads, read, g1, band, [w0, w1], [Some((s1, q)), Some((s0, q))], snap_at);
+        [first, own, other]
+    }
+
+    /// The fill's two copies compared over `cases` random inputs from `seed`: the column
+    /// programme's graphs, reads and bands, with and without the edge flag, under both cost
+    /// models, a snapshot now and then; and runs started from the columns of a graph laid out
+    /// alike ([`chain_agrees`]). The runs compared alone, those started from another's columns,
+    /// and those whose outputs differ.
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_against_scalar(seed: u64, cases: u64) -> (usize, usize, usize) {
+        fn alone<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, ws: &mut [Workspace; 2], st: &mut u64, seen: &mut (usize, usize, usize)) {
+            let snap_at = (roll(st, 3) == 0).then(|| band.v0 + roll(st, (band.v1 - band.v0 + 1) as u64) as usize);
+            let [w0, w1] = ws;
+            for same in [
+                fills_agree::<M, true>(m, read, g, band, [&mut *w0, &mut *w1], [None, None], snap_at),
+                fills_agree::<M, false>(m, read, g, band, [&mut *w0, &mut *w1], [None, None], snap_at),
+            ] {
+                seen.0 += 1;
+                seen.2 += usize::from(!same);
+            }
+        }
+        let mut st = seed;
+        // one pair of workspaces throughout, as a thread's pool keeps them
+        let (mut ws, mut src) = ([Workspace::default(), Workspace::default()], [Workspace::default(), Workspace::default()]);
+        let mut seen = (0, 0, 0);
+        for _ in 0..cases {
+            let g = random_graph(&mut st);
+            let (read, rp) = random_read(&g, &mut st);
+            let half = (roll(&mut st, 5) != 0).then(|| roll(&mut st, 24) as i64);
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let trim = if roll(&mut st, 4) == 0 { (i64::MIN / 4, i64::MAX / 4) } else { (lo - roll(&mut st, 70) as i64, hi + 1 + roll(&mut st, 70) as i64) };
+            let band = GraphBand::new(&g, &rp, half, trim);
+            alone(&ShortReads, &read, &g, &band, &mut ws, &mut st, &mut seen);
+            alone(&OddCosts, &read, &g, &band, &mut ws, &mut st, &mut seen);
+            // a graph laid out alike, its bases changed from some base on
+            let mut g1 = g.clone();
+            let p = roll(&mut st, g1.len() as u64) as usize;
+            for v in p..(p + 1 + roll(&mut st, 3) as usize).min(g1.len()) {
+                g1.bases[v] = b"ACGT"[roll(&mut st, 4) as usize];
+            }
+            let Some(until) = g.layout_until(&g1) else { continue };
+            let q = band.v0 + roll(&mut st, (until.clamp(band.v0, band.v1) - band.v0 + 1) as u64) as usize;
+            let snap_at = (roll(&mut st, 2) == 0).then(|| q + roll(&mut st, (band.v1 - q + 1) as u64) as usize);
+            let tracked = chain_agrees::<true>(&read, &g, &g1, &band, q, snap_at, &mut src, &mut ws);
+            let untracked = chain_agrees::<false>(&read, &g, &g1, &band, q, snap_at, &mut src, &mut ws);
+            for same in tracked.into_iter().chain(untracked) {
+                seen.1 += 1;
+                seen.2 += usize::from(!same);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn the_avx2_fill_is_the_scalar_fill_cell_for_cell() {
+        // the fill's two copies on one input, every output compared (A, E and F per cell, the
+        // best ends, the snapshot, the score, its end and the edge flag): runs alone and runs
+        // started from another's columns, with and without the edge flag, under both cost models
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                eprintln!("the AVX2 fill: this CPU has no AVX2, so the test did not run");
+                return;
+            }
+            let (alone, chained, differ) = avx2_against_scalar(0x5eed_a5c2_f111_0001, 3000);
+            assert_eq!(alone, 12_000, "the runs compared alone");
+            assert!(chained > 12_000, "the runs compared started from another's columns ({chained})");
+            assert_eq!(differ, 0, "runs whose outputs differ, of {}", alone + chained);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        eprintln!("the AVX2 fill is x86-64 only: the test did not run");
+    }
+
+    #[test]
+    fn a_break_in_the_avx2_fill_is_found_cell_for_cell() {
+        // the comparison catches a copy that gives one cell otherwise (a test-only break in the
+        // AVX2 copy, after it runs)
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !std::arch::is_x86_feature_detected!("avx2") {
+                eprintln!("the AVX2 fill: this CPU has no AVX2, so the test did not run");
+                return;
+            }
+            AVX2_BREAK.with(|b| b.set(true));
+            let (alone, chained, differ) = avx2_against_scalar(0x5eed_a5c2_f111_0002, 200);
+            AVX2_BREAK.with(|b| b.set(false));
+            assert!(differ * 2 > alone + chained, "runs found to differ ({differ} of {})", alone + chained);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        eprintln!("the AVX2 fill is x86-64 only: the test did not run");
     }
 
     #[test]

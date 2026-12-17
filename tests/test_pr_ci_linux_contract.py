@@ -69,6 +69,14 @@ def test_the_rust_unit_tests_run_on_linux_with_a_libpython():
     assert "libclang-dev" in runs and "apt-get install" in runs
 
 
+def test_the_judges_graph_tests_run_on_linux_as_the_wheel_is_built():
+    # the judge's fill runs in a copy the CPU chooses (AVX2 on these x86 runners); only an
+    # optimised build vectorises it, so its cell-for-cell test runs in the release profile
+    job = _jobs("test.yml")["rust-test"]
+    runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
+    assert "cargo test --release judge::graph" in runs, runs
+
+
 def test_no_macos_job_in_the_pr_workflows_runs_on_a_pull_request_into_develop():
     for name in PR_WORKFLOWS:
         for job_name, job in _jobs(name).items():
