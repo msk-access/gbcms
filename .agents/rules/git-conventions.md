@@ -94,14 +94,20 @@ poll CI from the session. Keep Auto-fix on, so failures, conflicts and review co
 session. After a merge, run the retirement checklist (`docs/harness/measurement-harness.md`).
 
 **Read the bot review as well as the checks** (operator, 2026-11-02: "Did you read greptile bot
-review"). Before you call a PR ready or merge it, read Greptile's summary and every inline comment
+review"). Before you call a PR ready or merge it, read the bot's summary and every inline comment
 (`gh api --paginate repos/msk-access/gbcms/pulls/<n>/comments`; the summary is an issue comment). Report each
 finding to the operator with your verdict: valid and fixed, valid and ticketed, or not valid and why.
 A finding left unread blocks the merge as a failing check does. (Two PRs, #392 and #396, were merged
 on green checks with a valid finding unread; #402 was called ready with a 0 of 5 review.) Never report
-Greptile's state from memory or from the app's PR status, which counts checks and does not show the
+the bot's state from memory or from the app's PR status, which counts checks and does not show the
 bot's comments: read them with `gh` first, and if none is posted yet, say so with the time you looked
 (#439 was reported "not reviewed yet" unread; its 4 of 5 review had two valid findings).
+
+**Ask CodeRabbit for its review** (rule since 2026-12-17). The bot that reviews PRs to `develop` is
+CodeRabbit; Greptile has posted on none since #466. CodeRabbit does not review a PR whose base is not
+the default branch until it is asked. Right after you open a PR to `develop`, post the comment
+`@coderabbitai review` (`gh pr comment <n> --body "@coderabbitai review"`), then read its review as
+above. If Greptile also posts, read it too.
 
 ## Shared checkout hazards
 
