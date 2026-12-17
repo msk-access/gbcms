@@ -122,7 +122,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      profile (pf114, §11): the fill is 53.4% (ACCESS) and 53.7% (IMPACT) of the judge run; the insertion and the
      best ends are its two largest named parts, each about 9% of the fill (about 5% of the judge run). Decided
      2026-12-16 (K-d, §11): the best ends first (K1c), then the insertion scan (K1b), each its own change, timed
-     against the build before it and kept only if it pays. Next: K1c's plan page.
+     against the build before it and kept only if it pays. K1c's plan page is `335-k1c.md` (on
+     `feature/335-k1c`; reviewed, §8: revise, folded in); next: its decisions K1c-a to K1c-c, then its counter run.
   3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
      front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
      site's states (at most about 64). No output change.
