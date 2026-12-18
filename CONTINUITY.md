@@ -140,7 +140,10 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      `laid` walk (S3) grow with the square of a site's states (no fixed cap). In pf114 they cost under 0.5% of
      the judge run. No output change. Reviewed (§6: revise, folded in). Decided 2026-12-17 (§5): kept when exact
      and within the bar with no gain needed (C1-a (a)), all four spots (C1-b (a)), counts of examined entries as
-     the worst-case evidence (C1-c (b)). Next: the build on `feature/335-c1`.
+     the worst-case evidence (C1-c (b)). Built and measured 2026-12-18 (§7, code 409d3ef8 on `feature/335-c1`):
+     exact (the whole gate; the 18-arm gate, data and logs; HPC's MAFs and x86 tests); within the bar (pf119: one
+     rules cell, impact 1,000 x 1, came back at 1.042 and ran again in pf120, 0.995 over 16 repeats); the judge's own
+     CPU 0.997 of develop's; peak memory at most 1.05. Next: the PR to develop, on the operator's yes.
   4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11): SIGSEGV in Python's
      shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's progress refresh thread
      (`pipeline.py`, `with Progress(...)`). Its output was complete, and the rerun was identical. S1b's
