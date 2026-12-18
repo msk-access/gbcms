@@ -135,9 +135,12 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      2026-12-17 (§9): in HPC's AVX2 copies the block's scan is scalar (`cmov`, no `ymm`), and no portable form gives a
      lane scan on x86; no timing was run. Decided 2026-12-17: no hand-written CPU-specific instructions without the
      operator (memory `speed-floor`); develop keeps the row loop. The code stays on the local branch only.
-  3. Two small engine speed points from PR #463's review (`graph.rs`): `own.resize` zeroes the band up
-     front, and the `checked` reverse search (and the like loop near line 2043) grows with the square of a
-     site's states (at most about 64). No output change.
+  3. C1, the copy check's bookkeeping (plan `335-c1.md`, 2026-12-17; from PR #463's review, `graph.rs`):
+     `scan_after` and `scan` zero the band up front (S1, S4), and the `checked` reverse search (S2) and the
+     `laid` walk (S3) grow with the square of a site's states (no fixed cap). In pf114 they cost under 0.5% of
+     the judge run. No output change. Reviewed (§6: revise, folded in). Decided 2026-12-17 (§5): kept when exact
+     and within the bar with no gain needed (C1-a (a)), all four spots (C1-b (a)), counts of examined entries as
+     the worst-case evidence (C1-c (b)). Next: the build on `feature/335-c1`.
   4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11): SIGSEGV in Python's
      shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's progress refresh thread
      (`pipeline.py`, `with Progress(...)`). Its output was complete, and the rerun was identical. S1b's
