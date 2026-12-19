@@ -1906,10 +1906,107 @@ impl Lanes {
         st & self.top_any != 0 && (0..3).any(|l| st & self.tops[l] != 0 && !band.holds(v, self.rows[l]))
     }
 
-    /// The check over the band of `g`: `reach` holds whether each base is in the read's reach,
-    /// and `state` each base's lanes up to the copy found (0 out of reach). The base of the
-    /// first copy off the band, if any.
+    /// The check over the band of `g` (laid out in order): `reach` holds whether each base is in
+    /// the read's reach, and `state` each base's lanes up to the copy found, none past it (0 out
+    /// of reach). The base of the first copy off the band, if any.
     fn scan(&self, g: &Graph, band: &GraphBand, reach: &mut Vec<bool>, state: &mut Vec<u64>) -> Option<usize> {
+        debug_assert!(g.topological, "the check reads a base's predecessors before the base");
+        #[cfg(test)]
+        let room = (reach.capacity(), state.capacity());
+        reach.clear();
+        reach.extend((band.v0..band.v1).map(|v| band.reached(g, v)));
+        // each base's lanes pushed in turn (its predecessors lie before it), in the room of the
+        // whole band: the row caches' budget reads the capacity
+        state.clear();
+        state.reserve(band.v1 - band.v0);
+        let hit = 'check: {
+            for v in band.v0..band.v1 {
+                if !reach[v - band.v0] {
+                    state.push(0);
+                    continue;
+                }
+                let st = self.state(g, band, reach, v, |u| state[u - band.v0]);
+                state.push(st);
+                if self.off_band(band, v, st) {
+                    break 'check Some(v);
+                }
+            }
+            None
+        };
+        #[cfg(test)]
+        {
+            let (mut r, mut s) = (Vec::with_capacity(room.0), Vec::with_capacity(room.1));
+            assert_eq!(self.scan_zeroed(g, band, &mut r, &mut s), hit, "the copy");
+            assert_eq!((&r, r.capacity()), (&*reach, reach.capacity()), "the reach");
+            same_lanes(state, &s);
+        }
+        hit
+    }
+
+    /// [`Lanes::scan`]'s answer for `g`, from a check over the same band of a graph of `g`'s
+    /// frame ([`Graph::frame_alike`]) whose bases are `g`'s outside the stretch `seeds` (None
+    /// where they are `g`'s throughout): `reach` and `prev` hold that check's reach and lanes,
+    /// and `prev_hit` the copy it found. The lanes before the stretch are `prev`'s, so a copy
+    /// found there is `g`'s; from the stretch on they are computed (in `own`). Where `prev`
+    /// found no copy, past the stretch and past every successor of a base whose lanes differ
+    /// from `prev`'s, every base's lanes are `prev`'s (a base's lanes are its predecessors' and
+    /// its own base's), so no copy lies past it.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_after(&self, g: &Graph, band: &GraphBand, reach: &[bool], prev: &[u64], prev_hit: Option<usize>, seeds: Option<(usize, usize)>, own: &mut Vec<u64>) -> bool {
+        debug_assert!(g.topological, "the check reads a base's predecessors before the base");
+        let Some((d0, d1)) = seeds.map(|(a, b)| (a.max(band.v0), b.min(band.v1.max(1) - 1))).filter(|&(a, b)| a <= b && a < band.v1) else {
+            return prev_hit.is_some();
+        };
+        if prev_hit.is_some_and(|h| h < d0) {
+            return true;
+        }
+        let whole = prev_hit.is_none();
+        #[cfg(test)]
+        let room = own.capacity();
+        // as in `scan`: each base's lanes pushed in turn, in the room of the stretch to the
+        // band's end
+        own.clear();
+        own.reserve(band.v1 - d0);
+        // the last base whose lanes may differ from `prev`'s
+        let mut far = d1;
+        let hit = 'check: {
+            for v in d0..band.v1 {
+                if whole && v > far {
+                    #[cfg(test)]
+                    tally(&COPY_STOPPED);
+                    break 'check false;
+                }
+                let k = v - band.v0;
+                if !reach[k] {
+                    own.push(0);
+                    continue;
+                }
+                let st = self.state(g, band, reach, v, |u| if u >= d0 { own[u - d0] } else { prev[u - band.v0] });
+                own.push(st);
+                if self.off_band(band, v, st) {
+                    break 'check true;
+                }
+                if whole && st != prev[k] {
+                    far = far.max(g.succs(v).iter().max().map_or(0, |&w| w as usize));
+                }
+            }
+            false
+        };
+        #[cfg(test)]
+        {
+            let mut o = Vec::with_capacity(room);
+            assert_eq!(self.scan_after_zeroed(g, band, reach, prev, prev_hit, seeds, &mut o), hit, "the check after another");
+            same_lanes(own, &o);
+        }
+        hit
+    }
+}
+
+/// Tests only: the two checks as first written (the lanes zeroed to the band's end before the
+/// loop), which each check runs beside itself on vectors of their own.
+#[cfg(test)]
+impl Lanes {
+    fn scan_zeroed(&self, g: &Graph, band: &GraphBand, reach: &mut Vec<bool>, state: &mut Vec<u64>) -> Option<usize> {
         reach.clear();
         reach.extend((band.v0..band.v1).map(|v| band.reached(g, v)));
         state.clear();
@@ -1928,16 +2025,8 @@ impl Lanes {
         None
     }
 
-    /// [`Lanes::scan`]'s answer for `g`, from a check over the same band of a graph of `g`'s
-    /// frame ([`Graph::frame_alike`]) whose bases are `g`'s outside the stretch `seeds` (None
-    /// where they are `g`'s throughout): `reach` and `prev` hold that check's reach and lanes,
-    /// and `prev_hit` the copy it found. The lanes before the stretch are `prev`'s, so a copy
-    /// found there is `g`'s; from the stretch on they are computed (in `own`). Where `prev`
-    /// found no copy, past the stretch and past every successor of a base whose lanes differ
-    /// from `prev`'s, every base's lanes are `prev`'s (a base's lanes are its predecessors' and
-    /// its own base's), so no copy lies past it.
     #[allow(clippy::too_many_arguments)]
-    fn scan_after(&self, g: &Graph, band: &GraphBand, reach: &[bool], prev: &[u64], prev_hit: Option<usize>, seeds: Option<(usize, usize)>, own: &mut Vec<u64>) -> bool {
+    fn scan_after_zeroed(&self, g: &Graph, band: &GraphBand, reach: &[bool], prev: &[u64], prev_hit: Option<usize>, seeds: Option<(usize, usize)>, own: &mut Vec<u64>) -> bool {
         let Some((d0, d1)) = seeds.map(|(a, b)| (a.max(band.v0), b.min(band.v1.max(1) - 1))).filter(|&(a, b)| a <= b && a < band.v1) else {
             return prev_hit.is_some();
         };
@@ -1951,8 +2040,6 @@ impl Lanes {
         let mut far = d1;
         for v in d0..band.v1 {
             if whole && v > far {
-                #[cfg(test)]
-                tally(&COPY_STOPPED);
                 return false;
             }
             let k = v - band.v0;
@@ -1970,6 +2057,15 @@ impl Lanes {
         }
         false
     }
+}
+
+/// Tests only: the lanes a check left in `own` against those the check as first written left
+/// in `old` (the two vectors of one capacity before): the same capacity, and the same lanes
+/// where `own` holds them, 0 past them.
+#[cfg(test)]
+fn same_lanes(own: &Vec<u64>, old: &Vec<u64>) {
+    assert_eq!(own.capacity(), old.capacity(), "the lanes' capacity");
+    assert!(own.len() <= old.len() && own[..] == old[..own.len()] && old[own.len()..].iter().all(|&s| s == 0), "the lanes");
 }
 
 /// [`copy_off_band`] one k-mer at a time, as first written (and for a graph not laid out
@@ -2167,6 +2263,15 @@ thread_local! {
     pub(crate) static BEST_MANY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static BEST_SHORT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COPY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: the entries the search for an earlier full check of a band reads (the
+    /// frame's full checks back to the one found), and those the search as first written read
+    /// (every earlier state back to it); the entries the least base taken over from a state
+    /// reads (one pass at a step, from the first state that needs it), and those it read as
+    /// first written (every later state, per state that needs it).
+    pub(crate) static COPY_LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COPY_LOOKED_OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAID_LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAID_LOOKED_OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -2182,6 +2287,12 @@ thread_local! {
 #[cfg(test)]
 fn tally(c: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
     c.with(|c| c.set(c.get() + 1));
+}
+
+/// Tests only: `n` more in a counter.
+#[cfg(test)]
+fn tally_by(c: &'static std::thread::LocalKey<std::cell::Cell<usize>>, n: usize) {
+    c.with(|c| c.set(c.get() + n));
 }
 
 /// Tests only: `f` run with the certificate off (every band by the programme).
@@ -2343,6 +2454,14 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
     let mut from: Vec<Option<(usize, usize)>> = Vec::with_capacity(k);
     let mut snap_at: Vec<Option<usize>> = Vec::with_capacity(k);
     let mut checked: Vec<Option<(std::rc::Rc<GraphBand>, Option<usize>)>> = Vec::with_capacity(k);
+    // per frame root, the last state of the frame that checked its band in full at this step;
+    // per such state, the state of its frame that did before it (the frame's full checks,
+    // newest first)
+    let mut last_full: Vec<Option<usize>> = Vec::with_capacity(k);
+    let mut full_before: Vec<Option<usize>> = vec![None; k];
+    // per state, the least base the running states laid out as it take over from (usize::MAX
+    // for none), made at a step from the first state that needs it
+    let mut least_laid: Vec<usize> = Vec::with_capacity(k);
     for step in (if read.full { 2 } else { 0 })..3 {
         // every state decided: no state runs at a later step, which then changes nothing
         #[cfg(not(test))]
@@ -2369,6 +2488,7 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
         // base, its own the same as the root's): it keeps its total and ends from where it starts
         from.clear();
         from.resize(k, None);
+        least_laid.clear();
         for i in (0..k).filter(|&i| runs[i]) {
             from[i] = states.share(i).layout.filter(|&(s, _)| runs[s]).or_else(|| {
                 let kin = states.share(i).kin.filter(|kin| runs[kin.root])?;
@@ -2377,8 +2497,25 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
                 if ok {
                     tally(&KIN_TAKEN);
                 }
-                let laid = (i + 1..k).filter_map(|j| states.share(j).layout.filter(|&(s, _)| s == i && runs[j]).map(|(_, p)| p));
-                let p = laid.fold(kin.first(states.graph(i).len()), usize::min);
+                // one pass over the running states after the first state that needs it: per
+                // state from it on, the least base the states laid out as it take over from
+                if least_laid.is_empty() {
+                    least_laid.resize(k, usize::MAX);
+                    for j in (i + 1..k).filter(|&j| runs[j]) {
+                        if let Some((s, p)) = states.share(j).layout.filter(|&(s, _)| s >= i && s < j) {
+                            least_laid[s] = least_laid[s].min(p);
+                        }
+                    }
+                    #[cfg(test)]
+                    tally_by(&LAID_LOOKED, k - i - 1);
+                }
+                let p = least_laid[i].min(kin.first(states.graph(i).len()));
+                #[cfg(test)]
+                {
+                    let laid = (i + 1..k).filter_map(|j| states.share(j).layout.filter(|&(s, _)| s == i && runs[j]).map(|(_, p)| p));
+                    assert_eq!(p, laid.fold(kin.first(states.graph(i).len()), usize::min), "state {i}: the least base taken over from it");
+                    tally_by(&LAID_LOOKED_OLD, k - i - 1);
+                }
                 #[cfg(test)]
                 if ok && p < kin.first(states.graph(i).len()) {
                     tally(&KIN_LOWERED);
@@ -2395,6 +2532,8 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
         // copy it found ([`Lanes::scan`]: its workspace keeps the check's reach and lanes)
         checked.clear();
         checked.resize(k, None);
+        last_full.clear();
+        last_full.resize(k, None);
         for i in 0..k {
             if !runs[i] {
                 continue;
@@ -2462,8 +2601,20 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
                                 _ if !g.topological => copy_off_band(read.seq, g, &band),
                                 None => false,
                                 Some(l) => {
-                                    // an earlier state of the frame that checked this band in full
-                                    let prev = (0..i).rev().find(|&j| root(j) == root(i) && checked[j].as_ref().is_some_and(|(b, _)| std::rc::Rc::ptr_eq(b, &band)));
+                                    // an earlier state of the frame that checked this band in
+                                    // full: the frame's full checks, newest first
+                                    let same = |j: usize| checked[j].as_ref().is_some_and(|(b, _)| std::rc::Rc::ptr_eq(b, &band));
+                                    let prev = std::iter::successors(last_full[root(i)], |&j| full_before[j]).find(|&j| same(j));
+                                    #[cfg(test)]
+                                    {
+                                        assert_eq!(prev, (0..i).rev().find(|&j| root(j) == root(i) && same(j)), "state {i}: the earlier full check of its band");
+                                        let found = usize::from(prev.is_some());
+                                        let looked = std::iter::successors(last_full[root(i)], |&j| full_before[j]).take_while(|&j| Some(j) != prev).count() + found;
+                                        let walked = (0..i).rev().take_while(|&j| Some(j) != prev).count() + found;
+                                        assert!(looked <= walked, "state {i}: the frame's full checks are among the earlier states");
+                                        tally_by(&COPY_LOOKED, looked);
+                                        tally_by(&COPY_LOOKED_OLD, walked);
+                                    }
                                     match prev {
                                         Some(j) => {
                                             #[cfg(test)]
@@ -2474,6 +2625,8 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
                                         None => {
                                             let hit = l.scan(g, &band, &mut ws.copy_reach, &mut ws.copy_states);
                                             checked[i] = Some((band.clone(), hit));
+                                            full_before[i] = last_full[root(i)];
+                                            last_full[root(i)] = Some(i);
                                             hit.is_some()
                                         }
                                     }
@@ -3445,6 +3598,11 @@ pub(crate) mod tests {
     /// context rows' spans start and end; each state's also at its own span, and leaves out the
     /// context rows that meet it (now and then one does, which REF's graph holds).
     fn random_frames(st: &mut u64, max_len: u64, spliced: bool) -> Vec<Graph> {
+        frames_of(st, max_len, spliced, None)
+    }
+
+    /// [`random_frames`] with `alts` states besides REF's where given (one to three where not).
+    fn frames_of(st: &mut u64, max_len: u64, spliced: bool, alts: Option<u64>) -> Vec<Graph> {
         let len = 30 + roll(st, max_len - 29) as i64;
         let unit: Vec<u8> = (0..1 + roll(st, 4)).map(|_| base(st)).collect();
         let repeat = roll(st, 3) == 0;
@@ -3542,7 +3700,7 @@ pub(crate) mod tests {
         // the site's (states of one frame not laid out alike), kept clear of the zone
         let apart = roll(st, 4) == 0;
         let mut graphs = vec![build(None)];
-        for n in 0..1 + roll(st, 3) {
+        for n in 0..alts.unwrap_or_else(|| 1 + roll(st, 3)) {
             let (mut xs, mut ws) = (x, w);
             if apart && n > 0 {
                 xs = (x + roll(st, 5) as i64 - 2).clamp(1, len - 2);
@@ -3658,6 +3816,47 @@ pub(crate) mod tests {
         // take over from it (seen[6] times before its own first difference), so none of them is
         // refused its columns
         assert_eq!(seen[2], 0, "columns refused");
+    }
+
+    #[test]
+    fn many_states_at_one_site_decide_alike_and_their_lookups_read_fewer_entries() {
+        // 32 to 47 states at one site (frames of their own, states of one frame laid out alike
+        // and not): each state's score, band, path and steps as it decides alone; the search for
+        // an earlier full check of a band and the least base taken over from a state answer as
+        // first written ([`decided_over`] asserts it) and read fewer entries
+        let mut st = 0x0c1a_5eed_0000_0032u64;
+        let counters = [&COPY_LOOKED, &COPY_LOOKED_OLD, &LAID_LOOKED, &LAID_LOOKED_OLD, &COPY_AFTER, &KIN_LOWERED];
+        let before: Vec<usize> = counters.iter().map(|c| c.with(std::cell::Cell::get)).collect();
+        let (mut roots, mut apart) = (0, 0);
+        for case in 0..300u64 {
+            let alts = 31 + roll(&mut st, 16);
+            let graphs = frames_of(&mut st, 200, case % 2 == 1, Some(alts));
+            let refs: Vec<&Graph> = graphs.iter().collect();
+            let shares = links(&refs);
+            let (read, rp, full, lies_in) = frame_read(&graphs, &mut st);
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full, long: true, lies_in };
+            roots += shares.iter().skip(1).filter(|s| s.kin.is_none()).count();
+            apart += shares.iter().filter(|s| s.kin.is_some() && s.layout.is_none()).count();
+            let mut wss: Vec<Workspace> = (0..graphs.len()).map(|_| Workspace::default()).collect();
+            if case % 3 == 0 {
+                POISON.with(|p| p.set((case + 1, 0)));
+            }
+            let all = decided_states(&ShortReads, &gr, &refs, &shares, &mut wss);
+            POISON.with(|p| p.set((0, 0)));
+            for (k, g) in graphs.iter().enumerate() {
+                let mut ws = Workspace::default();
+                let one = decided(&ShortReads, &gr, g, &mut ws);
+                assert_eq!(all[k], one, "case {case} state {k}: score and band");
+                let (p0, s0) = kept_path_steps(&ShortReads, &gr, g, one.1, &ws);
+                let (p1, s1) = kept_path_steps(&ShortReads, &gr, g, all[k].1, &wss[k]);
+                assert_eq!((p0.score, &p0.rows, p0.copy, p0.reach, &s0), (p1.score, &p1.rows, p1.copy, p1.reach, &s1), "case {case} state {k}: path and steps");
+            }
+        }
+        let seen: Vec<usize> = counters.iter().zip(&before).map(|(c, b)| c.with(std::cell::Cell::get) - b).collect();
+        eprintln!("entries read, now and as first written: the earlier full check {} and {}, the least base taken over {} and {}; checks after another {}, roots' columns lowered {}, frames of their own {roots}, states of one frame not laid out alike {apart}", seen[0], seen[1], seen[2], seen[3], seen[4], seen[5]);
+        assert!(seen[4] > 1000 && seen[5] > 100 && roots > 200 && apart > 500, "the cases check after another, lower a root's columns, hold frames of their own and states of one frame not laid out alike ({seen:?}, {roots}, {apart})");
+        // seen 3,330 against 58,948 and 18,554 against 65,404
+        assert!(seen[0] * 10 < seen[1] && seen[2] * 2 < seen[3], "fewer entries read ({seen:?})");
     }
 
     /// Costs no read technology has: a gap's opening below its extension, and substitutions and
