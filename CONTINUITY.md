@@ -4,16 +4,17 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-17_
+_Last updated: 2026-12-19_
 
-## Resume here — #335 phase 3 after A (2026-12-16)
+## Resume here — #335 phase 3 after C1 (2026-12-19)
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
 pf110) are in develop at 502e35ef. K1 (the AVX2 fill, PR #470) is in develop at 77f922f2, and its own profile (pf114) is
 done (2026-12-16; "Now — #335", Left 2). K1c (the fill's best ends on lanes, PR #471) is in develop at d0cc5de0
 (2026-12-17, plan `335-k1c.md` §9). K1b (the insertion scan, plan `335-k1b.md`) is stopped (2026-12-17, §9): the x86
-compiler does not put its scan on lanes, and hand-written CPU-specific instructions are not used; develop keeps the row loop. #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
+compiler does not put its scan on lanes, and hand-written CPU-specific instructions are not used; develop keeps the row loop. C1
+(the copy check's bookkeeping, PR #473) is in develop at 05a48d8d (2026-12-19, plan `335-c1.md` §7). #335's phase 2 options are all in develop since 6d280102 (PR #463, S3c, the last). The floor after them is
 measured (pf101 and pf102; plan `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so
 D3 (the next step) is the operator's. The next steps are "Left" in "Now — #335" below; each needs the
 operator's word first. #333 (the RNA judge) resumes from
@@ -31,7 +32,10 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
   per bin (#462); S3c, one band, one copy check and shared first columns per site (#463).
 - **Merged, phase 3:** E1, the edge flag carried in the fill (#466, d5160d4a, 2026-12-14); W+T, each
-  traceback cell read once and only examined states traced (#468, 77fa91ac, 2026-12-15).
+  traceback cell read once and only examined states traced (#468, 77fa91ac, 2026-12-15); A, scratch reuse in
+  the judge and the region reader (#469, 502e35ef, 2026-12-16); K1, the AVX2 fill (#470, 77f922f2,
+  2026-12-16); K1c, the fill's best ends on lanes (#471, d0cc5de0, 2026-12-17); C1, the copy check's
+  bookkeeping (#473, 05a48d8d, 2026-12-19).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -143,7 +147,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      the worst-case evidence (C1-c (b)). Built and measured 2026-12-18 (§7, code 409d3ef8 on `feature/335-c1`):
      exact (the whole gate; the 18-arm gate, data and logs; HPC's MAFs and x86 tests); within the bar (pf119: one
      rules cell, impact 1,000 x 1, came back at 1.042 and ran again in pf120, 0.995 over 16 repeats); the judge's own
-     CPU 0.997 of develop's; peak memory at most 1.05. Next: the PR to develop, on the operator's yes.
+     CPU 0.997 of develop's; peak memory at most 1.05. Merged 2026-12-19 (PR #473, 05a48d8d; CI green, no
+     actionable bot comment).
   4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11): SIGSEGV in Python's
      shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's progress refresh thread
      (`pipeline.py`, `with Progress(...)`). Its output was complete, and the rerun was identical. S1b's
