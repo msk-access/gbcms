@@ -13,7 +13,7 @@ use rust_htslib::bam::record::{Cigar, Record};
 
 use super::graph::{self, ShortReads, Workspace};
 use super::haplotypes::{graphs_bytes, neither_trace, other_option, AlnTags, Class, Hap, NeitherRule, OwnGapRule, ReadView, RefBaseRule, Scorer, Site, StateGraph};
-use super::score::{Alignment, Placed, DELTA, WILD};
+use super::score::{Alignment, Placed, DELTA, MISMATCH, WILD};
 use crate::counting::carrier::{mnv_block_judged, readable_range, run_reaching, ReadRules};
 use crate::counting::utils::{soft_clips, ClassifyPhase, ClassifyResult};
 use crate::counting::window::{allele_kind, AlleleKind};
@@ -627,7 +627,7 @@ fn score_states(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Sc
     // state is scored again on graphs laid with copies for those changes only, held to the
     // copies of the changes the path carries and those it spans without carrying, which each
     // state's alignment may shift for as the change would; the others stay plain alternatives.
-    let first = score_once(site.first_graphs(), gr, wss);
+    let first = score_first(site, gr, wss);
     match lying_copy(site, &first) {
         Some((spanned, taken, free)) => {
             let (over, kept) = site.graphs_over(&spanned);
@@ -657,6 +657,47 @@ fn lying_copy(site: &Site, first: &Scored) -> Option<(Vec<usize>, Vec<usize>, Ve
     taken.sort_unstable();
     let free: Vec<usize> = spanned.iter().copied().filter(|r| !taken.contains(r)).collect();
     Some((spanned, taken, free))
+}
+
+/// A read's first scoring, on the site's first graphs ([`score_states`]). Where the site is a plain
+/// SNV site ([`Site::v_strict`]) and trace logging and the fit measurement are off, V's exact scans
+/// run first ([`graph::v_scan`]). Where they settle the read, the winner (REF or ALT) scores 0 and
+/// the loser one mismatch, each on the winner's one path, and no state's programme runs: the two
+/// keep that path as their programmes' tracebacks would ([`graph::v_derive`]); OTHER has no best,
+/// so the other bases keep what a state no call is examined on keeps; every state is given the
+/// narrow band. Two values that reach the verdict differ from the programmes', OTHER's best and the
+/// bands, and only trace lines read them; no call reads the rest: the paths of unexamined states
+/// and the budget's bytes. Elsewhere the programmes decide ([`score_once`]). V holds under
+/// [`ShortReads`]' costs, the only model the first scoring uses; a scoring under another model
+/// must not call V.
+fn score_first(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
+    let graphs = site.first_graphs();
+    // V's proof holds for a read held to no copy at a plain SNV site under the tie rule; trace
+    // logging and the fit measurement read the two values V gives otherwise, and the cache trace
+    // reads the work space's bytes, which V leaves as the previous read left them
+    let strict = gr.lies_in.is_none() && site.v_strict(graphs) && !fits_measure() && !log::log_enabled!(log::Level::Trace) && !super::cache_trace();
+    #[cfg(test)]
+    let strict = strict && !graph::V_OFF.with(std::cell::Cell::get);
+    if strict {
+        let gs = [&graphs[0].graph, &graphs[1].graph, &graphs[2].graph, &graphs[3].graph];
+        let v = graph::v_scan(gs, [graphs[1].share.kin, graphs[2].share.kin, graphs[3].share.kin], gr);
+        if v.settles() {
+            #[cfg(test)]
+            graph::V_SETTLED.with(|c| c.set(c.get() + 1));
+            let (w, l) = (v.winner(), 1 - v.winner());
+            let n = graphs.len();
+            let mut best: [Option<(i32, usize)>; 3] = [None; 3];
+            best[graphs[w].class as usize] = Some((0, w));
+            best[graphs[l].class as usize] = Some((MISMATCH, l));
+            let (mut rows, mut copies, mut reach, mut steps) = (vec![Vec::new(); n], vec![0u32; n], vec![(i64::MAX, i64::MIN); n], vec![None; n]);
+            for (k, score) in [(w, 0), (l, MISMATCH)] {
+                let (p, st) = graph::v_derive(gs[k], &v.path, score);
+                (rows[k], copies[k], reach[k], steps[k]) = (p.rows, p.copy, p.reach, Some(st));
+            }
+            return Scored { best, halves: vec![Some(v.half); n], rows, copies, reach, over: None, over_kept: false, lies_in: None, haps: Default::default(), aligns: Default::default(), steps };
+        }
+    }
+    score_once(graphs, gr, wss)
 }
 
 /// [`score_states`]'s programmes over the graphs `graphs`, each state's best path on whichever
@@ -2402,9 +2443,12 @@ mod tests {
             }
             (out, UNTRACED.with(|u| u.replace((0, 0)).1))
         };
+        // V off: this checks the programme's untraced states; V skips it on reads it settles (the on/off test covers them)
+        graph::V_OFF.with(|c| c.set(true));
         let (none, _) = verdicts(0);
         let (traced, _) = verdicts(1);
         let (poisoned, states) = verdicts(2);
+        graph::V_OFF.with(|c| c.set(false));
         assert_eq!((none.len(), traced.len()), (poisoned.len(), poisoned.len()), "the same sites built");
         for ((a, b), c) in none.iter().zip(&traced).zip(&poisoned) {
             assert_eq!(a, b, "no path against the traced one: case {} read {} asking the anchor {}", a.0, a.1, a.2);
@@ -2564,5 +2608,244 @@ mod tests {
             "{} outputs, {decided} bands decided by the certificate ({every_decided} with the rule off), {sent} sent on by the rule",
             ruled.len()
         );
+    }
+
+    #[test]
+    fn v_changes_no_call_and_no_value_a_call_reads() {
+        // Random sites (X of every kind, items beside it as contexts, long deletions among them)
+        // built, and their reads (aligned through, clipped, masked, alike and nearly alike) scored
+        // over the site's states and called, with V on and off. Each scoring keeps the programme's
+        // best for REF and ALT and the paths and steps of states 0 and 1. Where V settles a read,
+        // two values differ, and only trace lines read them: the verdict's best for OTHER (none
+        // with V, -4 or less from the programme) and its fit trace (V gives every state the narrow
+        // band). Everything else in the verdicts is the programme's. Where V does not settle, every
+        // value is the programme's: OTHER's best, the other states' paths, the bands, the bytes.
+        use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
+        use crate::shared::bam_utils::oracle::Lcg;
+        struct Read {
+            case: usize,
+            i: usize,
+            settled: bool,
+            kept: String,
+            rest: String,
+            verdicts: [Verdict; 2],
+        }
+        let outputs = |off: bool| {
+            graph::V_OFF.with(|c| c.set(off));
+            graph::V_SETTLED.with(|c| c.set(0));
+            let mut rng = Lcg::new(0x5eed_7a01);
+            let (mut out, mut copied) = (Vec::new(), 0usize);
+            for case in 0..200 {
+                let (c, x, items, reads) = need_case(&mut rng);
+                let Some(site) = built(&c, &x, &items, &reads, &[]) else { continue };
+                for (i, read) in reads.iter().enumerate() {
+                    let gr = site.graph_read(read);
+                    let before = graph::V_SETTLED.with(std::cell::Cell::get);
+                    let s = graph::with_workspaces(site.graphs.len(), |wss| score_states(&site, &gr, wss));
+                    let settled = graph::V_SETTLED.with(std::cell::Cell::get) > before;
+                    let (kept, rest) = v_compared(&s);
+                    let two = s.rows.len().min(2);
+                    // a settled read on the first graphs whose winner or loser runs through a copy
+                    copied += usize::from(settled && s.over.is_none() && s.copies[..two].iter().any(|&c| c != 0));
+                    let verdicts = [false, true].map(|ask_anchor| judge(&site, read, 20, ask_anchor));
+                    out.push(Read { case, i, settled, kept, rest, verdicts });
+                }
+            }
+            graph::V_OFF.with(|c| c.set(false));
+            (out, graph::V_SETTLED.with(|c| c.replace(0)), copied)
+        };
+        let (on, settled, copied) = outputs(false);
+        let (off, none, _) = outputs(true);
+        assert_eq!(none, 0, "V off settles no read");
+        assert_eq!(on.len(), off.len(), "the same sites built");
+        let mut reads = 0;
+        for (a, b) in on.iter().zip(&off) {
+            let what = format!("case {} read {}", a.case, a.i);
+            assert_eq!((a.case, a.i, b.settled), (b.case, b.i, false), "{what}: the same read, not settled with V off");
+            assert_eq!(a.kept, b.kept, "{what}: REF's and ALT's best, and states 0 and 1's paths and steps");
+            for (k, (va, vb)) in a.verdicts.iter().zip(&b.verdicts).enumerate() {
+                assert_v_verdicts(a.settled, va, vb, &format!("{what}, verdict {k}"));
+            }
+            if a.settled {
+                reads += 1;
+            } else {
+                assert_eq!(a.rest, b.rest, "{what}: OTHER's best, the other states' paths and steps, the bands and the bytes");
+            }
+        }
+        eprintln!("{} reads, {reads} settled by V ({settled} scorings), {copied} of them through a copy", on.len());
+        assert!(reads > 500 && settled > 500, "{} reads, {reads} settled by V ({settled} scorings): too few to test", on.len());
+    }
+
+    /// A read's scoring as V's compare reads it: REF's and ALT's best, and states 0 and 1's paths
+    /// and steps (the values V writes, the programme's always); then the rest: OTHER's best, the
+    /// other states' paths and steps, the bands and the bytes (the programme's where V did not
+    /// settle the read).
+    fn v_compared(s: &Scored) -> (String, String) {
+        let two = s.rows.len().min(2);
+        let kept = format!("{:?} {:?} {:?} {:?} {:?}", &s.best[..2], &s.rows[..two], &s.copies[..two], &s.reach[..two], &s.steps[..two]);
+        let rest = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best[2], &s.rows[two..], &s.copies[two..], &s.reach[two..], &s.steps[two..], s.halves, s.heap_bytes());
+        (kept, rest)
+    }
+
+    /// A read's verdict with V on (`on`) against its verdict with V off (`off`). Where V settled
+    /// the read, two values differ, and only trace lines read them: OTHER's best (none with V, -4
+    /// or less from the programme) and the fit trace's count of states the full programme decided
+    /// (V gives every state the narrow band). The rest is the programme's, the rest of the fit
+    /// trace included. Where V did not settle the read, the whole verdict is.
+    fn assert_v_verdicts(settled: bool, on: &Verdict, off: &Verdict, what: &str) {
+        // a verdict without the two values V leaves out
+        let read_by_calls = |v: &Verdict| format!("{:?}", Verdict { best: [v.best[0], v.best[1], None], fits: FitsTrace { full: 0, ..v.fits }, ..*v });
+        if settled {
+            assert_eq!(on.best[2], None, "{what}: OTHER's best with V");
+            assert!(off.best[2].is_some_and(|s| s <= MISMATCH), "{what}: OTHER's best from the programme: {:?}", off.best[2]);
+            assert_eq!(read_by_calls(on), read_by_calls(off), "{what}");
+        } else {
+            assert_eq!(format!("{on:?}"), format!("{off:?}"), "{what}");
+        }
+    }
+
+    #[test]
+    fn v_settles_only_where_its_conditions_hold() {
+        // One built site and one read for each of V's conditions. V settles the read only where
+        // they all hold, and the read's verdict is the programme's either way, less the two values
+        // V leaves out where it settles ([`assert_v_verdicts`]). The values its scoring keeps for
+        // REF and ALT are the programme's too, and so is the rest where V does not settle
+        // ([`v_compared`]). Each case also names the conditions its read breaks, as V's own fields
+        // show them: a read V does not settle is turned away for the reason it was built for, not
+        // another.
+        use crate::counting::judge::haplotypes::tests::contig;
+        struct Case {
+            name: &'static str,
+            site: Site,
+            read: ReadView,
+            /// The conditions the read breaks; None where the case asserts only the verdicts.
+            breaks: Option<&'static [&'static str]>,
+        }
+        let view = |seq: &[u8], quals: &[u8], at: i64| ReadView::new(seq, quals, at, &[Cigar::Match(seq.len() as u32)], (0, seq.len()), 20).unwrap();
+        let q30 = |n: usize| vec![30u8; n];
+        // an SNV A>G at 0-based 300 on a 600-base contig, and its ALT haplotype
+        let c = contig(0x5eed_7a03, 300, b"A");
+        let x = row(301, "A", "G");
+        let h = applied(&c, &x);
+        let snv = |c: &[u8]| site(c, &x, &[], 100);
+        // REF's bases 250 to 350 with one base changed, and their qualities with one lowered
+        let edited = |at: usize, base: u8| {
+            let mut s = c[250..350].to_vec();
+            s[at] = base;
+            s
+        };
+        let lowered = |at: usize| {
+            let mut q = q30(100);
+            q[at] = 5;
+            q
+        };
+        // the contig with one base changed
+        let with = |at: usize, base: u8| {
+            let mut r = c.clone();
+            r[at] = base;
+            r
+        };
+        // a C either side of the SNV: a read of its one base has one exact place
+        let lone = contig(0x5eed_7a03, 299, b"CAC");
+        // 140 bases of a 40-base period from 250: the bases 250 to 350 lie at 250 and at 290, each over the SNV
+        let mut period = random_seq(40, 0x5eed_7a04);
+        period[10] = b'A';
+        let repeat = contig(0x5eed_7a03, 250, &(0..140).map(|i| period[i % 40]).collect::<Vec<u8>>());
+        // the bases 250 to 350 again from 350, one of them changed: a second path of one mismatch, off the SNV
+        let mut near = c.clone();
+        near.copy_within(250..350, 350);
+        near[420] = if near[420] == b'A' { b'C' } else { b'A' };
+        // an MNV over the SNV's base and the next (Row::new takes a 0-based position, row(..) a
+        // 1-based one)
+        let mnv = Row::new(300, &c[300..302], &[b'G', if c[301] == b'A' { b'C' } else { b'A' }]);
+        // a listed insertion of 30 bases after 0-based 390, 40 bases past the read's span: in its
+        // reach but past the window its band widens for, so every state runs the full step alone
+        let ins = Row::new(390, &c[390..391], &[&c[390..391], &random_seq(30, 0x5eed_7a05)[..]].concat());
+        let far = site(&c, &x, std::slice::from_ref(&ins), 100);
+        assert!(far.graph_read(&view(&c[250..350], &q30(100), 250)).full, "a listed insertion past the band: the read runs the full step alone");
+        let cases = [
+            Case { name: "the worked example: 100 bases spelling REF", site: snv(&c), read: view(&c[250..350], &q30(100), 250), breaks: Some(&[]) },
+            Case { name: "the same read spelling ALT", site: snv(&c), read: view(&h[250..350], &q30(100), 250), breaks: Some(&[]) },
+            Case { name: "a lead tie: the SNV at the read's first base", site: snv(&c), read: view(&c[300..400], &q30(100), 300), breaks: Some(&["a lead tie"]) },
+            Case { name: "a tail tie: the SNV at the read's last base", site: snv(&c), read: view(&h[201..301], &q30(100), 201), breaks: Some(&["a tail tie"]) },
+            Case { name: "a low-quality base at one end", site: snv(&c), read: view(&c[250..350], &lowered(0), 250), breaks: Some(&["masked bases outside the core"]) },
+            Case { name: "a read of one base", site: snv(&lone), read: view(&lone[300..301], &q30(1), 300), breaks: Some(&["the loser's paths", "a lead tie"]) },
+            Case { name: "the read twice in a repeat", site: snv(&repeat), read: view(&repeat[250..350], &q30(100), 250), breaks: Some(&["the winner's paths", "the loser's paths"]) },
+            Case { name: "the loser with two paths of one mismatch", site: snv(&near), read: view(&near[250..350], &q30(100), 250), breaks: Some(&["the loser's paths"]) },
+            Case { name: "placed 20 bases from its exact path", site: snv(&c), read: view(&c[250..350], &q30(100), 270), breaks: Some(&["off the narrow band"]) },
+            Case { name: "an other base at the SNV", site: snv(&c), read: view(&edited(50, b'C'), &q30(100), 250), breaks: Some(&["neither exact", "the other bases exact"]) },
+            Case { name: "a masked base at the SNV", site: snv(&c), read: view(&c[250..350], &lowered(50), 250), breaks: Some(&["REF and ALT exact", "the other bases exact"]) },
+            Case { name: "an N in the reference under the read", site: snv(&with(280, b'N')), read: view(&c[250..350], &q30(100), 250), breaks: None },
+            Case { name: "an R in the reference under the read, read as A", site: snv(&with(280, b'R')), read: view(&edited(30, b'A'), &q30(100), 250), breaks: Some(&["neither exact"]) },
+            Case { name: "a read of 300 confident bases", site: site(&c, &x, &[], 300), read: view(&c[150..450], &q30(300), 150), breaks: Some(&["a core over 256 bases"]) },
+            Case { name: "an MNV row", site: site(&c, &mnv, &[], 100), read: view(&c[250..350], &q30(100), 250), breaks: Some(&["not strict"]) },
+            Case { name: "a listed insertion past the band: the full step alone", site: far, read: view(&c[250..350], &q30(100), 250), breaks: Some(&[]) },
+        ];
+        for case in &cases {
+            let graphs = case.site.first_graphs();
+            // the conditions the read breaks, as V's fields show them, and those fields
+            let (broken, fields) = if case.site.v_strict(graphs) {
+                let gs = [&graphs[0].graph, &graphs[1].graph, &graphs[2].graph, &graphs[3].graph];
+                let mut v = graph::v_scan(gs, [graphs[1].share.kin, graphs[2].share.kin, graphs[3].share.kin], &case.site.graph_read(&case.read));
+                let scanned = v.why == 0;
+                let broken: Vec<&str> = [
+                    ("not scanned", matches!(v.why, 1 | 3 | 4)),
+                    ("a core over 256 bases", v.why == 2),
+                    ("masked bases outside the core", v.flank),
+                    ("REF and ALT exact", scanned && v.hit == [true, true]),
+                    ("neither exact", scanned && v.hit == [false, false]),
+                    ("the other bases exact", scanned && v.other),
+                    ("the winner's paths", v.deep && v.winner_paths != 1),
+                    ("the loser's paths", v.deep && v.loser_paths != 1),
+                    ("a lead tie", v.deep && v.lead),
+                    ("a tail tie", v.deep && v.tail),
+                    ("off the narrow band", v.winner_paths == 1 && !v.flank && !v.in_band),
+                ]
+                .into_iter()
+                .filter_map(|(what, broken)| broken.then_some(what))
+                .collect();
+                assert_eq!(broken.is_empty(), v.settles(), "{}: the conditions against V's own; {v:?}", case.name);
+                // the fields, the winner's path by its length only
+                let bases = std::mem::take(&mut v.path).len();
+                (broken, format!("{v:?}, the winner's path {bases} bases"))
+            } else {
+                (vec!["not strict"], "V not asked".to_string())
+            };
+            if let Some(breaks) = case.breaks {
+                assert_eq!(broken, breaks, "{}: the conditions the read breaks; {fields}", case.name);
+            }
+            // V on, then off; V_SETTLED read either side of the one call with V on
+            let (mut settles, mut calls) = (Vec::new(), Vec::new());
+            for ask_anchor in [false, true] {
+                let what = format!("{}, asking the anchor {ask_anchor}", case.name);
+                let before = graph::V_SETTLED.with(std::cell::Cell::get);
+                let on = judge(&case.site, &case.read, 20, ask_anchor);
+                let settled = graph::V_SETTLED.with(std::cell::Cell::get) > before;
+                graph::V_OFF.with(|c| c.set(true));
+                let off = judge(&case.site, &case.read, 20, ask_anchor);
+                graph::V_OFF.with(|c| c.set(false));
+                if let Some(breaks) = case.breaks {
+                    assert_eq!(settled, breaks.is_empty(), "{what}: whether V settled; {fields}");
+                }
+                assert_v_verdicts(settled, &on, &off, &what);
+                settles.push(settled);
+                calls.push((on.call, off.call));
+            }
+            // The read's scoring with V on and off, outside the calls V_SETTLED is read around. Whether
+            // V settled it is the first judge call's: each call scores the read afresh, alike.
+            let gr = case.site.graph_read(&case.read);
+            let scored = |off: bool| {
+                graph::V_OFF.with(|c| c.set(off));
+                let s = graph::with_workspaces(case.site.graphs.len(), |wss| score_states(&case.site, &gr, wss));
+                graph::V_OFF.with(|c| c.set(false));
+                v_compared(&s)
+            };
+            let ((kept_on, rest_on), (kept_off, rest_off)) = (scored(false), scored(true));
+            assert_eq!(kept_on, kept_off, "{}: REF's and ALT's best, and states 0 and 1's paths and steps", case.name);
+            if !settles[0] {
+                assert_eq!(rest_on, rest_off, "{}: OTHER's best, the other states' paths and steps, the bands and the bytes", case.name);
+            }
+            eprintln!("{}: V settled {settles:?}; breaks {broken:?}; calls with V and without {calls:?}; REF's and ALT's values alike, the rest alike {}; {fields}", case.name, rest_on == rest_off);
+        }
     }
 }
