@@ -2,7 +2,7 @@
 
 Status: measured 2026-12-19 (§6); D1 (a) and D2 (a) decided 2026-12-19; D3 decided 2026-12-20 (the profile
 pf123, measured 2026-12-20, §7); D4 decided 2026-12-20 (a, size the rest first; §8); D5 decided 2026-12-20 (a, the counter build; measured 2026-12-20, pf124, §9); D6 decided
-2026-12-20 (a, D's plan first: `335-d.md`); D7 decided 2026-12-20 (a, count V; measured 2026-12-20, pf127, §11); D8 decided 2026-12-21 (a, V's scans made cheaper and counted again; measured 2026-12-21, pf128, §12; V's build plan `335-v.md`, 2026-12-21) · base develop 868c15eb (its engine is C1's
+2026-12-20 (a, D's plan first: `335-d.md`); D7 decided 2026-12-20 (a, count V; measured 2026-12-20, pf127, §11); D8 decided 2026-12-21 (a, V's scans made cheaper and counted again; measured 2026-12-21, pf128, §12; V's build plan `335-v.md`, 2026-12-21; V measured on HPC 2026-12-21, pf129, §13) · base develop 868c15eb (its engine is C1's
 commit 409d3ef8, build `o335c1`) · measurement only: no code change, no count change · memory `speed-floor` ·
 the batch it repeats: pf101 (`335-floor-pf101.md`)
 
@@ -475,3 +475,34 @@ per settled read.
 the readers as in §11 and the tests that hold its verdict to the programme's; then R1 and R3; then the ratio
 measured on x86. D1's skip in the step loop follows only if that ratio needs it (B1, decided 2026-12-21). The reads V leaves stay as in §11 (a base outside the core
 2.2% of the bucket, a tie from a lead or tail 2.1%, more than one winner path 1.2%).
+
+## 13. Result (pf129, 2026-12-21): V on HPC (Part A of `335-v.md`)
+
+pf129 is pf116's kind of run. It compares develop's engine (`o335c1`) with V (`o335v1`, commit 0e8c8d57) on
+pf111's 8 DNA cells. Each task runs the rules path, then the judge. There are 4 repeats with the order turned
+round, on 4 CPUs, `--exclusive`. In all, 128 runs, 0 failures. Every MAF is the same: 32 pairs on each path,
+0 rows differing. The bar is met.
+
+**The judge's own CPU** (the judge run less the rules run in the same task), V over develop:
+
+| Cell | Judge's own CPU | Whole judge run CPU |
+|:--|--:|--:|
+| IMPACT 1,000 × 1 | 0.665 | 0.796 |
+| IMPACT 5,000 × 1 | 0.606 | 0.705 |
+| IMPACT 20,000 × 1 | 0.611 | 0.666 |
+| IMPACT 5,000 × 10 | 0.634 | 0.733 |
+| ACCESS 1,000 × 1 | 0.653 | 0.766 |
+| ACCESS 5,000 × 1 | 0.629 | 0.693 |
+| **ACCESS 20,000 × 1** | 0.622 | **0.650** |
+| ACCESS 5,000 × 9 | 0.633 | 0.689 |
+| All cells | **0.627** (a cut of 37.3%) | |
+
+The judge's own CPU is lower in 8 of 8 cells. The floor cell's whole judge run is 0.650 of develop's. The plan
+expected 0.63 to 0.65 (`335-v-tasks.md`, Task 6), so the result is at the top of that range.
+
+**The rules path:** the sum of the cells' medians is 1.002 of develop's. No cell of 5 s or more is above 1.03.
+Peak memory is at most 1.155 of develop's (the limit is 2).
+
+**Not measured yet:** the local solo timing on every arm (RNA and production-like arms included), and the
+ratio against the C++ tool on x86 with V (the next step is R1 and R3, `335-v.md` §5, then pf121's ratio again).
+

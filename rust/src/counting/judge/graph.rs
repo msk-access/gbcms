@@ -3569,8 +3569,8 @@ pub(crate) mod tests {
             return;
         }
         tally.scanned += 1;
-        for k in 0..2 {
-            let full = reach_score(&ShortReads, &gr, gs[k]);
+        for (k, &g) in gs.iter().enumerate().take(2) {
+            let full = reach_score(&ShortReads, &gr, g);
             assert_eq!(v.hit[k], full == 0, "case {case}: state {k}'s lane against its full programme ({full})");
         }
         if !v.other {

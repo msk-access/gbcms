@@ -78,7 +78,7 @@ words; cargo tests; pytest through the maturin build.
 - Consumes from `graph`: `bands`, `GraphBand::reading`, `Kin::{first, bands_alike}`, `Graph::{len, preds,
   in_reach, range, segment_of, reach_of}`, `GraphPath`, `PathSteps`, `Step::At`.
 
-- [ ] **Step 1: Write the failing oracle test** `v_the_scan_rebuilds_the_programmes_paths_wherever_it_settles`,
+- [x] **Step 1: Write the failing oracle test** `v_the_scan_rebuilds_the_programmes_paths_wherever_it_settles`,
   ported from d5t v8's test of that name (graph.rs:4411), with the asserts on `v.settles()` added. Its draws:
   - d5t's draws (graphs of up to 90 bases and 7 rows, reads of up to 60 bases, shifts of −4 to 4);
   - long draws, a third of the cases: graphs of 300 to 400 bases, reads of 65 to 256 bases (cores of 2, 3
@@ -96,23 +96,23 @@ words; cargo tests; pytest through the maturin build.
     cases with `in_band` false.
 
   d5t's tests at graph.rs:4474, 4501 and 4529 are not ported: they test D1's own scans (Part B).
-- [ ] **Step 2: Write the failing band test** `v_each_later_band_holds_the_narrow_bands_rows` (V2). For 20,000
+- [x] **Step 2: Write the failing band test** `v_each_later_band_holds_the_narrow_bands_rows` (V2). For 20,000
   random graphs and reads, with `(trim, halves) = bands(g, read)`: at each read base, the rows of
   `GraphBand::reading(g, read, Some(halves[0]), trim)` lie within those of `GraphBand::reading(g, read,
   Some(halves[1]), trim)`, and those lie within the rows of `GraphBand::reading(g, read, None, trim)`.
-- [ ] **Step 3: Write the failing reuse test** `v_reused_buffer_gives_a_fresh_scan` (Review Focus 1): scan a
+- [x] **Step 3: Write the failing reuse test** `v_reused_buffer_gives_a_fresh_scan` (Review Focus 1): scan a
   read of 200 bases, then one of 40, on one thread. The second scan's fields equal those of the 40-base read
   scanned on a new thread (`std::thread::spawn`).
-- [ ] **Step 4: Run them to see them fail.** Run: `cd rust && cargo test --release v_ -- --nocapture`.
+- [x] **Step 4: Run them to see them fail.** Run: `cd rust && cargo test --release v_ -- --nocapture`.
   Expected: compile errors (no `v_scan`, `v_derive`, `VScan`).
-- [ ] **Step 5: Port the scan into `scan.rs`.** From d5t v8: `VScan`, `v_scan`, `reach_bounds`, `v_lane`,
+- [x] **Step 5: Port the scan into `scan.rs`.** From d5t v8: `VScan`, `v_scan`, `reach_bounds`, `v_lane`,
   `v_lean`, `v_back`, `v_step`, `v_bit`, `v_derive`, `V_BUF`, `V_LANES`; under `#[cfg(test)]`, `v_scan_ref`,
   `v_w_ref`, `v_back_ref` and `d5_same_shape` (as `same_shape`). Replace d5t's `D5_CODE` and its read masks
   with the base rule above, in the lean scan and the reference scan both (each was written from the same
   wrong rule, so they agreed with each other). Drop the `clock` parameter and every timer. Keep each comment
   that gives a reason.
-- [ ] **Step 6: Run the tests.** Run: `cd rust && cargo test --release v_ -- --nocapture`. Expected: all passed.
-- [ ] **Step 7: Run the module map tests.** From the worktree root: `~/test/gbcms/harness/plan670/wt/venv/bin/python
+- [x] **Step 6: Run the tests.** Run: `cd rust && cargo test --release v_ -- --nocapture`. Expected: all passed.
+- [x] **Step 7: Run the module map tests.** From the worktree root: `~/test/gbcms/harness/plan670/wt/venv/bin/python
   -m pytest tests/test_agent_harness_contract.py -q`. Expected: all passed.
 
 ### Task 2: V in the first scoring, the same with V off and on
@@ -150,7 +150,7 @@ words; cargo tests; pytest through the maturin build.
     `own_gap` after the build (`mod.rs:1477`), and a check per scoring needs no new field. Change both lines of
     `335-v.md` to match.
 
-- [ ] **Step 1: Write the failing test** `v_changes_no_call_and_no_value_a_call_reads` in `decide.rs`'s
+- [x] **Step 1: Write the failing test** `v_changes_no_call_and_no_value_a_call_reads` in `decide.rs`'s
   `mod tests`, on the pattern of `the_certificate_changes_no_score_band_path_step_or_call` (line 2420): the
   same random sites (`need_case`, `built`), seed `0x5eed_7a01`, 200 cases, once with `V_OFF` false and once
   true. Per read, record whether V settled (from `V_SETTLED` around one `score_states` call in the V-on run)
@@ -161,11 +161,11 @@ words; cargo tests; pytest through the maturin build.
   - `score_states`' `best` for the REF and ALT classes, and states 0 and 1's `rows`, `copies`, `reach`, `steps`;
   - where V did not settle, also OTHER's `best`, states 2 and 3's values, `halves` and `heap_bytes()`.
   - Assert every pair equal, `V_SETTLED > 500` with V on, and 0 with it off.
-- [ ] **Step 2: Run it to see it fail.** Run: `cd rust && cargo test --release v_changes_no_call -- --nocapture`.
+- [x] **Step 2: Run it to see it fail.** Run: `cd rust && cargo test --release v_changes_no_call -- --nocapture`.
   Expected: compile error (no `V_OFF`).
-- [ ] **Step 3: Implement `Site::v_strict`, the switches, `score_first`, and the call in `score_states`.**
-- [ ] **Step 4: Run it.** Expected: 1 passed.
-- [ ] **Step 5: Run every Rust test.** Run: `cd rust && cargo test --release > <log> 2>&1; echo rc=$?`, then read
+- [x] **Step 3: Implement `Site::v_strict`, the switches, `score_first`, and the call in `score_states`.**
+- [x] **Step 4: Run it.** Expected: 1 passed.
+- [x] **Step 5: Run every Rust test.** Run: `cd rust && cargo test --release > <log> 2>&1; echo rc=$?`, then read
   the result lines. Expected: rc 0. Four existing tests count work that V now skips, and are watched:
   `written > 1_000_000` (`decide.rs:2377`); `a_state_no_call_is_examined_on_needs_no_path`, `states > 500`
   (`decide.rs:2416`; it also compares whole verdicts across its modes, which agree, as V runs in each);
@@ -182,7 +182,7 @@ words; cargo tests; pytest through the maturin build.
 **Interfaces:**
 - Consumes: Task 2's `V_OFF`, `V_SETTLED`, `score_states`, `judge`.
 
-- [ ] **Step 1: Write the test** `v_settles_only_where_its_conditions_hold`: a table of cases. Each case builds
+- [x] **Step 1: Write the test** `v_settles_only_where_its_conditions_hold`: a table of cases. Each case builds
   a site and one read, and asserts (a) whether V settles (`V_SETTLED` read before and after one `judge` call
   only, since `judge` runs `score_states` itself), and (b) that the verdict and the values of Task 2's
   compare equal those with V off, as Task 2 leaves them out.
@@ -208,28 +208,32 @@ words; cargo tests; pytest through the maturin build.
   A read held to copies is not a case: an SNV site never lays its graphs by copy (copies come only from a long
   insertion's mirror, `haplotypes.rs:3268-3288`), so `score_first`'s `lies_in` check is a guard no site here
   reaches. Where a case reaches counts, assert the four invariants (Global Constraints).
-- [ ] **Step 2: Run it.** Run: `cd rust && cargo test --release v_settles_only -- --nocapture`. Expected: 1
+- [x] **Step 2: Run it.** Run: `cd rust && cargo test --release v_settles_only -- --nocapture`. Expected: 1
   passed. A case whose settle differs from the table is checked against the proof before the table changes.
 
 ### Task 4: The gate, the review, the commit
 
-- [ ] **Step 1: The whole `qa-check` gate** (the skill), each exit code read in a step of its own: ruff, CI's
+- [x] **Step 1: The whole `qa-check` gate** (the skill), each exit code read in a step of its own: ruff, CI's
   black, mypy, clippy (`-D warnings`, after `rustup update stable`), cargo test, `cargo test --release
   judge::graph` (as CI's release step runs it: the oracle's long draws run only in optimised builds), the
   maturin build with the freshness check, pytest. Expected: every rc 0; cargo test 649 plus the new tests;
   pytest 3,678 passed.
-- [ ] **Step 2: The 18-arm gate** (`~/test/gbcms/harness/plan670/batch680/gate335.py`) against `src_c1`: freeze
+- [x] **Step 2: The 18-arm gate** (`~/test/gbcms/harness/plan670/batch680/gate335.py`) against `src_c1`: freeze
   this tree as `src_v1` (`git archive` of the commit to be, its own venv, warmed), then every field of every
   arm, both bin-geometry checks, and the whole `--verbose` logs. Expected: 0 differences.
-- [ ] **Step 3: Review.** The `code-review` skill at `high` on the branch diff; then one new reviewer
+- [x] **Step 3: Review.** The `code-review` skill at `high` on the branch diff; then one new reviewer
   (`ecc:rust-reviewer`, model Opus) given `335-v.md` §3 and the diff, asked to break each of V1 to V6 against
   the code. Fix or answer each finding; after any fix, Steps 1 and 2 run again.
-- [ ] **Step 4: Commit, on the operator's word.** Stage explicit paths: `335-v.md`, `335-v-tasks.md`,
+- [x] **Step 4: Commit, on the operator's word.** Stage explicit paths: `335-v.md`, `335-v-tasks.md`,
   `335-d.md`, `335-phase3.md`, `335-floor-pf121.md`, `420-cycle-order.md`, `CONTINUITY.md`, `scan.rs`,
   `graph.rs`, `decide.rs`, `haplotypes.rs`, `architecture.md`. Message:
   `perf(judge): settle a strict SNV read from exact scans before any state runs`.
+- After the final review (2026-12-21): a follow-up commit holds a test-only lint fix (clippy 1.99, in the oracle
+  helper) and the docs. The engine does not change, so Step 2 stands; Step 1 runs again on the follow-up tree.
 
 ### Task 5: Local timing on every arm (the 3% rule)
+
+Not run yet (2026-12-21). The Mac was loaded by other work (another session's tests and a virtual machine), so the solo timing waits for a quiet machine.
 
 - [ ] **Step 1:** Copy `plan670/perf/s3b/time_all.sh` to `plan670/perf/v1/time_all.sh`, with the builds `c1` and
   `v1`. It runs the judge path on its `QUICK` arms, the default path on its `RULES` arms (their SNV rows beside a
@@ -241,11 +245,11 @@ words; cargo tests; pytest through the maturin build.
 
 ### Task 6: HPC (pf116's kind) and the record
 
-- [ ] **Step 1:** Build `v1` on HPC from the staged tree (the kit's build job, pinned as for `o335c1`). Run the 8
+- [x] **Step 1:** Build `v1` on HPC from the staged tree (the kit's build job, pinned as for `o335c1`). Run the 8
   DNA cells with develop's build and V's in one task: the rules path, then the judge; 4 repeats, the order
   turned round; 4 CPUs, `--exclusive`. Compare the MAFs against `o335c1`. Each HPC command as
   `docs/harness/measurement-harness.md` gives it; ledger rows with real times.
-- [ ] **Step 2: Bar:** every MAF the same; no cell of 5 s or more above 1.03 on either path; peak memory at most
+- [x] **Step 2: Bar:** every MAF the same; no cell of 5 s or more above 1.03 on either path; peak memory at most
   2 times. Expected: the floor cell's judge about 0.63 to 0.65 of develop's.
 - [ ] **Step 3:** Write the result into `335-v.md` §9, `335-floor-pf121.md` and `CONTINUITY.md`; then R1
   (`335-v.md` §5).
