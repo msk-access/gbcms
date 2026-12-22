@@ -1,6 +1,6 @@
 ---
 name: qa-check
-description: "The pre-commit and pre-merge DEV gate: ruff, CI's black, mypy, clippy, cargo test, pytest (with the agent-skill checks), a staged-data-file guard, every exit code read. Use before every commit or merge. Developer QA, not genomic QC (see read-filters-qc)."
+description: "The pre-commit and pre-merge DEV gate: ruff, CI's black, mypy, clippy, cargo test (debug, then the judge's graph tests in release), pytest (with the agent-skill checks), a staged-data-file guard, every exit code read. Use before every commit or merge. Developer QA, not genomic QC (see read-filters-qc)."
 ---
 
 # qa-check
@@ -20,10 +20,16 @@ ruff check src/ tests/;                          echo "ruff rc=$?"
 uvx --from 'black>=26.5' black --check src/ tests/; echo "black rc=$?"   # CI's black, not the venv's
 mypy src/;                                       echo "mypy rc=$?"
 (cd rust && cargo clippy --all-targets -- -D warnings; echo "clippy rc=$?"; cargo test; echo "cargo test rc=$?")
+(cd rust && cargo test --release judge::graph; echo "cargo test release rc=$?")   # as CI's release step
 python -m pytest tests/ --no-header -q > /tmp/pytest.log 2>&1; echo "pytest rc=$?"; tail -3 /tmp/pytest.log
 git status && git diff --stat
 git diff --cached --name-only | grep -Ei '\.(parquet|bam|bai|cram|crai|tsv|csv|maf|dat|vcf|bcf|sam|bed|fastq|fq)(\.(gz|bgz))?$' | grep -v '^tests/testdata/'   # must be empty (the pre-commit hook enforces it)
 ```
+
+**The release graph tests run here too** (decided 2026-12-21). Some of the judge's graph tests run
+only in an optimised build: the scan oracle's long draws (reads of 65 to 256 bases, the production
+lengths) are ignored in a debug build, and the AVX2 fill is tested cell for cell only where the CPU
+has AVX2. CI runs them in its release step; with local-first work they run before each commit too.
 
 **Read every exit code; never gate on a pipe.** `pytest | tail && git commit` commits when
 pytest fails, because the pipeline's status is `tail`'s (it happened: a failing fixture was
@@ -45,7 +51,7 @@ a lint that failed CI under `-D warnings`). `ruff` and `mypy` have shown no skew
 
 Report on pass:
 ```
-✅ QA PASS — ruff clean · black formatted · mypy 0 · pytest pass · cargo test pass · clippy clean · tree clean
+✅ QA PASS — ruff clean · black formatted · mypy 0 · pytest pass · cargo test pass · release graph tests pass · clippy clean · tree clean
 ```
 
 (Exact test counts drift; assert "all pass," not a hardcoded number.)

@@ -18,7 +18,24 @@ instructions are not used; develop keeps the row loop. C1 (the copy check's book
 develop at 05a48d8d (2026-12-19, plan `335-c1.md` §7). #335's phase 2 options are all in develop since
 6d280102 (PR #463, S3c, the last). The floor after them is measured (pf101 and pf102; plan
 `docs/harness/plans/335-floor-pf101.md` §6): three cells are above 1.5, so D3 (the next step) is the
-operator's. The next steps are "Left" in "Now — #335" below; each needs the operator's word first. #333
+operator's. The next steps are "Left" in "Now — #335" below; each needs the operator's word first. The floor
+after phase 3 is measured (pf121 and pf122, 2026-12-19; plan `docs/harness/plans/335-floor-pf121.md` §6):
+phase 3's MAFs equal phase 2's; the judge over the C++ tool is 0.35 to 0.99 in 5 cells, 1.44 (IMPACT 20,000
+× 1) and 1.33 (ACCESS 5,000 × 9) under 1.5, and 2.37 above it (ACCESS 20,000 × 1); still not level with rows.
+Phase 3 cut the judge's own CPU to 0.701. D3 of that plan was decided 2026-12-20: profile first (pf123, §7).
+D (P3, fewer state runs) has a ceiling of about 32% of the judge's run on ACCESS 20,000 × 1 (about 1.62); 1.5
+needs 37%, so D alone does not reach it. D4 was decided 2026-12-20: size the rest first (§8). The rest (R1 one
+tag pass, R2 the respelling check's builds, R3 the allocator, R4 views once) has a ceiling of about 12%; D with
+R1 and R3 about 40% (1.42), so 1.5 needs nearly every ceiling. D5 was decided 2026-12-20: (a), one counter
+build (d5m, run pf124 on the 8 DNA cells; §9): D reaches about 27% (1.73), R2 under 0.5%; with R1 and R3 at
+their ceilings about 1.54, so the exact options do not reach 1.5 on this cell. D6 was decided 2026-12-20: (a), D's plan
+with an exact trigger first (`docs/harness/plans/335-d.md`), then R1 and R3, then the measured ratio to the
+operator. D's plan is written (2026-12-20): the trigger D1 (REF and ALT at 0 and −4, and one exact scan finds
+no placement in either other-base graph) with its proof; the counter builds `d5t` and `d5t6` ran on HPC
+(batches pf125 and pf126, the 8 DNA cells, every MAF the same): D1 is sound on every cell (0 violations, 0 verdicts
+changed), D's ceiling measured directly is 20.8% of the floor cell's judge time, D1 in the step loop keeps
+12.0% with the lean scan (about 13.9% with the scan held to the reach): a ratio of about 2.04, about 1.84 with
+R1 and R3 at their ceilings (`335-d.md` §7). D7 decided 2026-12-20, (a): 1.5 stays the bar on that cell (`335-floor-pf121.md` §10: the ratio climbs with rows because the judge's cost per row is steady and the C++ tool's falls; a larger exact class V, the verdict from scans, is counted next: its reader table, the scans' cost, the share settled, before D1 or V is built). V counted 2026-12-20 (pf127, `335-floor-pf121.md` §11): sound on every cell, settles 94.5% of bucket (0, −4), 48.7% of the base on that cell, but its scans as built cost 35.7%, so it nets 13.8% with D1, no more than D1 alone; 1.5 needs the scans at 19.8 µs per strict scoring (now 33.5). D8 decided 2026-12-21, (a): V's scans made lean in the harness tree and counted again (pf128, `335-floor-pf121.md` §12): 10.3 µs per strict scoring, the same verdicts on every cell, V with D1 nets 38.9% on that cell (a ratio of about 1.45, about 1.25 with R1 and R3 at their ceilings, projected); next, V's build plan (D1 as its first part), then R1 and R3, then the ratio measured. V's build plan is written (2026-12-21, `docs/harness/plans/335-v.md`): Part A V before any state runs (proof V1 to V6 on D1's L1 to L5, the readers, the tests ported from d5t v8), with the 18-arm gate, solo timing on every local arm (RNA and production-like included) and pf116's HPC timing; then R1, R3 and pf121's ratio; Part B (D1's skip in the step loop) only if that ratio needs it (B1, decided 2026-12-21 after a review of the goal). The review: from the judge's whole CPU the floor cell projects to about 1.47 to 1.53 with V, so R1 and R3 are needed for a margin; the level limit stays unmet by any exact option known and goes to the operator with V's measured table. Part A's task plan: `docs/harness/plans/335-v-tasks.md` (2026-12-21; branch `feature/335-v` from develop 868c15eb, baseline clippy 0, cargo test 649, pytest 3,678). **Part A (V) is committed on `feature/335-v` (0e8c8d57, 2026-12-21; not pushed).** Its gates and HPC timing passed (pf129, `335-floor-pf121.md` §13): the 18-arm gate has 0 differences, every HPC MAF is the same, and the judge's own CPU is 0.627 of develop's (the floor cell's whole judge run 0.650). The local solo timing on every arm meets its bar (0 arms of 5 s or more over 1.03 in CPU; every MAF the same; `335-floor-pf121.md` §13). Follow-ups on the branch: the clippy 1.99 test fix and the results (6892979a); the release graph tests in the qa-check gate (90b0b6e7); the certificate, gate and shift-rule tests take each verdict with V on and with V off (decided 2026-12-21). Next: the push and the PR, on the operator's word (CI's docker-compare judge run); then R1 (`335-v.md` §5). #333
 (the RNA judge) resumes from `docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes
 are in the archive.
 

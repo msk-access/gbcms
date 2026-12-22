@@ -25,6 +25,9 @@ use super::score::{self, BAND_SLACK, COPY_K, GAP_EXTEND, GAP_OPEN, WILD};
 
 mod cert;
 mod gaps;
+mod scan;
+
+pub(crate) use scan::{free_scan, scan_bytes, v_derive, v_scan};
 
 /// The costs a read is scored with: what a read base costs against a graph base, what a
 /// read base left over at an end of the alignment costs, and a gap's opening and
@@ -2243,6 +2246,10 @@ thread_local! {
     /// decided (off: it stops there), and the calls it stopped early.
     pub(crate) static EARLY_STOP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static EARLY_STOPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: V off (every read's first scoring by the programmes, [`v_scan`]), and the
+    /// first scorings V settled.
+    pub(crate) static V_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static V_SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static KIN_LOWERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CHAIN_TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CHAIN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2302,6 +2309,30 @@ pub(crate) fn cert_off<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     CERT_OFF.with(|c| c.set(false));
     out
+}
+
+/// Tests only: `f` run with V on, then with V off ([`V_OFF`]), told which; V is on again after.
+/// V settles some reads before any programme runs, so a test run both ways holds for the
+/// verdicts V settles and for the programmes' verdicts on those reads too. Gives the first
+/// scorings V settled in the run with V on (added to [`V_SETTLED`] as well); the run with V off
+/// settles none.
+#[cfg(test)]
+pub(crate) fn v_on_and_off(mut f: impl FnMut(bool)) -> usize {
+    let before = V_SETTLED.with(|c| c.replace(0));
+    let mut settled = 0;
+    for off in [false, true] {
+        V_OFF.with(|c| c.set(off));
+        f(off);
+        V_OFF.with(|c| c.set(false));
+        let n = V_SETTLED.with(|c| c.replace(0));
+        if off {
+            assert_eq!(n, 0, "{n} first scorings settled by V with V off");
+        } else {
+            settled = n;
+        }
+    }
+    V_SETTLED.with(|c| c.set(before + settled));
+    settled
 }
 
 /// Whether the certificate ([`cert`]) stands in for the programme of `g` under `m`.
@@ -3390,6 +3421,350 @@ pub(crate) mod tests {
         let full = GraphBand::new(g, &read.rp, None, trim);
         let r = run_reference::<ShortReads, false, true>(&ShortReads, read.seq, g, &full, &mut ws);
         (r.score, None, traceback_reference(g, &full, &ws, r))
+    }
+
+    /// Graph bytes other than A, C, G, T and N: IUPAC codes and lowercase bases. Each matches only
+    /// itself and a read's N ([`score::substitution_cost`]).
+    const ODD_BASES: &[u8] = b"RYMKSWBDHVacgtn";
+
+    /// A long draw's graph ([`random_graph_of`]): a reference of 300 to 400 bases.
+    fn long_graph(st: &mut u64) -> Graph {
+        loop {
+            let g = random_graph_of(st, 400, 16);
+            if g.segments.iter().any(|s| s.span.1 >= 300) {
+                return g;
+            }
+        }
+    }
+
+    /// A long draw's read over `g`: 65 to 256 of a path's bases (cores of 2 to 4 words), over base
+    /// `through` where the path passes it, its aligned positions shifted by up to 40, so its path may
+    /// lie off its narrow band. Its bases mutated as [`random_read_of`] mutates them; or, where
+    /// `exact`, copied with no edit: a base of [`ODD_BASES`] as N, the only read base that matches it.
+    fn long_read(g: &Graph, st: &mut u64, through: usize, exact: bool) -> (Vec<u8>, Vec<i64>) {
+        let starts: Vec<usize> = (0..g.len()).filter(|&v| g.preds(v).is_empty()).collect();
+        let mut v = starts[roll(st, starts.len() as u64) as usize];
+        let mut path: Vec<usize> = Vec::new();
+        loop {
+            path.push(v);
+            let next = g.succs(v);
+            if next.is_empty() {
+                break;
+            }
+            v = next[roll(st, next.len() as u64) as usize] as usize;
+        }
+        let take = (65 + roll(st, 192) as usize).min(path.len());
+        // a read over the SNV tells REF from ALT, so V can settle it
+        let (a, b) = match path.iter().position(|&u| u == through) {
+            Some(i) => ((i + 1).saturating_sub(take), i.min(path.len() - take)),
+            None => (0, path.len() - take),
+        };
+        let from = a + roll(st, (b - a + 1) as u64) as usize;
+        let shift = roll(st, 81) as i64 - 40;
+        let (mut seq, mut rp): (Vec<u8>, Vec<i64>) = (Vec::new(), Vec::new());
+        for &v in &path[from..from + take] {
+            let b = g.bases[v];
+            let copy = if b == WILD {
+                b"ACGT"[roll(st, 4) as usize]
+            } else if ODD_BASES.contains(&b) {
+                WILD
+            } else {
+                b
+            };
+            let at = g.coord[v] + shift;
+            match if exact { 30 } else { roll(st, 30) } {
+                0 => {}
+                1 => {
+                    seq.extend([b"ACGT"[roll(st, 4) as usize], copy]);
+                    rp.extend([at, at]);
+                }
+                2 | 3 => {
+                    seq.push(b"ACGT"[roll(st, 4) as usize]);
+                    rp.push(at);
+                }
+                4 => {
+                    seq.push(WILD);
+                    rp.push(at);
+                }
+                _ => {
+                    seq.push(copy);
+                    rp.push(at);
+                }
+            }
+        }
+        if !exact && roll(st, 5) == 0 {
+            for _ in 0..1 + roll(st, 8) {
+                seq.push(b"ACGT"[roll(st, 4) as usize]);
+                rp.push(rp.last().copied().unwrap_or(0) + 1);
+            }
+        }
+        if seq.is_empty() {
+            seq.push(b'A');
+            rp.push(0);
+        }
+        let mut last = i64::MIN;
+        for p in rp.iter_mut() {
+            last = last.max(*p);
+            *p = last;
+        }
+        (seq, rp)
+    }
+
+    /// What the scan's oracle counted over its cases ([`v_case`]).
+    #[derive(Debug, Default)]
+    struct VTally {
+        /// Cases scanned (`why` 0).
+        scanned: usize,
+        /// Settled cases per word count of the core (1 to 4).
+        settled: [usize; 5],
+        /// Cases whose one exact path lies off the narrow band.
+        off_band: usize,
+        /// Settled cases whose read runs the full step alone ([`GraphRead::full`]).
+        full: usize,
+        /// Settled cases whose read holds an N.
+        with_n: usize,
+        /// Settled cases whose winner's path crosses a graph byte of [`ODD_BASES`].
+        odd_path: usize,
+    }
+
+    /// One case of the scan's oracle: a random plain SNV site and a read over it, then V against the
+    /// programme. Its lean scan against its reference scan, field by field; each lane against the full
+    /// programme's score; and wherever V settles, the winner's and the loser's scores, paths and steps
+    /// against the programme's. A short case: a graph of up to 90 bases, a read of up to 60 path bases.
+    /// A long case: a graph of 300 to 400 bases, a read of 65 to 256 bases over the SNV placed up to 40
+    /// bases off its path, half of them exact copies. Every second case's read runs the full step alone
+    /// ([`GraphRead::full`]), as under a long listed insertion past its band: there the programme decides
+    /// no band, and V must still give its scores, paths and steps.
+    fn v_case(st: &mut u64, case: u64, long: bool, wss: &mut [Workspace], tally: &mut VTally) {
+        let clean = if long { long_graph(st) } else { random_graph(st) };
+        // about 1 base in 40 an IUPAC code or a lowercase base; the SNV's base is none of them
+        let mut g = clean.clone();
+        for b in g.bases.iter_mut() {
+            if roll(st, 40) == 0 {
+                *b = ODD_BASES[roll(st, ODD_BASES.len() as u64) as usize];
+            }
+        }
+        let sites: Vec<usize> = (0..g.len()).filter(|&v| g.segment_of(v).row.is_none() && matches!(g.bases[v], b'A' | b'C' | b'G' | b'T')).collect();
+        if sites.is_empty() {
+            return;
+        }
+        let s = sites[roll(st, sites.len() as u64) as usize];
+        let others: Vec<u8> = b"ACGT".iter().copied().filter(|&b| b != g.bases[s]).collect();
+        let alt = others[roll(st, 3) as usize];
+        let rest: Vec<u8> = others.iter().copied().filter(|&b| b != alt).collect();
+        let with = |h: &Graph, b: u8| {
+            let mut h = h.clone();
+            h.bases[s] = b;
+            h
+        };
+        let four = [g.clone(), with(&g, alt), with(&g, rest[0]), with(&g, rest[1])];
+        let gs: [&Graph; 4] = [&four[0], &four[1], &four[2], &four[3]];
+        // The read spells REF or ALT. It is drawn from the graph without the odd bases, so it holds
+        // an A, C, G or T where the graph holds one of them (a mismatch); an exact long read is drawn
+        // from the graph itself.
+        let src = gs[roll(st, 2) as usize];
+        let (mut read, rp) = if long && roll(st, 2) == 0 {
+            long_read(src, st, s, true)
+        } else if long {
+            long_read(&with(&clean, src.bases[s]), st, s, false)
+        } else if roll(st, 3) == 0 {
+            random_read_of(&with(&clean, src.bases[s]), st, 30)
+        } else {
+            random_read(&with(&clean, src.bases[s]), st)
+        };
+        // about 1 read in 50 with a byte other than A, C, G, T and N in its core
+        let odd_read = roll(st, 50) == 0 && read.iter().any(|&c| c != WILD);
+        if odd_read {
+            let a = read.iter().position(|&c| c != WILD).unwrap_or(0);
+            let b = read.iter().rposition(|&c| c != WILD).unwrap_or(a);
+            read[a + roll(st, (b - a + 1) as u64) as usize] = b"RY="[roll(st, 3) as usize];
+        }
+        let (lo, hi) = (rp[0], *rp.last().unwrap());
+        let free_shift = if long { roll(st, 9) as i64 } else { 0 };
+        // by the case's number, not a draw: the draws, so the cases, stay as they were
+        let full = case % 2 == 1;
+        let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift, full, long: true, lies_in: None };
+        let shares = links(&gs);
+        let v = v_scan(gs, [shares[1].kin, shares[2].kin, shares[3].kin], &gr);
+        assert_eq!(v, scan::v_scan_ref(gs, &gr), "case {case}: the lean scan against the reference scan");
+        // such a byte matches only itself and a graph N, which no mask of the scan says
+        assert!(!odd_read || v.why != 0, "case {case}: a read holding a byte other than A, C, G, T and N was scanned: {}", String::from_utf8_lossy(&read));
+        if v.why != 0 {
+            return;
+        }
+        tally.scanned += 1;
+        for (k, &g) in gs.iter().enumerate().take(2) {
+            let full = reach_score(&ShortReads, &gr, g);
+            assert_eq!(v.hit[k], full == 0, "case {case}: state {k}'s lane against its full programme ({full})");
+        }
+        if !v.other {
+            let other = reach_score(&ShortReads, &gr, gs[2]).max(reach_score(&ShortReads, &gr, gs[3]));
+            assert!(other <= -4, "case {case}: no exact path in the other bases' lane, yet {other}");
+        }
+        if v.settles() {
+            let d = decided_over(&ShortReads, &gr, &(&gs[..], &shares[..]), wss);
+            let (w, l) = (v.winner(), 1 - v.winner());
+            assert_eq!((d[w].0, d[l].0), (0, -4), "case {case}: the winner's and the loser's decided scores");
+            for (k, score) in [(w, 0), (l, -4)] {
+                let (p, steps) = kept_path_steps(&ShortReads, &gr, gs[k], d[k].1, &wss[k]);
+                let (dp, ds) = v_derive(gs[k], &v.path, score);
+                assert_eq!((p.score, &p.rows, p.copy, p.reach), (dp.score, &dp.rows, dp.copy, dp.reach), "case {case}: state {k}'s path");
+                assert_eq!(steps.as_ref(), Some(&ds), "case {case}: state {k}'s steps; read {}; path {:?}", String::from_utf8_lossy(&read), v.path);
+            }
+            tally.settled[v.path.len().div_ceil(64)] += 1;
+            tally.full += usize::from(full);
+            tally.with_n += usize::from(read.contains(&WILD));
+            tally.odd_path += usize::from(v.path.iter().any(|&u| ODD_BASES.contains(&gs[w].bases[u as usize])));
+        }
+        if v.deep && v.winner_paths == 1 && !v.flank && !v.in_band {
+            tally.off_band += 1;
+        }
+    }
+
+    #[test]
+    fn v_the_scan_rebuilds_the_programmes_paths_wherever_it_settles() {
+        // V against the programme on short draws ([`v_case`]), in every build. The long draws have a
+        // test of their own.
+        let mut st = 0x5eed_7777_0000_0001u64;
+        let mut wss: Vec<Workspace> = (0..4).map(|_| Workspace::default()).collect();
+        let mut tally = VTally::default();
+        for case in 0..60000u64 {
+            v_case(&mut st, case, false, &mut wss, &mut tally);
+        }
+        eprintln!("short draws: {tally:?}");
+        assert!(tally.settled[1] > 300 && tally.full > 300, "{tally:?}: too few settled cases with a core of one word, or run by the full step alone, to test");
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "long draws: optimised builds only; CI runs them in its release step")]
+    fn v_the_scan_rebuilds_the_programmes_paths_on_long_reads() {
+        // V against the programme on long draws ([`v_case`]): cores of 2 to 4 words, paths off the
+        // narrow band, reads holding an N, and paths over an odd graph byte. A long case costs about
+        // 22 ms in a debug build (0.5 ms in an optimised one), so these run only where the build is
+        // optimised.
+        let mut st = 0x5eed_7777_0000_0004u64;
+        let mut wss: Vec<Workspace> = (0..4).map(|_| Workspace::default()).collect();
+        let mut tally = VTally::default();
+        for case in 0..30000u64 {
+            v_case(&mut st, case, true, &mut wss, &mut tally);
+        }
+        eprintln!("long draws: {tally:?}");
+        assert!(tally.settled[2..].iter().all(|&n| n > 300) && tally.off_band > 300, "{tally:?}: too few settled cases with a core of 2, 3 or 4 words, or paths off the band, to test");
+        assert!(tally.full > 300 && tally.with_n > 300 && tally.odd_path > 300, "{tally:?}: too few settled cases run by the full step alone, with an N in the read, or over an odd graph byte, to test");
+    }
+
+    #[test]
+    fn v_each_later_band_holds_the_narrow_bands_rows() {
+        // V settles a read only where the winner's one exact path lies in its narrow band. Its
+        // score 0 then holds at whichever step it stands, as each later step's band holds the
+        // narrow band's rows at each read base: the wider band, then the full programme.
+        let mut st = 0x5eed_7777_0000_0002u64;
+        let mut held = 0usize;
+        for case in 0..20000u64 {
+            let g = random_graph(&mut st);
+            let (read, rp) = if roll(&mut st, 3) == 0 { random_read_of(&g, &mut st, 30) } else { random_read(&g, &mut st) };
+            let (lo, hi) = (rp[0], *rp.last().unwrap());
+            let gr = GraphRead { seq: &read, rp: rp.clone(), span: (lo, hi + 1), free_shift: 0, full: false, long: true, lies_in: None };
+            let (trim, halves) = bands(&g, &gr);
+            let [narrow, wide, full] = [Some(halves[0]), Some(halves[1]), None].map(|half| GraphBand::reading(&g, &gr, half, trim));
+            for i in 1..=read.len() as u32 {
+                for v in 0..g.len() {
+                    let (a, b, c) = (narrow.holds(v, i), wide.holds(v, i), full.holds(v, i));
+                    assert!((!a || b) && (!b || c), "case {case}: read base {i} on graph base {v}: narrow {a}, wider {b}, full {c}");
+                    held += usize::from(a);
+                }
+            }
+        }
+        assert!(held > 1_000_000, "{held} rows held by the narrow bands: too few to test");
+    }
+
+    #[test]
+    fn v_reused_buffer_gives_a_fresh_scan() {
+        // V's lanes live in a buffer kept per thread, reused by each read. A short read scanned
+        // after a long one finds none of the long one's bits: its verdict is a new thread's.
+        fn scan(four: &[Graph; 4], seq: &[u8], at: i64) -> scan::VScan {
+            let gs: [&Graph; 4] = [&four[0], &four[1], &four[2], &four[3]];
+            let shares = links(&gs);
+            let rp: Vec<i64> = (at..at + seq.len() as i64).collect();
+            let gr = GraphRead { seq, rp, span: (at, at + seq.len() as i64), free_shift: 0, full: false, long: true, lies_in: None };
+            v_scan(gs, [shares[1].kin, shares[2].kin, shares[3].kin], &gr)
+        }
+        let mut st = 0x5eed_7777_0000_0003u64;
+        let reference: Vec<u8> = (0..400).map(|_| b"ACGT"[roll(&mut st, 4) as usize]).collect();
+        let mut b = GraphBuilder::default();
+        b.segment(None, (0, 400), reference.clone());
+        let g = b.finish();
+        // an SNV at 200: REF, ALT and the two other bases
+        let alt = if reference[200] == b'A' { b'G' } else { b'A' };
+        let rest: Vec<u8> = b"ACGT".iter().copied().filter(|&c| c != reference[200] && c != alt).collect();
+        let with = |c: u8| {
+            let mut h = g.clone();
+            h.bases[200] = c;
+            h
+        };
+        let four = [g.clone(), with(alt), with(rest[0]), with(rest[1])];
+        // the long read spells REF from 100 to 300, the short one ALT from 180 to 220
+        let long = scan(&four, &reference[100..300], 100);
+        assert!(long.settles() && long.winner() == 0, "the long read: {long:?}");
+        let mut short = reference[180..220].to_vec();
+        short[20] = alt;
+        let reused = scan(&four, &short, 180);
+        let fresh = std::thread::spawn(move || scan(&four, &short, 180)).join().expect("the scan on a new thread");
+        assert!(fresh.settles() && fresh.winner() == 1, "the short read: {fresh:?}");
+        assert_eq!(reused, fresh, "the short read after the long one, against a new thread's");
+    }
+
+    #[test]
+    fn v_does_not_settle_where_the_losers_one_path_is_not_the_winners() {
+        // V writes the loser's values from the winner's path P. At a site, REF's and ALT's graphs
+        // differ at the SNV alone, so the loser's one path with one mismatch is P. Here they also
+        // differ at a second base on P, and a one-base allele beside it holds the read's base in
+        // ALT's graph. ALT's one path with one mismatch then runs through that allele, not P: V
+        // does not settle, and the programme keeps that path for ALT, not P.
+        let mut st = 0x5eed_7777_0000_0005u64;
+        let reference: Vec<u8> = (0..400).map(|_| b"ACGT"[roll(&mut st, 4) as usize]).collect();
+        let other = |b: u8, not: u8| *b"ACGT".iter().find(|&&c| c != b && c != not).unwrap();
+        // the SNV at 200, its ALT and the two other bases; at 210 the read's base and another
+        let (snv, read_base) = (reference[200], reference[210]);
+        let alt = other(snv, snv);
+        let rest: Vec<u8> = b"ACGT".iter().copied().filter(|&c| c != snv && c != alt).collect();
+        let beside = other(read_base, read_base);
+        // one frame: the reference to 210, then the reference base at 210 and a one-base allele
+        // there (row 0), then the rest; `on` the base at 210 on the reference, `off` the allele's
+        let graph = |at_snv: u8, on: u8, off: u8| {
+            let mut head = reference[..210].to_vec();
+            head[200] = at_snv;
+            let mut b = GraphBuilder::default();
+            let s0 = b.segment(None, (0, 210), head);
+            let s1 = b.segment(None, (210, 211), vec![on]);
+            let s2 = b.segment(Some(0), (210, 211), vec![off]);
+            let s3 = b.segment(None, (211, 400), reference[211..].to_vec());
+            for (p, q) in [(s0, s1), (s0, s2), (s1, s3), (s2, s3)] {
+                b.edge(p, q);
+            }
+            b.finish()
+        };
+        // REF: the read's base on P (the reference's); ALT: the read's base on the allele only
+        let four = [graph(snv, read_base, beside), graph(alt, beside, read_base), graph(rest[0], read_base, beside), graph(rest[1], read_base, beside)];
+        let gs: [&Graph; 4] = [&four[0], &four[1], &four[2], &four[3]];
+        let shares = links(&gs);
+        assert!(shares[1..].iter().all(|s| s.kin.is_some_and(|k| k.root == 0)), "one frame, linked to REF");
+        // the read spells REF from 100 to 300, placed on its path
+        let read = reference[100..300].to_vec();
+        let gr = GraphRead { seq: &read, rp: (100..300).collect(), span: (100, 300), free_shift: 0, full: false, long: true, lies_in: None };
+        let v = v_scan(gs, [shares[1].kin, shares[2].kin, shares[3].kin], &gr);
+        assert_eq!(v, scan::v_scan_ref(gs, &gr), "the lean scan against the reference scan");
+        // every other condition holds: the loser's path alone turns the read away
+        assert!(v.why == 0 && v.deep && v.winner() == 0 && v.winner_paths == 1 && v.in_band && !v.lead && !v.tail && !v.flank, "{v:?}");
+        assert_eq!(v.loser_paths, 2, "the loser's one path with one mismatch is not P: {v:?}");
+        assert!(!v.settles(), "{v:?}");
+        // the programme: ALT scores -4 on the allele's path, not on P (two mismatches there)
+        let mut wss: Vec<Workspace> = (0..4).map(|_| Workspace::default()).collect();
+        let d = decided_over(&ShortReads, &gr, &(&gs[..], &shares[..]), &mut wss);
+        assert_eq!((d[0].0, d[1].0), (0, -4), "REF's and ALT's decided scores");
+        let (p, _) = kept_path_steps(&ShortReads, &gr, gs[1], d[1].1, &wss[1]);
+        let (dp, _) = v_derive(gs[1], &v.path, -4);
+        assert_eq!((&p.rows, &dp.rows), (&vec![0], &vec![]), "ALT's kept path takes the allele; P does not");
     }
 
     #[test]

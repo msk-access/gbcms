@@ -6,7 +6,8 @@ and the 45 open tickets on its path, read with every comment on 2026-11-12; `CON
 harness notes. Measured on 2026-11-12: the test suite under the judge (section 1.3) and the RJ-34
 bar's rows after #433 (section 1.2). Measured on 2026-11-13: the judge's speed at production
 sizes (the HPC batch pf73, section 1.4). Measured on 2026-12-13: the same after #335 phase 2 (pf101,
-section 1.4). Patient rows appear as counts and shapes only.
+section 1.4). Measured on 2026-12-19: the same after #335 phase 3 (pf121 and pf122, section 1.4). Patient rows
+appear as counts and shapes only.
 
 ## 1. Where 6.8.0 stands
 
@@ -66,7 +67,7 @@ piece of the read and ties ALT. It is a separate scorer question.
 | J1, tests under the judge (#332) | not started | 201 failures on develop 3be1765b (147 in the 6.7.0 round; that list is not kept, so the rise is not attributed). 103 are the judge refusing RNA. 98 are DNA tests in 22 files: the read-judgment spec cases 29, the masked-repeat contract 15, the long-deletion contract 10, the locus-alleles and complex-exact contracts 8 each. Neither binning-invariance failure breaks the invariant: one compares the rules path's routing, which a judge-only suite cannot do; the other is an RNA refusal. |
 | J2, RNA under the judge (#333) | not started; the judge refuses RNA | the tier has 33 RNA runs of 411 |
 | J3, acceptance (#334) | not started | the batch arms for `--min-baseq` 0, 10, 30 exist (batch680) |
-| J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73) and 2026-12-13 (pf101, after #335 phase 2), not met | pf101: met in 3 of 8 cells, at the line in 1, under 1.5 in 1, above 1.5 in 3 (the worst ACCESS 20,000 × 1, 3.25); not level; table in 1.4 |
+| J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73), 2026-12-13 (pf101, after #335 phase 2) and 2026-12-19 (pf121, after phase 3), not met | pf121: met in 4 of 8 cells, at the line in 1, under 1.5 in 2, above 1.5 in 1 (ACCESS 20,000 × 1, 2.37); not level; table in 1.4 |
 | J5, HPC gate (#336) | not started | |
 | J6, switch-over (#337) | not started | 14 TEMPORARY judge switches to remove; `--rescue-homopolymer` to remove (#261) |
 | Before #331 | #401 (a found allele's share), #405 (DP for off-anchor reads) | not started; batch680 holds their arms |
@@ -105,18 +106,19 @@ median wall time): on 2026-10-30 (pf71, develop fe34f443) and on 2026-11-13 (pf7
 3be1765b, build dv680). The rules path met the floor in all 8 cells both times (0.39 to 0.94 of
 the C++ time). The judge met it only at 1,000 rows:
 
-| Data | Rows × BAMs | Judge / C++, pf71 | Judge / C++, pf73 | **Judge / C++, pf101** | Rules / C++, pf73 | **Rules / C++, pf101** | C++ s | Rules s | Judge s | Judge less rules, s | C++ less rules, s | Cut needed in judge less rules |
-|:--|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| IMPACT | 1,000 × 1 | 0.75 | 0.76 | **0.42** | 0.42 | **0.15** | 14.6 | 6.1 | 11.1 | 5.0 | 8.5 | met |
-| IMPACT | 5,000 × 1 | 1.31 | 1.36 | **0.84** | 0.46 | **0.19** | 29.9 | 13.8 | 40.7 | 26.9 | 16.0 | 40% |
-| IMPACT | 20,000 × 1 | 2.84 | 2.98 | **2.02** | 0.55 | **0.23** | 46.1 | 25.3 | 137.5 | 112.2 | 20.8 | 81% |
-| IMPACT | 5,000 × 10 | 1.63 | 1.64 | **1.00** | 0.58 | **0.21** | 235.7 | 135.8 | 386.3 | 250.4 | 99.8 | 60% |
-| ACCESS | 1,000 × 1 | 0.82 | 0.80 | **0.47** | 0.39 | **0.14** | 21.2 | 8.3 | 17.0 | 8.7 | 12.9 | met |
-| ACCESS | 5,000 × 1 | 2.06 | 2.33 | **1.29** | 0.62 | **0.19** | 30.3 | 18.9 | 70.6 | 51.6 | 11.4 | 78% |
-| ACCESS | 20,000 × 1 | 5.15 | 5.27 | **3.25** | 0.94 | **0.20** | 46.2 | 43.2 | 243.2 | 200.0 | 3.0 | 98% |
-| ACCESS | 5,000 × 9 | 2.85 | 2.96 | **1.88** | 0.75 | **0.24** | 117.2 | 88.2 | 346.9 | 258.6 | 29.0 | 89% |
+| Data | Rows × BAMs | Judge / C++, pf71 | Judge / C++, pf73 | **Judge / C++, pf101** | **Judge / C++, pf121** | Rules / C++, pf73 | **Rules / C++, pf101** | **Rules / C++, pf121** | C++ s | Rules s | Judge s | Judge less rules, s | C++ less rules, s | Cut needed in judge less rules |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| IMPACT | 1,000 × 1 | 0.75 | 0.76 | **0.42** | **0.35** | 0.42 | **0.15** | **0.15** | 14.6 | 6.1 | 11.1 | 5.0 | 8.5 | met |
+| IMPACT | 5,000 × 1 | 1.31 | 1.36 | **0.84** | **0.63** | 0.46 | **0.19** | **0.18** | 29.9 | 13.8 | 40.7 | 26.9 | 16.0 | 40% |
+| IMPACT | 20,000 × 1 | 2.84 | 2.98 | **2.02** | **1.44** | 0.55 | **0.23** | **0.23** | 46.1 | 25.3 | 137.5 | 112.2 | 20.8 | 81% |
+| IMPACT | 5,000 × 10 | 1.63 | 1.64 | **1.00** | **0.73** | 0.58 | **0.21** | **0.21** | 235.7 | 135.8 | 386.3 | 250.4 | 99.8 | 60% |
+| ACCESS | 1,000 × 1 | 0.82 | 0.80 | **0.47** | **0.44** | 0.39 | **0.14** | **0.15** | 21.2 | 8.3 | 17.0 | 8.7 | 12.9 | met |
+| ACCESS | 5,000 × 1 | 2.06 | 2.33 | **1.29** | **0.99** | 0.62 | **0.19** | **0.19** | 30.3 | 18.9 | 70.6 | 51.6 | 11.4 | 78% |
+| ACCESS | 20,000 × 1 | 5.15 | 5.27 | **3.25** | **2.37** | 0.94 | **0.20** | **0.20** | 46.2 | 43.2 | 243.2 | 200.0 | 3.0 | 98% |
+| ACCESS | 5,000 × 9 | 2.85 | 2.96 | **1.88** | **1.33** | 0.75 | **0.24** | **0.23** | 117.2 | 88.2 | 346.9 | 258.6 | 29.0 | 89% |
 
-The seconds and the cuts are pf73's. pf101's seconds and cuts are in `335-floor-pf101.md` §6.
+The seconds and the cuts are pf73's. pf101's seconds and cuts are in `335-floor-pf101.md` §6, pf121's in
+`335-floor-pf121.md` §6.
 
 **After #335 phase 2 (pf101, 2026-12-13, develop 6d280102, build dv6d28; pf73's tasks, C++ and pf73's build
 on the same nodes; plan `335-floor-pf101.md`):** the rules path is at 0.14 to 0.24 of the C++ time. The
@@ -125,6 +127,15 @@ ACCESS 5,000 × 1 is under 1.5 (1.29). Three cells are above 1.5 and go to the o
 (2.02), ACCESS 20,000 × 1 (3.25) and ACCESS 5,000 × 9 (1.88); they need cuts of 29%, 57% and 23% in the
 judge's time beyond the rules path. The ratio still climbs with rows, so it is not level. Against pf73's
 build on the same nodes, the judge takes 0.608 of the wall time and the rules path 0.334.
+
+**After #335 phase 3 (pf121 and pf122, 2026-12-19, develop 868c15eb, build o335c1; pf101's tasks, C++ and
+phase 2's build dv6d28 on the same nodes; plan `335-floor-pf121.md` §6):** the MAFs of both builds are the same
+(judge and rules, 0 rows differing). The judge meets the floor in 4 cells and is at the line in ACCESS 5,000
+× 1 (0.99 over 15 repeats). IMPACT 20,000 × 1 (1.44 over 15 repeats, all under 1.5) and ACCESS 5,000 × 9
+(1.33) are under 1.5. One cell is above 1.5 and goes to the operator: ACCESS 20,000 × 1 (2.37); it needs a
+40% cut in the judge's time beyond the rules path for 1.5 and 63% for 1.0. The ratio still climbs with rows,
+so it is not level. Against phase 2's build on the same nodes, the judge takes 0.745 of the wall time and
+its own CPU (judge less rules) 0.701; the rules path did not move.
 
 "Judge less rules" is the time the judge takes beyond the rules path on the same task. "C++ less
 rules" is the most it may take and still meet the floor, if the work both paths share (the
@@ -315,8 +326,8 @@ gate; the tag (the operator pushes it).
 
 ## 4. Risks
 
-1. **Speed.** 3.25 times at the worst case after #335 phase 2 (pf101: ACCESS, 20,000 rows × 1 BAM;
-   5.3 times in pf73), and the ratio still climbs with rows. Three cells are above 1.5.
+1. **Speed.** 2.37 times at the worst case after #335 phase 3 (pf121: ACCESS, 20,000 rows × 1 BAM;
+   3.25 after phase 2, 5.3 in pf73), and the ratio still climbs with rows. One cell is above 1.5.
 2. **The judge fault.** Its mechanism is not known; it may be a class, not two places.
 3. **J1's size.** 98 DNA failures; each expectation change needs an operator notice. One notice
    per group keeps the operator's time bounded.

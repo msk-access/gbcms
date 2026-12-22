@@ -3421,6 +3421,30 @@ impl Site {
         }
     }
 
+    /// Whether a read's first scoring over `graphs` is one V may settle ([`graph::v_scan`]): X is
+    /// an SNV; the states are REF, X and X's two other bases, in that order, neither of those a
+    /// listed row; and the own-gap rule is the default tie rule. Asked per scoring, not set when
+    /// the site is built: a test sets the own-gap rule after the build.
+    pub(crate) fn v_strict(&self, graphs: &[StateGraph]) -> bool {
+        let x = &self.rows[0];
+        // another base at X's place: one base over X's REF, an allele the input does not list
+        let third = |st: &StateGraph| {
+            st.class == Class::Other
+                && st.row.is_some_and(|r| {
+                    let o = &self.rows[r];
+                    o.pos == x.pos && o.ref_al == x.ref_al && o.alt_al.len() == 1 && self.listed_row(r).is_none()
+                })
+        };
+        x.ref_al.len() == 1
+            && x.alt_al.len() == 1
+            && self.own_gap == OwnGapRule::Tie
+            && graphs.len() == 4
+            && graphs[0].class == Class::Ref
+            && graphs[1].class == Class::Alt
+            && third(&graphs[2])
+            && third(&graphs[3])
+    }
+
     /// Row `r`'s bases as its haplotypes spell them: its ALT, a base it keeps (a row of
     /// one length, its alleles alike there) taking any base where the guard masks it, as
     /// REF's haplotypes take it there.

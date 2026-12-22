@@ -154,7 +154,8 @@ hybrid changes counts, so it follows the decision protocol on its own page, `335
 rejected on 2026-12-13 (`335-hybrid.md` §9): every row stays on the judge.
 
 - **P1: the order.** (a) Recommended: E1 first; then W+T and A; each measured on HPC against the commit
-  before it (pf97's kind), DNA and RNA arms (phase 2 §3.9); then the floor again (pf101's kind). K1 goes in
+  before it (pf97's kind), DNA and RNA arms (phase 2 §3.9); then the floor again (pf101's kind; run as pf121,
+  `335-floor-pf121.md`, 2026-12-19). K1 goes in
   this order after A if P2 allows it. Before A and K1, one profile with call graphs (`perf record -g`) and
   `perf annotate` of `run_from` on the same cell, to find who allocates and whether the fill is already
   vectorised: pf103's job with a call graph added. (b) Another order.
@@ -162,7 +163,11 @@ rejected on 2026-12-13 (`335-hybrid.md` §9): every row stays on the judge.
   keeps the wheel's baseline and picks an AVX2 copy at run time, integer only. (a) Allowed as run-time
   dispatch with the scalar copy kept and tested cell for cell against it. (b) It stays out.
 - **P3: D (fewer state runs).** Not now: it is the high-risk part. It is weighed after the floor is measured
-  again; its readers need proofs first.
+  again; its readers need proofs first. Sized on the engine after phase 3 (pf123, 2026-12-20,
+  `335-floor-pf121.md` §7): a ceiling of about 32% of the judge's run on ACCESS 20,000 × 1, under the 37% that
+  1.5 needs there. The rest is sized in that plan's §8 (about 12% at most). Counted (pf124, 2026-12-20, that
+  plan's §9): D reaches about 27% (1.73); a read's verdict needs the other-base states in 0.04% of fresh
+  scorings, only for OTHER and depth calls.
 
 ## 5. Not known yet
 
