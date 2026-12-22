@@ -233,14 +233,19 @@ words; cargo tests; pytest through the maturin build.
 
 ### Task 5: Local timing on every arm (the 3% rule)
 
-Not run yet (2026-12-21). The Mac was loaded by other work (another session's tests and a virtual machine), so the solo timing waits for a quiet machine.
+Run 2026-12-21, 18:29 to 23:33 (`plan670/perf/v1/time_v1b`). The session ended during the last run (HG002 SV,
+develop's build, repeat 2); that run was done again alone (`time_finish.sh`). The bar is met: 0 failed runs; no
+arm of 5 s or more over 1.03 in CPU; every pair's MAF rows the same (110 pairs). The logs differ only in the
+run's own lines (the command and output paths, and the build label: develop's build prints its commit, V's
+frozen copy has none), as in every earlier timing run; the 18-arm gate (Task 4) holds the logs equal. The
+results are in `335-floor-pf121.md` §13.
 
-- [ ] **Step 1:** Copy `plan670/perf/s3b/time_all.sh` to `plan670/perf/v1/time_all.sh`, with the builds `c1` and
+- [x] **Step 1:** Copy `plan670/perf/s3b/time_all.sh` to `plan670/perf/v1/time_all.sh`, with the builds `c1` and
   `v1`. It runs the judge path on its `QUICK` arms, the default path on its `RULES` arms (their SNV rows beside a
   listed indel go to the judge), and the production-like arms (`ARMS=prodlike/arms_prod.tsv`): 3 repeats, each
   run alone with both lane slots, the order turned round each repeat. The judge refuses RNA today
   (`cli.py:796`), so the RNA arms run on the default path as a control.
-- [ ] **Step 2: Run it as a tracked background task**, then read the summary. **Bar:** no arm of 5 s or more over
+- [x] **Step 2: Run it as a tracked background task**, then read the summary. **Bar:** no arm of 5 s or more over
   1.03 in CPU; every pair's MAF rows and logs equal. An arm over the bar goes to the operator by name.
 
 ### Task 6: HPC (pf116's kind) and the record

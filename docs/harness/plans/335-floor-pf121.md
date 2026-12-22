@@ -503,6 +503,21 @@ expected 0.63 to 0.65 (`335-v-tasks.md`, Task 6), so the result is at the top of
 **The rules path:** the sum of the cells' medians is 1.002 of develop's. No cell of 5 s or more is above 1.03.
 Peak memory is at most 1.155 of develop's (the limit is 2).
 
-**Not measured yet:** the local solo timing on every arm (RNA and production-like arms included), and the
-ratio against the C++ tool on x86 with V (the next step is R1 and R3, `335-v.md` §5, then pf121's ratio again).
+**The local solo timing** (2026-12-21, `plan670/perf/v1/time_v1b`; this Mac, 4 threads, each run alone, the
+order turned round each repeat): V over develop, the median of the pair ratios. 0 failed runs. No arm of 5 s
+or more is above 1.03 in CPU. Every MAF is the same (110 pairs).
+
+| Arms | Path | Repeats | CPU, V over develop |
+|:--|:--|--:|:--|
+| Production-like, IMPACT and ACCESS, 1,000 to 20,000 rows | judge | 6 | 0.750 to 0.931 (IMPACT 20,000: 0.801; ACCESS 20,000: 0.750) |
+| Production-like, IMPACT and ACCESS 20,000 | rules | 6 | 1.011 and 0.966 |
+| Panel, ACCESS, WES and the HG002 sets | judge | 3 | 0.924 to 1.023; the arms of 5 s or more at most 1.001 |
+| HG002 SV (1,513 s) | judge | 2 | 1.000 |
+| The rules arms, RNA (a control) included | rules | 3 | 0.924 to 1.006 |
+
+Peak memory is at most 1.130 of develop's (HG002 SV). One run started with one heavy process on the machine
+after its 600 s wait (HG002 SV, V, repeat 1: 1.018 against its pair); the other repeat gives 0.981.
+
+**Not measured yet:** the ratio against the C++ tool on x86 with V (the next step is R1 and R3, `335-v.md` §5,
+then pf121's ratio again).
 
