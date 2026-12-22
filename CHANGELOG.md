@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- gbcms waits for its progress bar's thread before a run ends, after Ctrl-C too. Rich redraws a bar
+  from a daemon thread that it tells to stop but does not wait for, and such a thread can crash Python
+  when it wakes while Python shuts down. This is the likely cause of two segfaults at exit, each one run
+  in a round of 3,520 (2026-12-11 and 2026-12-22), after the output was written; the crash itself was not
+  reproduced. The bar, the outputs and the log are the same.
 - Under the sequence judge, a copy of a read that differs from it only in an input the call reads
   (base qualities, MAPQ, the AS, XS, NM or YO tags, TLEN, the mate's contig) gets its own call
   (RJ-37, #335). The judge kept each record's call per row under a key of its name, flags,

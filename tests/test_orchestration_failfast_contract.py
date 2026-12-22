@@ -15,16 +15,22 @@ flipped green by the fixes):
   - ``merge`` must not coerce float-formatted count strings to 0
   - ragged MAF rows fail loudly in the batch readers
   - a failed sample's error report names the exception type
+  - no Python thread that a run starts outlives it (a progress-bar thread that
+    did could crash Python while it shut down)
 
 Guards pin adjacent behavior that must NOT change.
 """
 
 import glob
 import gzip  # noqa: F401  (documents that GTFs here are plain text on purpose)
+import io
+import threading
+import time
 
 import pysam
 import pytest
 from helpers import make_read, read_maf_output
+from rich.console import Console
 from typer.testing import CliRunner
 
 from gbcms.cli import app
@@ -437,3 +443,78 @@ def test_failed_sample_report_names_the_exception_type(tmp_path, monkeypatch):
     assert "KeyError" in result.output, (
         "failure report must include the exception type, got: " + result.output[-500:]
     )
+
+
+# ═════════════ the progress bar's thread ═════════════════════════════════
+@pytest.mark.parametrize(
+    "ctrl_c", [None, "before a thread starts", "while a thread starts", "while counting"]
+)
+def test_no_python_thread_a_run_starts_outlives_it(tmp_path, monkeypatch, ctrl_c):
+    """A daemon thread that wakes while Python shuts down can crash it (CPython 3.12's
+    ``_PyThreadState_MustExit`` says so), and the run then exits with a segfault although its
+    output is written. So the run must wait for the Python threads it starts, on Ctrl-C too."""
+    from gbcms import pipeline as pipeline_mod
+
+    def _ctrl_c(*a, **k):
+        raise KeyboardInterrupt
+
+    if ctrl_c == "while counting":
+        monkeypatch.setattr(pipeline_mod._get_rs(), "count_bam_binned", _ctrl_c)
+    elif ctrl_c == "before a thread starts":
+        monkeypatch.setattr(threading.Thread, "start", _ctrl_c)
+    elif ctrl_c == "while a thread starts":
+        start = threading.Thread.start
+        monkeypatch.setattr(threading.Thread, "start", lambda thread: _ctrl_c(start(thread)))
+
+    started = []
+
+    # A busy machine, made certain: a thread needs a moment to end once it is told to.
+    def _slow_to_end(frame, event, _arg):
+        if frame.f_code.co_name == "run":
+            if event == "call":
+                started.append(threading.current_thread())
+            elif event == "return":
+                time.sleep(2)
+
+    fasta, ref = _build_reference(tmp_path)
+    bam = _build_bam(tmp_path, ref)
+    outdir = tmp_path / "out"
+    threading.setprofile(_slow_to_end)
+    try:
+        result = _invoke(_dna_args(_build_vcf(tmp_path, with_fail=False), bam, fasta, outdir))
+        left = [t.name for t in started if t.is_alive()]
+    finally:
+        threading.setprofile(None)
+    assert result.exit_code == (130 if ctrl_c else 0), result.output[-500:]  # 130: ended by Ctrl-C
+    assert bool(started) is (ctrl_c != "before a thread starts"), "the test saw no thread start"
+    assert left == [], f"threads of the run still alive after it: {left}"
+
+
+def test_progress_bar_moves_while_a_sample_is_counted(tmp_path, monkeypatch):
+    """Guard: on a terminal the bar is redrawn during a long sample, not only between samples."""
+    from gbcms import pipeline as pipeline_mod
+
+    monkeypatch.setenv("TERM", "xterm")  # on a dumb terminal Rich draws only the last bar
+    screen = io.StringIO()
+    monkeypatch.setattr(
+        pipeline_mod, "Console", lambda: Console(file=screen, force_terminal=True, width=100)
+    )
+    count = pipeline_mod._get_rs().count_bam_binned
+    drawn_while_counting = []
+
+    def _frames():
+        return set(screen.getvalue()) & set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+
+    def _long_count(*a, **k):
+        deadline = time.monotonic() + 20
+        while len(_frames()) < 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        drawn_while_counting.append(len(_frames()))
+        return count(*a, **k)
+
+    monkeypatch.setattr(pipeline_mod._get_rs(), "count_bam_binned", _long_count)
+    fasta, ref = _build_reference(tmp_path)
+    bam = _build_bam(tmp_path, ref)
+    result = _invoke(_dna_args(_build_vcf(tmp_path, with_fail=False), bam, fasta, tmp_path / "out"))
+    assert result.exit_code == 0, result.output[-500:]
+    assert drawn_while_counting[0] >= 4, "the bar stood still while the sample was counted"
