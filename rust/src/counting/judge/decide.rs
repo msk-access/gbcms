@@ -2372,18 +2372,25 @@ mod tests {
             BUDGET_FOR_TESTS.with(|b| b.set(None));
             out
         };
-        let mut differ = 0;
-        for (what, first, second) in &cases {
-            let alone = called(None, &[second]).remove(0);
-            differ += usize::from(called(None, &[first])[0] != alone);
-            for budget in [None, Some(0), Some(128 << 20)] {
-                let both = called(budget, &[first, second]);
-                assert_eq!(both[1], alone, "{what}, budget {budget:?}");
+        // with V on and with V off: V settles some copies before any programme runs, and their
+        // scoring is kept for the next copy alike
+        let settled = graph::v_on_and_off(|off| {
+            let mut differ = 0;
+            for (what, first, second) in &cases {
+                let alone = called(None, &[second]).remove(0);
+                differ += usize::from(called(None, &[first])[0] != alone);
+                for budget in [None, Some(0), Some(128 << 20)] {
+                    let both = called(budget, &[first, second]);
+                    assert_eq!(both[1], alone, "{what}, budget {budget:?}, V off {off}");
+                }
             }
-        }
-        // the two copies' own calls differ in some case (quality 5 is below --min-baseq 20), so
-        // a call kept from the first copy would show
-        assert!(differ >= 1, "{differ} cases whose copies' calls differ");
+            // the two copies' own calls differ in some case (quality 5 is below --min-baseq 20),
+            // so a call kept from the first copy would show
+            assert!(differ >= 1, "{differ} cases whose copies' calls differ, V off {off}");
+        });
+        // 10 first scorings settled by V here, all in the first two cases: the plain carrier's
+        // copies whose ALT base is read (none of the 12-error carrier's)
+        assert!(settled >= 5, "{settled} first scorings settled by V: too few to test its verdicts");
     }
 
     #[test]
@@ -2411,14 +2418,21 @@ mod tests {
             }
             (out, graph::POISON.with(|p| p.replace((0, 0)).1))
         };
-        let (clean, none) = verdicts(0);
-        let (garbled, written) = verdicts(0x5eed_3a07);
-        assert_eq!(none, 0, "no garbage without a seed");
-        assert_eq!(clean.len(), garbled.len(), "the same sites built");
-        for (a, b) in clean.iter().zip(&garbled) {
-            assert_eq!(a, b, "case {} read {} asking the anchor {}", a.0, a.1, a.2);
-        }
-        assert!(clean.len() > 2_000 && written > 1_000_000, "{} verdicts, {written} garbage values", clean.len());
+        // with V on and with V off: V settles some reads before any programme runs, so with V on
+        // their programmes neither read the garbage nor leave state for the next read
+        let settled = graph::v_on_and_off(|off| {
+            let (clean, none) = verdicts(0);
+            let (garbled, written) = verdicts(0x5eed_3a07);
+            assert_eq!(none, 0, "no garbage without a seed");
+            assert_eq!(clean.len(), garbled.len(), "the same sites built");
+            for (a, b) in clean.iter().zip(&garbled) {
+                assert_eq!(a, b, "case {} read {} asking the anchor {}, V off {off}", a.0, a.1, a.2);
+            }
+            assert!(clean.len() > 2_000 && written > 1_000_000, "{} verdicts, {written} garbage values, V off {off}", clean.len());
+        });
+        // 2,092 first scorings settled by V at this seed (the clean and the garbled verdicts
+        // with V on, together)
+        assert!(settled > 1_000, "{settled} first scorings settled by V: too few to test its verdicts");
     }
 
     #[test]

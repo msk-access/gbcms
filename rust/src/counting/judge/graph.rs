@@ -2311,6 +2311,30 @@ pub(crate) fn cert_off<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Tests only: `f` run with V on, then with V off ([`V_OFF`]), told which; V is on again after.
+/// V settles some reads before any programme runs, so a test run both ways holds for the
+/// verdicts V settles and for the programmes' verdicts on those reads too. Gives the first
+/// scorings V settled in the run with V on (added to [`V_SETTLED`] as well); the run with V off
+/// settles none.
+#[cfg(test)]
+pub(crate) fn v_on_and_off(mut f: impl FnMut(bool)) -> usize {
+    let before = V_SETTLED.with(|c| c.replace(0));
+    let mut settled = 0;
+    for off in [false, true] {
+        V_OFF.with(|c| c.set(off));
+        f(off);
+        V_OFF.with(|c| c.set(false));
+        let n = V_SETTLED.with(|c| c.replace(0));
+        if off {
+            assert_eq!(n, 0, "{n} first scorings settled by V with V off");
+        } else {
+            settled = n;
+        }
+    }
+    V_SETTLED.with(|c| c.set(before + settled));
+    settled
+}
+
 /// Whether the certificate ([`cert`]) stands in for the programme of `g` under `m`.
 #[inline]
 fn certifies<M: ErrorModel>(m: &M, g: &Graph) -> bool {

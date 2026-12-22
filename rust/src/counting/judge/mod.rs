@@ -707,38 +707,47 @@ mod tests {
             read_q(&h_snv[231..382], quals, 231, "151M"),
             read(&h_ins, 290, 60, 290, "10S50M"),
         ];
-        for target in [&ins, &snv] {
-            let s = site(&c, target, &rows, 151);
-            for (k, r) in reads.iter().enumerate() {
-                for ask in [false, true] {
-                    let (a, b) = (judge(&s, &r.clone().named(b"one"), MIN_BQ, ask), judge(&s, &r.clone().named(b"two"), MIN_BQ, ask));
-                    assert_eq!(format!("{a:?}"), format!("{b:?}"), "read {k}, anchor asked {ask}");
+        // with V on and with V off: V settles some reads before any programme runs
+        let settled = super::graph::v_on_and_off(|off| {
+            for target in [&ins, &snv] {
+                let s = site(&c, target, &rows, 151);
+                for (k, r) in reads.iter().enumerate() {
+                    for ask in [false, true] {
+                        let (a, b) = (judge(&s, &r.clone().named(b"one"), MIN_BQ, ask), judge(&s, &r.clone().named(b"two"), MIN_BQ, ask));
+                        assert_eq!(format!("{a:?}"), format!("{b:?}"), "read {k}, anchor asked {ask}, V off {off}");
+                    }
                 }
             }
-        }
+        });
+        // 24 first scorings settled by V here, all at the SNV's site
+        assert!(settled >= 12, "{settled} first scorings settled by V: too few to test its verdicts");
     }
 
     /// Each read judged afresh, against the same read named otherwise and the same bases and
     /// placement with other qualities (none below the floor) judged on the first's kept
-    /// scoring: the fast paths' verdicts are the slow path's.
-    fn agrees_with_afresh(s: &Site, reads: &[ReadView], what: &str) {
-        for (k, r) in reads.iter().enumerate() {
-            for ask in [false, true] {
-                let afresh = judge(s, r, MIN_BQ, ask);
-                let renamed = judge(s, &r.clone().named(b"another"), MIN_BQ, ask);
-                assert_eq!(format!("{afresh:?}"), format!("{renamed:?}"), "{what}: read {k}, anchor asked {ask}, renamed");
-                let (_, kept) = super::decide::judge_kept(s, r, MIN_BQ, ask, None);
-                let kept = kept.expect("the graph scorer keeps its scoring");
-                let mut other = r.clone();
-                for (i, q) in other.quals.iter_mut().enumerate() {
-                    *q = if i % 3 == 0 { 25 } else { 41 };
+    /// scoring: the fast paths' verdicts are the slow path's. Each with V on and with V off: V
+    /// settles some reads before any programme runs, and its scoring is the one kept for the read
+    /// alike. Gives the first scorings V settled with it on.
+    fn agrees_with_afresh(s: &Site, reads: &[ReadView], what: &str) -> usize {
+        super::graph::v_on_and_off(|off| {
+            for (k, r) in reads.iter().enumerate() {
+                for ask in [false, true] {
+                    let afresh = judge(s, r, MIN_BQ, ask);
+                    let renamed = judge(s, &r.clone().named(b"another"), MIN_BQ, ask);
+                    assert_eq!(format!("{afresh:?}"), format!("{renamed:?}"), "{what}: read {k}, anchor asked {ask}, V off {off}, renamed");
+                    let (_, kept) = super::decide::judge_kept(s, r, MIN_BQ, ask, None);
+                    let kept = kept.expect("the graph scorer keeps its scoring");
+                    let mut other = r.clone();
+                    for (i, q) in other.quals.iter_mut().enumerate() {
+                        *q = if i % 3 == 0 { 25 } else { 41 };
+                    }
+                    assert_eq!(other.placed_alone(), r.placed_alone(), "{what}: read {k} alike");
+                    let (on_kept, _) = super::decide::judge_kept(s, &other, MIN_BQ, ask, Some(kept));
+                    let other_afresh = judge(s, &other, MIN_BQ, ask);
+                    assert_eq!(format!("{other_afresh:?}"), format!("{on_kept:?}"), "{what}: read {k}, anchor asked {ask}, V off {off}, kept scoring");
                 }
-                assert_eq!(other.placed_alone(), r.placed_alone(), "{what}: read {k} alike");
-                let (on_kept, _) = super::decide::judge_kept(s, &other, MIN_BQ, ask, Some(kept));
-                let other_afresh = judge(s, &other, MIN_BQ, ask);
-                assert_eq!(format!("{other_afresh:?}"), format!("{on_kept:?}"), "{what}: read {k}, anchor asked {ask}, kept scoring");
             }
-        }
+        })
     }
 
     #[test]
@@ -762,7 +771,7 @@ mod tests {
         let s = Site::build(x.clone(), &Candidates { listed: vec![Row::new(301, b"A", b"T")], ..Candidates::default() }, (0, c.clone()), &reads).unwrap();
         let got: Vec<Call> = reads.iter().map(|r| judge(&s, r, MIN_BQ, false).call).collect();
         assert!(got[..20].iter().all(|&g| g == Ref) && got[20..].iter().all(|&g| g == Alt), "kept-base change: {got:?}");
-        agrees_with_afresh(&s, &reads, "kept-base change");
+        let mut settled = agrees_with_afresh(&s, &reads, "kept-base change");
 
         // An indel the reads write beside the site, a context where they need it: an SNV at
         // 300 and a G inserted after 339 on ten REF reads.
@@ -781,7 +790,7 @@ mod tests {
         let s = Site::build(x.clone(), &Candidates { found, ..Candidates::default() }, (0, c.clone()), &reads).unwrap();
         let got: Vec<Call> = reads.iter().map(|r| judge(&s, r, MIN_BQ, false).call).collect();
         assert!(got[..20].iter().all(|&g| g == Ref) && got[20..].iter().all(|&g| g == Alt), "beside-site indel: {got:?}");
-        agrees_with_afresh(&s, &reads, "beside-site indel");
+        settled += agrees_with_afresh(&s, &reads, "beside-site indel");
 
         // The REF-base option at a delins (CGC>T): two carriers showing REF's C where the ALT
         // has its T are another allele under `partial`.
@@ -805,7 +814,9 @@ mod tests {
         s.ref_base = haplotypes::RefBaseRule::Partial;
         let got: Vec<Call> = reads.iter().map(|r| judge(&s, r, MIN_BQ, false).call).collect();
         assert!(got[30..].iter().all(|&g| g == Other), "REF-base option: {got:?}");
-        agrees_with_afresh(&s, &reads, "REF-base option");
+        settled += agrees_with_afresh(&s, &reads, "REF-base option");
+        // 160 first scorings settled by V in the checks with V on, all at the beside-site indel's SNV
+        assert!(settled > 80, "{settled} first scorings settled by V: too few to test its verdicts");
     }
 
     #[test]
@@ -827,26 +838,32 @@ mod tests {
             haplotypes::AlnTags { mapq: 60, best: Some(151), elsewhere: Some(40), nm: Some(0) },
             haplotypes::AlnTags { mapq: 0, best: Some(140), elsewhere: Some(140), nm: Some(2) },
         ];
-        for target in [&ins, &snv] {
-            let s = site(&c, target, &rows, 151);
-            for (k, r) in reads.iter().enumerate() {
-                for ask in [false, true] {
-                    let (_, kept) = decide::judge_kept(&s, r, MIN_BQ, ask, None);
-                    let kept = kept.expect("the graph scorer keeps its scoring");
-                    for (t, &tag) in tags.iter().enumerate() {
-                        // the same bases and placement, other qualities (none below the floor)
-                        let mut other = r.clone().tagged(tag);
-                        for (i, q) in other.quals.iter_mut().enumerate() {
-                            *q = if i % 3 == 0 { 25 } else { 41 };
+        // with V on and with V off: V settles some reads before any programme runs, and its
+        // scoring is the one kept for the reads alike
+        let settled = super::graph::v_on_and_off(|off| {
+            for target in [&ins, &snv] {
+                let s = site(&c, target, &rows, 151);
+                for (k, r) in reads.iter().enumerate() {
+                    for ask in [false, true] {
+                        let (_, kept) = decide::judge_kept(&s, r, MIN_BQ, ask, None);
+                        let kept = kept.expect("the graph scorer keeps its scoring");
+                        for (t, &tag) in tags.iter().enumerate() {
+                            // the same bases and placement, other qualities (none below the floor)
+                            let mut other = r.clone().tagged(tag);
+                            for (i, q) in other.quals.iter_mut().enumerate() {
+                                *q = if i % 3 == 0 { 25 } else { 41 };
+                            }
+                            assert_eq!(other.placed_alone(), r.placed_alone(), "read {k}: alike");
+                            let afresh = judge(&s, &other, MIN_BQ, ask);
+                            let (on_kept, _) = decide::judge_kept(&s, &other, MIN_BQ, ask, Some(kept.clone()));
+                            assert_eq!(format!("{afresh:?}"), format!("{on_kept:?}"), "read {k}, tags {t}, anchor asked {ask}, V off {off}");
                         }
-                        assert_eq!(other.placed_alone(), r.placed_alone(), "read {k}: alike");
-                        let afresh = judge(&s, &other, MIN_BQ, ask);
-                        let (on_kept, _) = decide::judge_kept(&s, &other, MIN_BQ, ask, Some(kept.clone()));
-                        assert_eq!(format!("{afresh:?}"), format!("{on_kept:?}"), "read {k}, tags {t}, anchor asked {ask}");
                     }
                 }
             }
-        }
+        });
+        // 30 first scorings settled by V here, all at the SNV's site
+        assert!(settled >= 15, "{settled} first scorings settled by V: too few to test its verdicts");
     }
 
     #[test]
