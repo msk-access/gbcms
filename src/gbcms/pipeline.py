@@ -487,12 +487,15 @@ def _redrawn(progress: Progress) -> Iterator[None]:
             progress.refresh()
 
     thread = threading.Thread(target=redraw, name="gbcms-progress", daemon=True)
-    thread.start()
     try:
+        thread.start()
         yield
     finally:
         done.set()
-        thread.join()
+        # Not alive: nothing to wait for. (If Ctrl-C cut start() short, the thread finds ``done``
+        # set when it runs.)
+        if thread.is_alive():
+            thread.join()
 
 
 class Pipeline:

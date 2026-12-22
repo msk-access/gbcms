@@ -446,19 +446,25 @@ def test_failed_sample_report_names_the_exception_type(tmp_path, monkeypatch):
 
 
 # ═════════════ the progress bar's thread ═════════════════════════════════
-@pytest.mark.parametrize("interrupted", [False, True], ids=["finished", "interrupted"])
-def test_no_python_thread_a_run_starts_outlives_it(tmp_path, monkeypatch, interrupted):
+@pytest.mark.parametrize(
+    "ctrl_c", [None, "before a thread starts", "while a thread starts", "while counting"]
+)
+def test_no_python_thread_a_run_starts_outlives_it(tmp_path, monkeypatch, ctrl_c):
     """A daemon thread that wakes while Python shuts down can crash it (CPython 3.12's
     ``_PyThreadState_MustExit`` says so), and the run then exits with a segfault although its
     output is written. So the run must wait for the Python threads it starts, on Ctrl-C too."""
     from gbcms import pipeline as pipeline_mod
 
-    if interrupted:
+    def _ctrl_c(*a, **k):
+        raise KeyboardInterrupt
 
-        def _ctrl_c(*a, **k):
-            raise KeyboardInterrupt
-
+    if ctrl_c == "while counting":
         monkeypatch.setattr(pipeline_mod._get_rs(), "count_bam_binned", _ctrl_c)
+    elif ctrl_c == "before a thread starts":
+        monkeypatch.setattr(threading.Thread, "start", _ctrl_c)
+    elif ctrl_c == "while a thread starts":
+        start = threading.Thread.start
+        monkeypatch.setattr(threading.Thread, "start", lambda thread: _ctrl_c(start(thread)))
 
     started = []
 
@@ -479,8 +485,8 @@ def test_no_python_thread_a_run_starts_outlives_it(tmp_path, monkeypatch, interr
         left = [t.name for t in started if t.is_alive()]
     finally:
         threading.setprofile(None)
-    assert (result.exit_code == 0) is not interrupted, result.output[-500:]
-    assert started, "the test saw no thread start, so it shows nothing"
+    assert result.exit_code == (130 if ctrl_c else 0), result.output[-500:]  # 130: ended by Ctrl-C
+    assert bool(started) is (ctrl_c != "before a thread starts"), "the test saw no thread start"
     assert left == [], f"threads of the run still alive after it: {left}"
 
 
