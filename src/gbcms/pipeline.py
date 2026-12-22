@@ -11,9 +11,12 @@ This module handles:
 """
 
 import logging
+import threading
 import time
 import types
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -467,6 +470,31 @@ def sibling_lists(prepared: Any, valid_indices: list[int]) -> list[list]:
     return out
 
 
+@contextmanager
+def _redrawn(progress: Progress) -> Iterator[None]:
+    """Redraw ``progress`` 10 times a second, as Rich's own auto-refresh does, and wait for the
+    thread that does it before the block ends.
+
+    Rich tells its refresh thread to stop but does not wait for it. It is a daemon thread, and one
+    that wakes while Python shuts down can crash it: the run then exits with a segfault although
+    its output is written. This thread is a daemon too, so a second Ctrl-C that cuts the wait
+    short cannot leave the program hanging.
+    """
+    done = threading.Event()
+
+    def redraw() -> None:
+        while not done.wait(0.1):
+            progress.refresh()
+
+    thread = threading.Thread(target=redraw, name="gbcms-progress", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
 class Pipeline:
     """Main pipeline for processing BAM files and counting bases at variant positions."""
 
@@ -699,14 +727,16 @@ class Pipeline:
         self.config.output.directory.mkdir(parents=True, exist_ok=True)
         samples = list(self.config.bam_files.items())
 
-        with Progress(
+        progress = Progress(
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
             BarColumn(),
             TaskProgressColumn(),
             TimeRemainingColumn(),
             console=self.console,
-        ) as progress:
+            auto_refresh=False,
+        )
+        with progress, _redrawn(progress):
             task = progress.add_task("[cyan]Processing samples...", total=len(samples))
 
             for sample_name, bam_path in samples:
