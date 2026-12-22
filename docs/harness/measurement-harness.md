@@ -180,6 +180,14 @@ Each was traced once; do not trace it again.
   makes a read depth only lowers them, even when AD/(RD+AD) (`vaf`) moves toward the expected value. The SNV arm
   lowered the SNV rows' `vaf_med` from 0.610 to 0.583, but at hom SNVs a run holds its mean |`vaf` - 1| fell from
   0.0104 to 0.0088. For VAF, use `d334/bin/rna_vaf334.py` (the decided VAF, by run category and zygosity).
+- **A run can end with a segfault at exit** (#335; once in 3,520 gate runs on 2026-12-11 and once in 3,520 on
+  2026-12-22, exit code -11). The output is complete, and the same run passes when it runs again. The crash report
+  shows the main thread in Python's shutdown (`Py_FinalizeEx`, garbage collection) and a Python thread that comes
+  back from a timed wait and faults in `take_gil`, with no frame in `gbcms._rs`. The likely cause: Rich's progress
+  bar tells its refresh thread to stop but does not wait for it, and CPython 3.12's own source says that this moment
+  is not safe for such a thread (`_PyThreadState_MustExit`). Up to 148 of 200 such threads were still alive at exit;
+  the crash itself did not come back in 800 tries. Read the crash report's frames before you call a -11 this effect
+  (`exitcrash/frames.py` prints the frames only); any frame in `gbcms._rs` is a new crash.
 - **Tools** (`d334/bin/`, public HG002 only, since they print positions): `norun334.py` is the no-run bar. It sorts
   each changed no-run row into qval-only, ref-guard or unexplained (`tree TREE FASTA OPT...` for the RNA chunk tree
   `d334/rna_tree/`, `pair BASE NEW FASTA` for DNA). Trace only the unexplained rows: `hpc/kit/trace334.sbatch`,

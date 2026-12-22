@@ -4,9 +4,9 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-22_
 
-## Resume here — #335 phase 3 after C1 (2026-12-19)
+## Resume here — #335 phase 3 after V (2026-12-22)
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
@@ -35,7 +35,7 @@ no placement in either other-base graph) with its proof; the counter builds `d5t
 (batches pf125 and pf126, the 8 DNA cells, every MAF the same): D1 is sound on every cell (0 violations, 0 verdicts
 changed), D's ceiling measured directly is 20.8% of the floor cell's judge time, D1 in the step loop keeps
 12.0% with the lean scan (about 13.9% with the scan held to the reach): a ratio of about 2.04, about 1.84 with
-R1 and R3 at their ceilings (`335-d.md` §7). D7 decided 2026-12-20, (a): 1.5 stays the bar on that cell (`335-floor-pf121.md` §10: the ratio climbs with rows because the judge's cost per row is steady and the C++ tool's falls; a larger exact class V, the verdict from scans, is counted next: its reader table, the scans' cost, the share settled, before D1 or V is built). V counted 2026-12-20 (pf127, `335-floor-pf121.md` §11): sound on every cell, settles 94.5% of bucket (0, −4), 48.7% of the base on that cell, but its scans as built cost 35.7%, so it nets 13.8% with D1, no more than D1 alone; 1.5 needs the scans at 19.8 µs per strict scoring (now 33.5). D8 decided 2026-12-21, (a): V's scans made lean in the harness tree and counted again (pf128, `335-floor-pf121.md` §12): 10.3 µs per strict scoring, the same verdicts on every cell, V with D1 nets 38.9% on that cell (a ratio of about 1.45, about 1.25 with R1 and R3 at their ceilings, projected); next, V's build plan (D1 as its first part), then R1 and R3, then the ratio measured. V's build plan is written (2026-12-21, `docs/harness/plans/335-v.md`): Part A V before any state runs (proof V1 to V6 on D1's L1 to L5, the readers, the tests ported from d5t v8), with the 18-arm gate, solo timing on every local arm (RNA and production-like included) and pf116's HPC timing; then R1, R3 and pf121's ratio; Part B (D1's skip in the step loop) only if that ratio needs it (B1, decided 2026-12-21 after a review of the goal). The review: from the judge's whole CPU the floor cell projects to about 1.47 to 1.53 with V, so R1 and R3 are needed for a margin; the level limit stays unmet by any exact option known and goes to the operator with V's measured table. Part A's task plan: `docs/harness/plans/335-v-tasks.md` (2026-12-21; branch `feature/335-v` from develop 868c15eb, baseline clippy 0, cargo test 649, pytest 3,678). **Part A (V) is committed on `feature/335-v` (0e8c8d57, 2026-12-21; not pushed).** Its gates and HPC timing passed (pf129, `335-floor-pf121.md` §13): the 18-arm gate has 0 differences, every HPC MAF is the same, and the judge's own CPU is 0.627 of develop's (the floor cell's whole judge run 0.650). The local solo timing on every arm meets its bar (0 arms of 5 s or more over 1.03 in CPU; every MAF the same; `335-floor-pf121.md` §13). Follow-ups on the branch: the clippy 1.99 test fix and the results (6892979a); the release graph tests in the qa-check gate (90b0b6e7); the certificate, gate and shift-rule tests take each verdict with V on and with V off (decided 2026-12-21). Next: the push and the PR, on the operator's word (CI's docker-compare judge run); then R1 (`335-v.md` §5). #333
+R1 and R3 at their ceilings (`335-d.md` §7). D7 decided 2026-12-20, (a): 1.5 stays the bar on that cell (`335-floor-pf121.md` §10: the ratio climbs with rows because the judge's cost per row is steady and the C++ tool's falls; a larger exact class V, the verdict from scans, is counted next: its reader table, the scans' cost, the share settled, before D1 or V is built). V counted 2026-12-20 (pf127, `335-floor-pf121.md` §11): sound on every cell, settles 94.5% of bucket (0, −4), 48.7% of the base on that cell, but its scans as built cost 35.7%, so it nets 13.8% with D1, no more than D1 alone; 1.5 needs the scans at 19.8 µs per strict scoring (now 33.5). D8 decided 2026-12-21, (a): V's scans made lean in the harness tree and counted again (pf128, `335-floor-pf121.md` §12): 10.3 µs per strict scoring, the same verdicts on every cell, V with D1 nets 38.9% on that cell (a ratio of about 1.45, about 1.25 with R1 and R3 at their ceilings, projected); next, V's build plan (D1 as its first part), then R1 and R3, then the ratio measured. V's build plan is written (2026-12-21, `docs/harness/plans/335-v.md`): Part A V before any state runs (proof V1 to V6 on D1's L1 to L5, the readers, the tests ported from d5t v8), with the 18-arm gate, solo timing on every local arm (RNA and production-like included) and pf116's HPC timing; then R1, R3 and pf121's ratio; Part B (D1's skip in the step loop) only if that ratio needs it (B1, decided 2026-12-21 after a review of the goal). The review: from the judge's whole CPU the floor cell projects to about 1.47 to 1.53 with V, so R1 and R3 are needed for a margin; the level limit stays unmet by any exact option known and goes to the operator with V's measured table. Part A's task plan: `docs/harness/plans/335-v-tasks.md` (2026-12-21; branch `feature/335-v` from develop 868c15eb, baseline clippy 0, cargo test 649, pytest 3,678). **Part A (V) is committed on `feature/335-v` (0e8c8d57, 2026-12-21; not pushed).** Its gates and HPC timing passed (pf129, `335-floor-pf121.md` §13): the 18-arm gate has 0 differences, every HPC MAF is the same, and the judge's own CPU is 0.627 of develop's (the floor cell's whole judge run 0.650). The local solo timing on every arm meets its bar (0 arms of 5 s or more over 1.03 in CPU; every MAF the same; `335-floor-pf121.md` §13). Follow-ups on the branch: the clippy 1.99 test fix and the results (6892979a); the release graph tests in the qa-check gate (90b0b6e7); the certificate, gate and shift-rule tests take each verdict with V on and with V off (decided 2026-12-21). V is in develop at 8ed0ba83 (2026-12-22, PR #475; `335-v.md` §9). Next, each on the operator's word: R1, then R3 (`335-v.md` §5), then pf121's ratio with V, and the level limit (`335-v.md` §8). #333
 (the RNA judge) resumes from `docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes
 are in the archive.
 
@@ -54,7 +54,7 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   traceback cell read once and only examined states traced (#468, 77fa91ac, 2026-12-15); A, scratch reuse in
   the judge and the region reader (#469, 502e35ef, 2026-12-16); K1, the AVX2 fill (#470, 77f922f2,
   2026-12-16); K1c, the fill's best ends on lanes (#471, d0cc5de0, 2026-12-17); C1, the copy check's
-  bookkeeping (#473, 05a48d8d, 2026-12-19).
+  bookkeeping (#473, 05a48d8d, 2026-12-19); V, the verdict from scans (#475, 8ed0ba83, 2026-12-22).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -168,16 +168,19 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      rules cell, impact 1,000 x 1, came back at 1.042 and ran again in pf120, 0.995 over 16 repeats); the judge's own
      CPU 0.997 of develop's; peak memory at most 1.05. Merged 2026-12-19 (PR #473, 05a48d8d; CI green, no
      actionable bot comment). Its builds (`src_c1`; HPC `o335c1`) are the next base, retired when #335 closes.
-  4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11): SIGSEGV in Python's
-     shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's progress refresh thread
-     (`pipeline.py`, `with Progress(...)`). Its output was complete, and the rerun was identical. S1b's
-     fault at exit had the same rate; whether it had the same cause is not checked. Not yet in the
-     harness's "Known effects".
+  4. An exit-time crash, once in 3,520 runs of S3c's merged gate (2026-12-11) and once in 3,520 of V's
+     (2026-12-22): SIGSEGV in Python's shutdown, 0 frames in `gbcms._rs`; the likely thread is Rich's
+     progress refresh thread (`pipeline.py`, `with Progress(...)`), which Rich does not wait for. The output
+     was complete, and the rerun was identical. It is in the harness's "Known effects" with its evidence. A
+     fix (gbcms redraws the bar from its own thread and waits for it) is on the branch `fix/progress-exit`,
+     not merged yet. S1b's fault at exit had the same rate; whether it had the same cause is not checked,
+     so R3's exit test should run on a build that has the fix.
   5. F1 (`335-phase2.md` §3.8): the long-deletion junction judge's scan reads past the one-row window
      (invariant 1, test geometry only), for its own ticket.
-- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_c1`
-  (409d3ef8, the engine of develop 05a48d8d; on HPC `o335c1`). The S3c-era builds are retired
-  (`REMOVED_BUILDS.md`). The HPC ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
+- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_v3`
+  (07b5f55c with `v3.patch`, the engine of develop 8ed0ba83; on HPC `o335v3`). `src_c1` (HPC `o335c1`)
+  stays for the ratio run (`335-v.md` §5). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The HPC
+  ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
 
 ## Now — 6.8.0 starts (tracker #420)
 
