@@ -7,7 +7,7 @@
 //! depth only. No priors; a tie is never credited.
 
 use log::trace;
-use crate::shared::bam_utils::{int_tag, placement_scores};
+use crate::shared::bam_utils::{int_tag, placement_tags, PlacementTags};
 use rust_htslib::bam::record::{Cigar, Record};
 
 
@@ -1486,8 +1486,8 @@ pub(crate) fn read_view(record: &Record, quals: &[u8], min_baseq: u8, rules: &Re
         return None;
     }
     let readable = readable_range(record, rules)?;
-    let (best, elsewhere) = placement_scores(record);
-    let tags = AlnTags { mapq: record.mapq(), best, elsewhere, nm: int_tag(record, b"NM") };
+    let PlacementTags { best, elsewhere, nm } = placement_tags(record);
+    let tags = AlnTags { mapq: record.mapq(), best, elsewhere, nm };
     // the bases decoded as `Seq::as_bytes` decodes them, into the thread's scratch
     BASES.with_borrow_mut(|bases| {
         let seq = record.seq();
@@ -1798,6 +1798,7 @@ mod tests {
         // decoded the bases anew, field by field and capacity by capacity.
         use crate::counting::judge::haplotypes::view_tests::{assert_same, new_develop};
         use crate::shared::bam_utils::oracle::{random_cigar, record as random_record, Lcg};
+        use crate::shared::bam_utils::placement_scores_by_get;
         use rust_htslib::bam::record::Aux;
         fn read_view_develop(record: &Record, quals: &[u8], min_baseq: u8, rules: &ReadRules) -> Option<ReadView> {
             let cigar = cigar_of(record);
@@ -1806,7 +1807,7 @@ mod tests {
             }
             let seq = record.seq().as_bytes();
             let readable = readable_range(record, rules)?;
-            let (best, elsewhere) = placement_scores(record);
+            let (best, elsewhere) = placement_scores_by_get(record);
             let tags = AlnTags { mapq: record.mapq(), best, elsewhere, nm: int_tag(record, b"NM") };
             new_develop(&seq, quals, record.pos(), &cigar, readable, min_baseq).map(|v| v.named(record.qname()).tagged(tags))
         }
