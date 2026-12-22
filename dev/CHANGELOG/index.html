@@ -29,7 +29,7 @@
             body[data-md-color-scheme="slate"] .gslide-title { color: var(--md-default-fg-color); }
             body[data-md-color-scheme="slate"] .gslide-desc { color: var(--md-default-fg-color); }
         </style><meta name="panzoom-theme" content="material">
-<meta name="panzoom-data" content='{"selectors": [".mermaid", ".d2"], "initial_zoom_level": 1.0}'> </head>
+<meta name="panzoom-data" content='{"selectors": [".d2", ".mermaid"], "initial_zoom_level": 1.0}'> </head>
 <body data-md-color-accent="custom" data-md-color-primary="custom" data-md-color-scheme="default" dir="ltr">
 <input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox">
 <input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox">
@@ -3359,6 +3359,11 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">¶</a></h3>
 <ul>
+<li>gbcms waits for its progress bar's thread before a run ends, after Ctrl-C too. Rich redraws a bar
+  from a daemon thread that it tells to stop but does not wait for, and such a thread can crash Python
+  when it wakes while Python shuts down. This is the likely cause of two segfaults at exit, each one run
+  in a round of 3,520 (2026-12-11 and 2026-12-22), after the output was written; the crash itself was not
+  reproduced. The bar, the outputs and the log are the same.</li>
 <li>Under the sequence judge, a copy of a read that differs from it only in an input the call reads
   (base qualities, <abbr title="Mapping Quality - Confidence score for read alignment">MAPQ</abbr>, the AS, XS, NM or YO tags, TLEN, the mate's contig) gets its own call
   (RJ-37, #335). The judge kept each record's call per row under a key of its name, flags,
