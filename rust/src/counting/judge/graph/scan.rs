@@ -112,6 +112,16 @@ thread_local! {
 /// The lanes [`V_BUF`] holds per graph base.
 const V_LANES: usize = 5;
 
+/// The bytes this thread's lanes hold (their capacity), for the row caches' budget.
+pub(crate) fn scan_bytes() -> usize {
+    V_BUF.with_borrow(|buf| buf.capacity() * std::mem::size_of::<u64>())
+}
+
+/// Frees this thread's lanes (they grow again as reads need them).
+pub(crate) fn free_scan() {
+    V_BUF.set(Vec::new());
+}
+
 /// V's scan of a plain SNV site's four graphs (`gs`: REF, ALT and the two other bases). `kins` are
 /// states 1 to 3's frame links ([`super::links`]): each must link to state 0, and the read's band
 /// over each must be its band over REF's graph ([`Kin::bands_alike`]). The lanes live in a buffer

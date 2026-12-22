@@ -27,7 +27,7 @@ mod cert;
 mod gaps;
 mod scan;
 
-pub(crate) use scan::{v_derive, v_scan};
+pub(crate) use scan::{free_scan, scan_bytes, v_derive, v_scan};
 
 /// The costs a read is scored with: what a read base costs against a graph base, what a
 /// read base left over at an end of the alignment costs, and a gap's opening and

@@ -83,15 +83,15 @@ pub(crate) fn listed_holders(v: &Variant) -> Vec<&(i64, String, String)> {
 }
 
 /// The bytes a thread's row caches and the judge's work space may hold together. The work
-/// space (the per-state score tables and the aligner's) takes what the thread's reads need;
-/// the caches of the rows the thread is counting get the rest: once work space and caches
-/// reach it, a row adds no more entries and its later reads are judged afresh (the same
-/// calls, the time a cache saves forgone). A read needing more work space than this alone
-/// gets it, and its row caches nothing more; at the row's end work space past a quarter of
-/// the budget is freed ([`release_work`]). 128 MB is the knee measured on Linux (HPC, whole
-/// nodes, 2026-10-29): the smallest budget whose CPU time is within 2% of no limit on every
-/// data type (IMPACT, ACCESS, WES and HG002; the patient types do not reach 32 MB), with
-/// HG002's structural arms' peak memory some 40% below no limit's.
+/// space (the per-state score tables, the aligner's and V's lanes) takes what the thread's
+/// reads need; the caches of the rows the thread is counting get the rest: once work space
+/// and caches reach it, a row adds no more entries and its later reads are judged afresh
+/// (the same calls, the time a cache saves forgone). A read needing more work space than
+/// this alone gets it, and its row caches nothing more; at the row's end work space past a
+/// quarter of the budget is freed ([`release_work`]). 128 MB is the knee measured on Linux
+/// (HPC, whole nodes, 2026-10-29): the smallest budget whose CPU time is within 2% of no
+/// limit on every data type (IMPACT, ACCESS, WES and HG002; the patient types do not reach
+/// 32 MB), with HG002's structural arms' peak memory some 40% below no limit's.
 const THREAD_BUDGET: usize = 128 << 20;
 
 /// The budget in force: [`THREAD_BUDGET`], or (measurement only) `GBCMS_JUDGE_BUDGET_MB`'s,
@@ -143,7 +143,7 @@ fn table_bytes<K, V, S>(m: &HashMap<K, V, S>) -> usize {
 
 /// The bytes the judge's work space holds on this thread.
 fn work_bytes() -> usize {
-    graph::pool_bytes() + score::values_bytes()
+    graph::pool_bytes() + graph::scan_bytes() + score::values_bytes()
 }
 
 /// At a row's end, the work space a thread keeps for the next row: tables grown past a
@@ -153,6 +153,7 @@ fn release_work() {
     if let Some(budget) = thread_budget() {
         if work_bytes() > budget / 4 {
             graph::free_pool();
+            graph::free_scan();
             score::free_values();
         }
     }

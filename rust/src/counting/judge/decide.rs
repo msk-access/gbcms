@@ -674,7 +674,7 @@ fn score_first(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Sco
     let graphs = site.first_graphs();
     // V's proof holds for a read held to no copy at a plain SNV site under the tie rule; trace
     // logging and the fit measurement read the two values V gives otherwise, and the cache trace
-    // reads the work space's bytes, which V leaves as the previous read left them
+    // reads the work space's bytes, where V grows its own lanes and no state's tables
     let strict = gr.lies_in.is_none() && site.v_strict(graphs) && !fits_measure() && !log::log_enabled!(log::Level::Trace) && !super::cache_trace();
     #[cfg(test)]
     let strict = strict && !graph::V_OFF.with(std::cell::Cell::get);
@@ -1946,6 +1946,44 @@ mod tests {
         assert!(part_way > 0, "some budget closes the caches part way");
         let (capped, (bytes, closed)) = calls(Some(0));
         assert_eq!((capped == uncapped, bytes, closed), (true, 0, true), "nothing cached");
+    }
+
+    #[test]
+    fn vs_lanes_are_counted_in_the_work_space_and_freed_with_it_at_a_rows_end() {
+        // V keeps its scan's lanes per thread, as the programmes keep their tables: work space, so
+        // the row caches make room for them, and a row's end frees them with the rest once the work
+        // space is past a quarter of the thread's budget. A REF read and a carrier at an SNV, each
+        // settled by V, so no programme's table grows for them.
+        use super::super::{score, work_bytes, BUDGET_FOR_TESTS};
+        let c = random_seq(600, 61);
+        let alt = if c[300] == b'A' { "C" } else { "A" };
+        let x = row(301, &(c[300] as char).to_string(), alt);
+        let h = applied(&c, &x);
+        let s = site(&c, &x, &[], 100);
+        let v = variant(&x);
+        let end_a_row = |budget: Option<usize>| {
+            BUDGET_FOR_TESTS.with(|b| b.set(Some(budget)));
+            drop(Haplotypes::new(&v, |_| None));
+            BUDGET_FOR_TESTS.with(|b| b.set(None));
+        };
+        for (what, hap) in [("a REF read", &c), ("a carrier", &h)] {
+            let rec = record(&hap[250..350], 250, vec![Cigar::Match(100)]);
+            let read = read_view(&rec, rec.qual(), 20, &ReadRules::DNA).unwrap();
+            end_a_row(Some(0));
+            assert_eq!(work_bytes(), 0, "{what}: with no room, a row's end frees all work space");
+            let settled = graph::V_SETTLED.with(std::cell::Cell::get);
+            judge(&s, &read, 20, false);
+            assert_eq!(graph::V_SETTLED.with(std::cell::Cell::get), settled + 1, "{what}: settled by V");
+            // the read's 100 bases and more are in reach, each with five lanes of two 8-byte words
+            let (held, others) = (work_bytes(), graph::pool_bytes() + score::values_bytes());
+            assert!(held >= others + 100 * 5 * 2 * 8, "{what}: {held} bytes of work space, {others} without V's lanes");
+            end_a_row(None);
+            assert_eq!(work_bytes(), held, "{what}: with no limit, the work space is kept");
+            end_a_row(Some(4 * held));
+            assert_eq!(work_bytes(), held, "{what}: at a quarter of the budget, the work space is kept");
+            end_a_row(Some(4 * (held - 1)));
+            assert_eq!(work_bytes(), 0, "{what}: past a quarter of the budget, the work space is freed");
+        }
     }
 
     /// A record of `seq` at `pos` (all matches), named `name`, with the aligner's MAPQ and AS,
