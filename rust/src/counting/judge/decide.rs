@@ -2268,6 +2268,9 @@ mod tests {
             scorings > 2_000 && examined > 4_000 && untraced > 500 && skipped > 200 && inserted > 300 && lighter > 300,
             "{scorings} scorings, {examined} examined, {untraced} states untraced, {skipped} skipping bases, {inserted} inserting, {lighter} lighter than develop's"
         );
+        // V runs only in a read's first scoring through `score_states`; this test scores through
+        // `score_once`, the programmes' own, so each of its runs is V off already
+        assert_eq!(graph::V_SETTLED.with(std::cell::Cell::get), 0, "V settled no read here");
     }
 
     #[test]
@@ -2460,13 +2463,35 @@ mod tests {
         assert!(none.len() > 2_000 && states > 500, "{} verdicts, {states} states poisoned", none.len());
     }
 
+    /// A read's two verdicts (asking the anchor and not), each with V on and with V off. A mode
+    /// test compares each with the same verdict in its other modes, so the test holds for the
+    /// verdicts V settles and for the programmes' verdicts on those reads too. The counters the
+    /// mode tests hold to their bars (the bands the certificate decides, and the bands the gate
+    /// and the shift rule send on) count the scorings and the V-on verdicts. The V-off verdicts
+    /// leave the counters unchanged.
+    fn verdicts_v_on_and_off(site: &Site, read: &ReadView) -> Vec<(String, String)> {
+        let verdicts = |off: bool| {
+            graph::V_OFF.with(|c| c.set(off));
+            [false, true].map(|ask_anchor| (format!("verdict {ask_anchor}, V off {off}"), format!("{:?}", judge(site, read, 20, ask_anchor))))
+        };
+        let mut out = verdicts(false).to_vec();
+        let counted = (graph::CERT_DECIDED.with(std::cell::Cell::get), graph::GATE_SENT.with(std::cell::Cell::get), graph::WIDE_SENT.with(std::cell::Cell::get));
+        out.extend(verdicts(true));
+        graph::V_OFF.with(|c| c.set(false));
+        graph::CERT_DECIDED.with(|c| c.set(counted.0));
+        graph::GATE_SENT.with(|c| c.set(counted.1));
+        graph::WIDE_SENT.with(|c| c.set(counted.2));
+        out
+    }
+
     #[test]
     fn the_certificate_changes_no_score_band_path_step_or_call() {
         // Random sites (X of every kind, items beside it as contexts, long deletions among them)
         // built, and their reads (aligned through, clipped, masked, alike and nearly alike) scored
         // over both sets of the site's states and called: with the certificate deciding every band
         // it certifies (`graph::cert`), each scoring's scores, bands, paths, steps and their bytes,
-        // and each verdict, are the programme's alone; and the certificate decides bands.
+        // and each verdict, are the programme's alone; and the certificate decides bands. Each
+        // verdict is taken with V on and with V off: V settles some reads before any programme runs.
         use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
         use crate::shared::bam_utils::oracle::Lcg;
         let outputs = |off: bool| {
@@ -2484,15 +2509,20 @@ mod tests {
                         let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
                         out.push((case, i, format!("scored {k}"), scored));
                     }
-                    for ask_anchor in [false, true] {
-                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    for (what, verdict) in verdicts_v_on_and_off(&site, read) {
+                        out.push((case, i, what, verdict));
                     }
                 }
             }
             graph::CERT_OFF.with(|c| c.set(false));
             (out, graph::CERT_DECIDED.with(|c| c.replace(0)))
         };
+        graph::V_SETTLED.with(|c| c.set(0));
         let (on, decided) = outputs(false);
+        let v_settled = graph::V_SETTLED.with(|c| c.replace(0));
+        assert!(v_settled > 500, "{v_settled} first scorings settled by V in the first mode: too few to test its verdicts");
+        // six outputs a read (two scorings, four verdicts): more than 1,000 reads
+        assert!(on.len() > 6_000, "{} outputs: too few reads to test", on.len());
         let (off, none) = outputs(true);
         assert_eq!(none, 0, "the certificate off decides no band");
         assert_eq!(on.len(), off.len(), "the same sites built");
@@ -2511,7 +2541,8 @@ mod tests {
         // paths, steps and their bytes, and each verdict, are the same three ways; the gate sends
         // bands to the programme, and the certificate decides bands behind it. The shift rule is
         // off (it has its own test), so the gate sees every narrow band: with the rule on, the
-        // gate sees 8 bands at this seed, too few to test it.
+        // gate sees 8 bands at this seed, too few to test it. Each verdict is taken with V on and
+        // with V off: V settles some reads before any programme runs.
         use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
         use crate::shared::bam_utils::oracle::Lcg;
         let outputs = |cert_off: bool, gate_off: bool| {
@@ -2532,8 +2563,8 @@ mod tests {
                         let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
                         out.push((case, i, format!("scored {k}"), scored));
                     }
-                    for ask_anchor in [false, true] {
-                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    for (what, verdict) in verdicts_v_on_and_off(&site, read) {
+                        out.push((case, i, what, verdict));
                     }
                 }
             }
@@ -2542,7 +2573,12 @@ mod tests {
             graph::GATE_OFF.with(|c| c.set(false));
             (out, graph::CERT_DECIDED.with(|c| c.replace(0)), graph::GATE_SENT.with(|c| c.replace(0)))
         };
+        graph::V_SETTLED.with(|c| c.set(0));
         let (gated, decided, sent) = outputs(false, false);
+        let v_settled = graph::V_SETTLED.with(|c| c.replace(0));
+        assert!(v_settled > 500, "{v_settled} first scorings settled by V in the first mode: too few to test its verdicts");
+        // six outputs a read (two scorings, four verdicts): more than 1,000 reads
+        assert!(gated.len() > 6_000, "{} outputs: too few reads to test", gated.len());
         let (all, _, none_sent) = outputs(false, true);
         let (programme, none_decided, _) = outputs(true, false);
         assert_eq!((none_sent, none_decided), (0, 0), "the gate off sends no band on; the certificate off decides none");
@@ -2565,7 +2601,8 @@ mod tests {
         // alone (the certificate off). Each scoring's scores, bands, paths, steps and their
         // bytes, and each verdict, are the same three ways; both kinds of band occur: the rule
         // sends bands no length change widens to the programme, and the certificate decides
-        // widened bands.
+        // widened bands. Each verdict is taken with V on and with V off: V settles some reads
+        // before any programme runs.
         use crate::counting::judge::haplotypes::shared_work_tests::{built, need_case};
         use crate::shared::bam_utils::oracle::Lcg;
         let outputs = |cert_off: bool, wide_off: bool| {
@@ -2585,8 +2622,8 @@ mod tests {
                         let scored = format!("{:?} {:?} {:?} {:?} {:?} {:?} {}", s.best, s.halves, s.rows, s.copies, s.reach, s.steps, s.heap_bytes());
                         out.push((case, i, format!("scored {k}"), scored));
                     }
-                    for ask_anchor in [false, true] {
-                        out.push((case, i, format!("verdict {ask_anchor}"), format!("{:?}", judge(&site, read, 20, ask_anchor))));
+                    for (what, verdict) in verdicts_v_on_and_off(&site, read) {
+                        out.push((case, i, what, verdict));
                     }
                 }
             }
@@ -2594,7 +2631,12 @@ mod tests {
             graph::WIDE_OFF.with(|c| c.set(false));
             (out, graph::CERT_DECIDED.with(|c| c.replace(0)), graph::WIDE_SENT.with(|c| c.replace(0)))
         };
+        graph::V_SETTLED.with(|c| c.set(0));
         let (ruled, decided, sent) = outputs(false, false);
+        let v_settled = graph::V_SETTLED.with(|c| c.replace(0));
+        assert!(v_settled > 500, "{v_settled} first scorings settled by V in the first mode: too few to test its verdicts");
+        // six outputs a read (two scorings, four verdicts): more than 1,000 reads
+        assert!(ruled.len() > 6_000, "{} outputs: too few reads to test", ruled.len());
         let (every, every_decided, none_sent) = outputs(false, true);
         let (programme, none_decided, _) = outputs(true, false);
         assert_eq!((none_sent, none_decided), (0, 0), "the rule off sends no band on; the certificate off decides none");
