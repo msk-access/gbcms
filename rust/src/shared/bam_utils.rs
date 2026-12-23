@@ -7,6 +7,7 @@
 //! Used throughout `counting` (re-exported by `counting::utils`).
 
 use std::borrow::Cow;
+use std::ffi::CStr;
 
 use rust_htslib::bam::record::{Aux, Cigar, CigarString, CigarStringView};
 use rust_htslib::bam::Record;
@@ -496,6 +497,24 @@ pub(crate) fn int_tag(record: &Record, tag: &[u8]) -> Option<i64> {
     }
 }
 
+/// What a read's own tags say of its present placement, each None where the tag is absent or
+/// not an integer: the two scores of [`placement_scores`], and the edit distance (NM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlacementTags {
+    pub(crate) best: Option<i64>,
+    pub(crate) elsewhere: Option<i64>,
+    pub(crate) nm: Option<i64>,
+}
+
+/// The read's placement tags, read in one walk of its tag block ([`walked_tags`]); a block
+/// that does not walk clean is read with one request per tag.
+pub(crate) fn placement_tags(record: &Record) -> PlacementTags {
+    walked_tags(record).unwrap_or_else(|| {
+        let (best, elsewhere) = placement_scores_by_get(record);
+        PlacementTags { best, elsewhere, nm: int_tag(record, b"NM") }
+    })
+}
+
 /// The aligner's own scores for the read's present placement: its alignment score (AS) and
 /// the best score it found elsewhere (XS), each None where the tag is absent or not an
 /// integer (a character XS, as STAR and HISAT2 write for the strand, is no score).
@@ -509,6 +528,12 @@ pub(crate) fn int_tag(record: &Record, tag: &[u8]) -> Option<i64> {
 ///
 /// Callers then fall back on the mapping quality, as for a read with no XS.
 pub(crate) fn placement_scores(record: &Record) -> (Option<i64>, Option<i64>) {
+    walked_tags(record).map_or_else(|| placement_scores_by_get(record), |t| (t.best, t.elsewhere))
+}
+
+/// [`placement_scores`] with one request per tag, each a scan of the tag block from its
+/// start: for a block [`walked_tags`] does not read, and the tests' reference.
+pub(crate) fn placement_scores_by_get(record: &Record) -> (Option<i64>, Option<i64>) {
     if let Ok(Aux::String(yo)) = record.aux(b"YO") {
         if yo.starts_with("N/A") {
             return (None, None);
@@ -519,6 +544,85 @@ pub(crate) fn placement_scores(record: &Record) -> (Option<i64>, Option<i64>) {
         return (None, None);
     }
     (best, elsewhere)
+}
+
+/// The record's tag block: its bytes past the name, CIGAR, bases and qualities, empty for a
+/// read with no tags. None where the record has no data, or its data ends before the block.
+fn tag_block(record: &Record) -> Option<&[u8]> {
+    let inner = record.inner();
+    let len = usize::try_from(inner.l_data).ok().filter(|_| !inner.data.is_null())?;
+    // SAFETY: `data` is not null and holds the record's `l_data` written bytes; the slice
+    // borrows the record, so they are neither changed nor freed while it lives.
+    let bytes = unsafe { std::slice::from_raw_parts(inner.data, len) };
+    let bases = record.seq_len();
+    bytes.get(usize::from(inner.core.l_qname) + 4 * record.cigar_len() + bases.div_ceil(2) + bases..)
+}
+
+/// The integer a tag field of type `ty` holds, or None for a type that is not an integer.
+fn field_int(ty: u8, value: &[u8]) -> Option<i64> {
+    match (ty, value) {
+        (b'c', &[a]) => Some(i64::from(a as i8)),
+        (b'C', &[a]) => Some(i64::from(a)),
+        (b's', &[a, b]) => Some(i64::from(i16::from_le_bytes([a, b]))),
+        (b'S', &[a, b]) => Some(i64::from(u16::from_le_bytes([a, b]))),
+        (b'i', &[a, b, c, d]) => Some(i64::from(i32::from_le_bytes([a, b, c, d]))),
+        (b'I', &[a, b, c, d]) => Some(i64::from(u32::from_le_bytes([a, b, c, d]))),
+        _ => None,
+    }
+}
+
+/// The placement tags in one walk of the tag block, as htslib's requests read them: the
+/// first field of each tag counts, whatever its type, and the walk stops where it has all
+/// four. None where it meets a field it cannot pass before that (one cut short, a text with
+/// no end, an unknown type or array item): the requests then decide, and htslib writes what
+/// it writes for a damaged record.
+#[inline(never)] // named in a profile
+fn walked_tags(record: &Record) -> Option<PlacementTags> {
+    let mut rest = tag_block(record)?;
+    // each None until its tag's first field
+    let (mut unplaced, mut best, mut elsewhere, mut nm) = (None, None, None, None);
+    // one or two bytes left over are no field
+    while let &[t0, t1, ty, ref value @ ..] = rest {
+        let len = match ty {
+            b'A' | b'c' | b'C' => 1,
+            b's' | b'S' => 2,
+            b'i' | b'I' | b'f' => 4,
+            b'd' => 8,
+            b'Z' | b'H' => CStr::from_bytes_until_nul(value).ok()?.to_bytes_with_nul().len(),
+            b'B' => {
+                let &[item, n0, n1, n2, n3] = value.first_chunk()?;
+                let width = match item {
+                    b'A' | b'c' | b'C' => 1,
+                    b's' | b'S' => 2,
+                    b'i' | b'I' | b'f' => 4,
+                    b'd' => 8,
+                    _ => return None,
+                };
+                usize::try_from(5 + width * u64::from(u32::from_le_bytes([n0, n1, n2, n3]))).ok()?
+            }
+            _ => return None,
+        };
+        let (value, after) = value.split_at_checked(len)?;
+        match &[t0, t1] {
+            b"YO" if unplaced.is_none() => {
+                let text = matches!(ty, b'Z' | b'H');
+                unplaced = Some(text && value.starts_with(b"N/A") && std::str::from_utf8(value).is_ok());
+            }
+            b"AS" if best.is_none() => best = Some(field_int(ty, value)),
+            b"XS" if elsewhere.is_none() => elsewhere = Some(field_int(ty, value)),
+            b"NM" if nm.is_none() => nm = Some(field_int(ty, value)),
+            _ => {}
+        }
+        if unplaced.is_some() && best.is_some() && elsewhere.is_some() && nm.is_some() {
+            break;
+        }
+        rest = after;
+    }
+    let (best, elsewhere, nm) = (best.flatten(), elsewhere.flatten(), nm.flatten());
+    if unplaced == Some(true) || (best == Some(0) && elsewhere == Some(0)) {
+        return Some(PlacementTags { best: None, elsewhere: None, nm });
+    }
+    Some(PlacementTags { best, elsewhere, nm })
 }
 
 /// Seeded random reads for the tests of the read cache and of the rules that read it.
@@ -1029,8 +1133,9 @@ pub(crate) mod oracle {
 mod tests {
     use super::*;
     use rust_htslib::bam::record::Aux;
+    use rust_htslib::htslib;
 
-    use super::oracle::{cluster, interval, meets, query_len, random_cigar, record, Lcg};
+    use super::oracle::{cluster, interval, meets, pair, query_len, random_cigar, record, Lcg};
 
     /// Develop's fragment span, adapter test and clip, each decoding the CIGAR afresh at
     /// every read of it: the reference the one-decode clip is checked against.
@@ -1631,5 +1736,166 @@ mod tests {
     fn placement_scores_ignore_a_yo_that_is_not_a_string() {
         let r = tagged(vec![(b"AS", Aux::I32(52)), (b"XS", Aux::I32(52)), (b"YO", Aux::I32(0))]);
         assert_eq!(placement_scores(&r), (Some(52), Some(52)));
+    }
+
+    /// One field of a tag block as its bytes, and whether a walk of the block cannot pass it:
+    /// a type or an array item with no size of its own, or an array said to be longer than
+    /// the block.
+    fn tag_field(rng: &mut Lcg) -> (Vec<u8>, bool) {
+        const READ: [&[u8; 2]; 4] = [b"YO", b"AS", b"XS", b"NM"];
+        const OTHER: [&[u8; 2]; 8] = [b"MD", b"RG", b"SA", b"XA", b"YS", b"OY", b"As", b"MN"];
+        const SIZED: [(u8, usize); 9] =
+            [(b'c', 1), (b'C', 1), (b'A', 1), (b's', 2), (b'S', 2), (b'i', 4), (b'I', 4), (b'f', 4), (b'd', 8)];
+        const TEXT: [&[u8]; 9] = [b"N/A", b"N/A:1234", b"N/A\xff", b"", b"N/", b"n/a", b"5M1D", b" N/A", b"\xffN/A"];
+        let random = |rng: &mut Lcg, n: usize| -> Vec<u8> { (0..n).map(|_| rng.below(256) as u8).collect() };
+        let read = rng.chance(3, 5);
+        let tag = if read { READ[rng.below(4) as usize] } else { OTHER[rng.below(8) as usize] };
+        let mut out = tag.to_vec();
+        // YO is mostly text and the others mostly integers, as aligners write them
+        if rng.chance(if tag == b"YO" { 4 } else { 1 }, 5) {
+            out.push(if rng.chance(1, 4) { b'H' } else { b'Z' });
+            out.extend(TEXT[rng.below(9) as usize]);
+            out.push(0);
+            return (out, false);
+        }
+        if rng.chance(1, 25) {
+            out.push(b"x0 \0"[rng.below(4) as usize]);
+            let n = rng.below(12) as usize;
+            out.extend(random(rng, n));
+            return (out, true);
+        }
+        let (ty, width) = SIZED[rng.below(9) as usize];
+        if rng.chance(1, 6) {
+            // htslib sizes an array item of the first three types here by the type's own letter,
+            // and knows no size for the fourth
+            let (ty, width, odd) = match rng.below(12) {
+                0 => (b'Z', 90, true),
+                1 => (b'H', 72, true),
+                2 => (b'B', 66, true),
+                3 => (b'x', 1, true),
+                _ => (ty, width, false),
+            };
+            // few items, or a count that fills the second or the third of its four bytes
+            let n = match rng.below(48) {
+                0 => 256 + rng.below(600) as usize,
+                1 if width == 1 => 65_536 + rng.below(4) as usize,
+                _ => rng.below(4) as usize,
+            };
+            // a count whose length in bytes, in 32 bits, is that of `n` items
+            let wraps = width == 4 && !read && rng.chance(1, 4);
+            out.extend([b'B', ty]);
+            out.extend((n as u32 + if wraps { 1 << 30 } else { 0 }).to_le_bytes());
+            out.extend(random(rng, n * width));
+            return (out, odd || wraps);
+        }
+        out.push(ty);
+        out.extend(match rng.below(6) {
+            0 | 1 => vec![0; width],
+            // a number whose bytes read as YO's text
+            2 => b"N/A:1234"[..width].to_vec(),
+            _ => random(rng, width),
+        });
+        (out, false)
+    }
+
+    /// A random read whose tag block is `block`, byte for byte: its name, CIGAR and length
+    /// random, half of them passed through `clip_to_fragment`, which moves the block.
+    fn with_tag_block(rng: &mut Lcg, block: &[u8]) -> Record {
+        loop {
+            let (name, cigar) = (vec![b'r'; 1 + rng.below(12) as usize], random_cigar(rng));
+            let pos = rng.below(5_000) as i64;
+            let mut rec = record(rng, &name, cigar, pos);
+            // written as one field of at least a tag and a type, then cut to the block's length
+            let mut bytes = block.to_vec();
+            bytes.resize(block.len().max(3), 0);
+            let value = &bytes[3..];
+            let inner = rec.inner_mut();
+            let end = inner.l_data + block.len() as i32;
+            // SAFETY: htslib copies the tag, the type and `value` into the record's own memory,
+            // which it grows to hold them.
+            let rc = unsafe {
+                htslib::bam_aux_append(inner, bytes.as_ptr().cast(), bytes[2] as _, value.len() as i32, value.as_ptr())
+            };
+            assert_eq!(rc, 0);
+            inner.l_data = end;
+            if rng.chance(1, 2) {
+                return rec;
+            }
+            pair(rng, &mut rec);
+            if let Some(rec) = clip_to_fragment(rec) {
+                return rec;
+            }
+        }
+    }
+
+    #[test]
+    fn one_walk_of_the_tags_reads_what_a_request_per_tag_reads() {
+        // Random tag blocks byte by byte: the four tags, others and look-alikes, each more than
+        // once at times, of every type; text of every kind, text that is not UTF-8; arrays; a
+        // field cut short, a text with no end, an unknown type, an array longer than the block;
+        // one or two bytes left over. The walk reads what htslib's four scans read, wherever the
+        // block lies in the record; and it reads every block that is whole up to the field where
+        // it has all four, and no other. That last part asks the walk itself: were it to start in
+        // the wrong place, the requests would give the same values, only slower.
+        //
+        // SAFETY: a plain get and set of htslib's log level (a request writes a line for a
+        // damaged block).
+        let level = unsafe { htslib::hts_get_log_level() };
+        unsafe { htslib::hts_set_log_level(htslib::htsLogLevel_HTS_LOG_OFF) };
+        const READ: [&[u8]; 4] = [b"YO", b"AS", b"XS", b"NM"];
+        let mut rng = Lcg::new(0x0335_4a65);
+        let (mut whole, mut past, mut not) = (0, 0, 0);
+        let (mut scored, mut placeholder, mut by_get) = (0, 0, 0);
+        for case in 0..60_000 {
+            let mut fields: Vec<(Vec<u8>, bool)> = (0..rng.below(12)).map(|_| tag_field(&mut rng)).collect();
+            match rng.below(6) {
+                // the last field cut short, to its tag and type or more, or to one or two bytes
+                0 => {
+                    if let Some((bytes, damaged)) = fields.last_mut() {
+                        let kept = 1 + rng.below(bytes.len() as u64 - 1) as usize;
+                        *bytes = bytes[..kept].to_vec();
+                        *damaged = kept > 2;
+                    }
+                }
+                1 => fields.push((b"NM"[..1 + rng.below(2) as usize].to_vec(), false)),
+                _ => {}
+            }
+            // what a walk meets first: all four tags, damage, or the end
+            let (mut seen, mut clean) = (Vec::new(), true);
+            for (bytes, damaged) in &fields {
+                clean = !damaged;
+                let tag = &bytes[..bytes.len().min(2)];
+                if bytes.len() > 2 && READ.contains(&tag) && !seen.contains(&tag) {
+                    seen.push(tag);
+                }
+                if !clean || seen.len() == 4 {
+                    break;
+                }
+            }
+            let block: Vec<u8> = fields.iter().flat_map(|(bytes, _)| bytes.clone()).collect();
+            let rec = with_tag_block(&mut rng, &block);
+            let (best, elsewhere) = placement_scores_by_get(&rec);
+            let want = PlacementTags { best, elsewhere, nm: int_tag(&rec, b"NM") };
+            let what = block.escape_ascii();
+            assert_eq!(walked_tags(&rec).is_some(), clean, "case {case}: {what}");
+            assert_eq!(placement_tags(&rec), want, "case {case}: {what}");
+            assert_eq!(placement_scores(&rec), (best, elsewhere), "case {case}: {what}");
+            let counted = match (clean, fields.iter().any(|(_, damaged)| *damaged)) {
+                (true, false) => &mut whole,
+                (true, true) => &mut past,
+                (false, _) => &mut not,
+            };
+            *counted += 1;
+            let zeros = int_tag(&rec, b"AS") == Some(0) && int_tag(&rec, b"XS") == Some(0);
+            scored += usize::from(clean && best.is_some() && elsewhere.is_some());
+            placeholder += usize::from(clean && zeros);
+            by_get += usize::from(!clean && (best.is_some() || elsewhere.is_some() || want.nm.is_some()));
+        }
+        unsafe { htslib::hts_set_log_level(level) };
+        assert!(whole > 20_000 && past > 500 && not > 5_000, "{whole} whole, {past} damaged past the stop, {not} not walked");
+        assert!(scored > 1_000 && placeholder > 200 && by_get > 1_000, "{scored} scored, {placeholder} placeholders, {by_get} by request");
+        // a record with nothing after its name
+        let none = PlacementTags { best: None, elsewhere: None, nm: None };
+        assert_eq!((walked_tags(&Record::new()), placement_tags(&Record::new())), (Some(none), none));
     }
 }
