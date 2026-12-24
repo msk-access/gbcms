@@ -126,12 +126,14 @@ mod tests {
     /// The workers that have ended, their thread-locals released too.
     static ENDED: AtomicUsize = AtomicUsize::new(0);
 
-    /// A thread-local whose release takes a while, as an allocator's per-thread part may.
+    /// A thread-local whose release takes a while, as an allocator's per-thread part may. The
+    /// release cannot wait for the pool's end (that waits for the release), so it takes a fixed
+    /// time: a pool that does not wait passes only if the test stalls that long just after it.
     struct SlowRelease;
 
     impl Drop for SlowRelease {
         fn drop(&mut self) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(100));
             ENDED.fetch_add(1, SeqCst);
         }
     }
