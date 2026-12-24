@@ -67,7 +67,7 @@ piece of the read and ties ALT. It is a separate scorer question.
 | J1, tests under the judge (#332) | not started | 201 failures on develop 3be1765b (147 in the 6.7.0 round; that list is not kept, so the rise is not attributed). 103 are the judge refusing RNA. 98 are DNA tests in 22 files: the read-judgment spec cases 29, the masked-repeat contract 15, the long-deletion contract 10, the locus-alleles and complex-exact contracts 8 each. Neither binning-invariance failure breaks the invariant: one compares the rules path's routing, which a judge-only suite cannot do; the other is an RNA refusal. |
 | J2, RNA under the judge (#333) | not started; the judge refuses RNA | the tier has 33 RNA runs of 411 |
 | J3, acceptance (#334) | not started | the batch arms for `--min-baseq` 0, 10, 30 exist (batch680) |
-| J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73), 2026-12-13 (pf101, after #335 phase 2) and 2026-12-19 (pf121, after phase 3), not met | pf121: met in 4 of 8 cells, at the line in 1, under 1.5 in 2, above 1.5 in 1 (ACCESS 20,000 × 1, 2.37); not level; table in 1.4 |
+| J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73), 2026-12-13 (pf101, after #335 phase 2), 2026-12-19 (pf121, after phase 3) and 2026-12-23 (pf137, with V, R1 and R3) | pf137: met in 7 of 8 cells, 1.41 in the last (ACCESS 20,000 × 1); not level (pf139, 2026-12-24: 1.90 on ACCESS and 1.35 on IMPACT at 40,000 rows), a known limit (decided 2026-12-24, `335-v.md` §8, §11); the bound of 1.5 is met in every cell; table in 1.4 |
 | J5, HPC gate (#336) | not started | |
 | J6, switch-over (#337) | not started | 14 TEMPORARY judge switches to remove; `--rescue-homopolymer` to remove (#261) |
 | Before #331 | #401 (a found allele's share), #405 (DP for off-anchor reads) | not started; batch680 holds their arms |
@@ -92,14 +92,12 @@ case. It is read again when J1 is worked (Stage 4.1).
 
 ### 1.4 Speed (the floor: faster than the C++ GetBaseCountsMultiSample 1.2.5)
 
-Amended (operator, 2026-12-01: "if we have higher accuracy then we can compromise on speed, but it
-should not increase linearly"): where the judge is measurably more accurate, it may be slower than
-the C++ tool, but its slowdown must not grow with the input (rows, BAMs, depth). The bound (operator,
-2026-12-01: "yes, level ratio, max 1.5x"; "we should always aim for fast but if not possible the max is
-1.5 for more than that we need to discuss"; "again accuracy is the key"): the aim stays faster than the
-C++ tool. Only where the judge is more accurate and cannot reach that, its ratio to the C++ tool's
-median wall time does not climb from the kit's small cells to its large ones, and no cell is above 1.5.
-A cell above 1.5 goes to the operator, and is never solved by giving up accuracy; memory `speed-floor`.
+Amended 2026-12-01 and 2026-12-24: the aim stays faster than the C++ tool. Only where the judge is measurably
+more accurate and cannot reach that, it may be slower: at most 1.5 times the C++ tool's median wall time in every
+cell of the kit (up to 20,000 rows on one BAM, and 5,000 rows on 9 or 10 BAMs). A cell above 1.5 goes to the
+operator, and is never solved by giving up accuracy. The limit that the ratio must not climb with rows, BAMs or
+depth is withdrawn (2026-12-24, `335-v.md` §8 and §11); the climb past 20,000 rows is a known limit, with its
+numbers in memory `speed-floor`.
 
 Measured on HPC with the pf71 kit's production tasks (whole nodes, untraced, 3 repeats, the
 median wall time): on 2026-10-30 (pf71, develop fe34f443) and on 2026-11-13 (pf73, develop
@@ -136,6 +134,14 @@ phase 2's build dv6d28 on the same nodes; plan `335-floor-pf121.md` §6):** the 
 40% cut in the judge's time beyond the rules path for 1.5 and 63% for 1.0. The ratio still climbs with rows,
 so it is not level. Against phase 2's build on the same nodes, the judge takes 0.745 of the wall time and
 its own CPU (judge less rules) 0.701; the rules path did not move.
+
+**With V, R1 and R3 (pf137, 2026-12-23, the engine of PR #479, build o335r3; pf121's tasks, C++ and o335c1 on the
+same nodes; `335-v.md` §10):** the MAFs of both builds are the same. The judge meets the floor in 7 cells: IMPACT
+0.26, 0.45 and 0.92 at 1,000, 5,000 and 20,000 rows, 0.51 at 5,000 × 10; ACCESS 0.27, 0.65 at 1,000 and 5,000 rows,
+0.84 at 5,000 × 9. ACCESS 20,000 × 1 is at 1.41, under 1.5. The rules path is at 0.14 to 0.23. The ratio still climbs
+with rows, so it is not level: at 40,000 rows on one BAM it is 1.90 on ACCESS and 1.35 on IMPACT (pf139, 2026-12-24,
+`335-v.md` §11). The judge's cost for an added row is steady and the C++ tool's falls. The rules path is level
+from 20,000 rows up (0.19 and 0.23).
 
 "Judge less rules" is the time the judge takes beyond the rules path on the same task. "C++ less
 rules" is the most it may take and still meet the floor, if the work both paths share (the
@@ -306,8 +312,10 @@ The trial's verdict comes after 2.2: every bar on two of the three items, and ba
 #335 with #150, #312, #412 and #406, built in the order of the gains measured in 1.4. Each change
 proves that it moves no count (binning invariance; every arm identical). Done when the floor holds
 on the pf71 kit (HPC) and the judge stays within 2 times the rules path's wall time per arm; or,
-where the judge is more accurate, when its ratio to the C++ tool stays level across the kit's cells
-and is at most 1.5 in every cell; a cell above 1.5 goes to the operator (amended 2026-12-01, §1.4).
+where the judge is more accurate, when its ratio to the C++ tool is at most 1.5 in every cell of the kit; a
+cell above 1.5 goes to the operator (amended 2026-12-01 and 2026-12-24, §1.4). **The speed bar is met
+2026-12-23** (pf137, the engine of PR #479). Still open in this stage: R3's merge, and what is left of #150,
+#312, #412 and #406.
 
 ### Stage 4: the default
 
