@@ -26,6 +26,11 @@ thiserror = "2.0"
 anyhow = "1.0"
 bio-types = "1.0"
 rayon = "1.10"
+# The extension's global allocator (lib.rs): it takes and gives back memory faster than the
+# system's. local_dynamic_tls: the thread storage for a library that Python loads later; with
+# the default one the load can fail when the process has little of that storage left. No
+# `override`: Python, htslib and polars keep their own allocators.
+mimalloc = { version = "3.7.3", features = ["local_dynamic_tls"] }
 bio = "~4.2"  # minor releases have changed numerics (4.1 fixed the PairHMM): re-measure before moving
 log = "0.4"
 pyo3-log = "0.13.4"

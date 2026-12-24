@@ -41,6 +41,16 @@ def test_the_extension_links_no_libcurl_and_no_openssl():
     assert "curl" not in htslib["features"], htslib
 
 
+def test_the_allocator_fits_a_library_that_python_loads():
+    """mimalloc serves our Rust code only. Its default thread storage is for programs: a library
+    loaded later can fail to load with it, so `local_dynamic_tls` is on. `override` would replace
+    the allocator of the whole process (Python, htslib, polars), so it is off."""
+    mimalloc = _toml(ROOT / "rust" / "Cargo.toml")["dependencies"]["mimalloc"]
+    assert mimalloc["features"] == ["local_dynamic_tls"], mimalloc
+    locked = [p for p in _toml(ROOT / "rust" / "Cargo.lock")["package"] if "mimalloc" in p["name"]]
+    assert {p["name"] for p in locked} == {"mimalloc", "libmimalloc-sys"}, locked
+
+
 def test_the_release_builds_the_linux_wheel_for_rhel_8():
     steps = _jobs("release.yml")["linux"]["steps"]
     build = next(s for s in steps if s.get("uses") == "./.github/actions/linux-wheel")

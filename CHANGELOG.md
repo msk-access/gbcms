@@ -277,6 +277,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      error.
   Plan: `docs/harness/plans/335-phase2.md`.
 
+### Changed — speed: a faster allocator (#335)
+
+- The engine's Rust code takes its memory from mimalloc 3.7.3, which is built into the extension (a new C
+  dependency, MIT licence), in place of the system's allocator. Python, htslib and polars keep their own. No
+  count, output field or `--verbose` line changes (3,520 local runs, and every MAF of the x86 runs). On the
+  production speed cells (x86, IMPACT and ACCESS, 1 BAM and a fill-out), the sequence judge takes 0.966 of its
+  earlier CPU time over the 8 cells (lower in each), the default path 1.011 (its highest cell 1.024); peak memory
+  is at most 1.06 times. On an M-series Mac the runs of 5 s or more take 0.94 to 1.00 of their CPU time, and
+  peak memory is 0.72 to 1.34 times. Runs end cleanly: 0 bad exits in 20,000 on each of the two machines. Plan:
+  `docs/harness/plans/335-r3.md`.
+
 ### Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)
 
 - Decided, no count change (decided 2026-11-11). RJ-33: the allele comes from the read's own

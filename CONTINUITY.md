@@ -6,7 +6,14 @@
 
 _Last updated: 2026-12-23_
 
-## Resume here — #335 phase 3 after R1 (2026-12-23)
+## Resume here — #335 phase 3, R3 built (2026-12-23)
+
+R3 (the wait for the worker threads, and mimalloc 3.7.3 as the engine's allocator; plan
+`docs/harness/plans/335-r3.md`) is built on `feature/335-r3` and passed gates 1 to 5 (§9): the judge's CPU on x86
+0.966 of develop's over the 8 cells (lower in 8 of 8), the default path 1.011, 0 differences, 0 bad exits. mimalloc
+stays although November's crash is not explained (R3-d, 2026-12-23). Next, each on the operator's word: the PR (gate
+6, the wheels and the image, runs in its CI); the merge, no earlier than 2026-12-30, with mimalloc's open reports
+read again; then the measured ratio against the C++ tool (`335-v.md` §5), and the level limit with it.
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
@@ -45,7 +52,8 @@ The rule (operator, 2026-11-14): speed is never bought with accuracy; a change i
 field of every row is identical on every set, and the whole `--verbose` log too. Every change below met it
 on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in every compare.
 - **Merged, stage 1:** S1, build settings (#439); S4, RNA and small items (#440, its fix #441). S1b
-  (mimalloc) was dropped: 1 judge run in about 3,500 ended with a segmentation fault at exit.
+  (mimalloc 3.3.2) was dropped: 1 judge run in about 3,500 ended with a segmentation fault at exit. R3 brings
+  mimalloc back as 3.7.3, with the wait for the workers (`335-r3.md`).
 - **Merged, phase 2:** S2, shared scans (#443); S3a, the judge's small proved items (#444); source fix B,
   each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
@@ -175,12 +183,13 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      was complete, and the rerun was identical. It is in the harness's "Known effects" with its evidence. A
      fix (gbcms redraws the bar from its own thread and waits for it) is merged (2026-12-22, PR #477,
      32ba0be1). S1b's fault at exit had the same rate; its cause is not known (three candidates, `335-r3.md`
-     §2). R3's exit test (§5) runs on builds that have the fix.
+     §2). R3's exit test ran on builds that have the fix: 0 bad exits in 20,000 plain runs on the Mac of develop's
+     build, of 3.3.2 without the wait and of R3, and in 20,000 of R3 on x86 (`335-r3.md` §9).
   5. F1 (`335-phase2.md` §3.8): the long-deletion junction judge's scan reads past the one-row window
      (invariant 1, test geometry only), for its own ticket.
 - **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_r1`
-  (the engine of develop 2c16c2b6; on HPC `o335r1`). `src_c1` (HPC `o335c1`)
-  stays for the ratio run (`335-v.md` §5). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The HPC
+  (the engine of develop 2c16c2b6; on HPC `o335r1`) until R3 merges, then `src_r3` (HPC `o335r3`). `src_c1`
+  (HPC `o335c1`) stays for the ratio run (`335-v.md` §5). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The HPC
   ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
 
 ## Now — 6.8.0 starts (tracker #420)
