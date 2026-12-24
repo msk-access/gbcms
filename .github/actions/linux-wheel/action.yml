@@ -58,3 +58,23 @@ runs:
           elif command -v apt-get &> /dev/null; then
             $SUDO apt-get update && $SUDO apt-get install -y zlib1g-dev libbz2-dev liblzma-dev clang libclang-dev
           fi
+
+    - name: The library keeps its allocator to itself
+      shell: bash
+      env:
+        OUT: ${{ inputs.out }}
+      run: |
+        # The engine has its own allocator. A memory function among the names the library
+        # offers could take the place of the whole process's. And a library that needs static
+        # thread storage can fail to load into a Python that already runs.
+        unzip -q "$OUT"/*.whl 'gbcms/_rs*.so' -d "$RUNNER_TEMP/wheel"
+        cd "$RUNNER_TEMP/wheel"
+        nm -D --defined-only gbcms/_rs*.so > names.txt
+        readelf -d gbcms/_rs*.so > dynamic.txt
+        cat names.txt dynamic.txt
+        # both lists were read: the module's entry point, and the libraries it needs
+        grep -qE ' PyInit__rs$' names.txt
+        grep -q NEEDED dynamic.txt
+        memory='malloc|calloc|realloc|reallocarray|free|cfree|memalign|aligned_alloc|posix_memalign|valloc|pvalloc|malloc_usable_size'
+        if grep -E " (_*(libc_)?($memory)|_?mi_.*|_Z(n[wa]|d[la]).*)(@.*)?\$" names.txt; then exit 1; fi
+        if grep STATIC_TLS dynamic.txt; then exit 1; fi

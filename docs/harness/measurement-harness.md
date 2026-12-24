@@ -187,7 +187,15 @@ Each was traced once; do not trace it again.
   bar tells its refresh thread to stop but does not wait for it, and CPython 3.12's own source says that this moment
   is not safe for such a thread (`_PyThreadState_MustExit`). Up to 148 of 200 such threads were still alive at exit;
   the crash itself did not come back in 800 tries. Read the crash report's frames before you call a -11 this effect
-  (`exitcrash/frames.py` prints the frames only); any frame in `gbcms._rs` is a new crash.
+  (`exitcrash/frames.py` prints the frames only); any frame in `gbcms._rs` is a new crash. Since gbcms waits for the
+  bar's thread (2026-12-22) it has not come back: 0 bad exits in 20,000 plain runs of develop's build on the Mac
+  (2026-12-23, `r3/exit_runs.py`; `335-r3.md` §9). From R3 on, the extension also holds mimalloc: a frame of its own
+  is a new crash too.
+- **A longer row list changes a few of the rows it shares with a shorter one** (#335, HPC pf139, 2026-12-24, plan
+  `335-v.md` §11). A row's counts depend, by rule, on the other listed alleles that overlap it and, for the judge, on
+  the rows within a read's reach. So two runs with different lists are never compared field by field: run
+  `hpc/kit/cmp_rows_partners.py` with the build's Python. It stops only on a row that differs although its partners
+  are the same (0 of 20,000 rows on each assay and path).
 - **Tools** (`d334/bin/`, public HG002 only, since they print positions): `norun334.py` is the no-run bar. It sorts
   each changed no-run row into qval-only, ref-guard or unexplained (`tree TREE FASTA OPT...` for the RNA chunk tree
   `d334/rna_tree/`, `pair BASE NEW FASTA` for DNA). Trace only the unexplained rows: `hpc/kit/trace334.sbatch`,

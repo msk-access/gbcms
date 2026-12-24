@@ -4,9 +4,21 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
-## Resume here — #335 phase 3 after V (2026-12-22)
+## Resume here — #335 phase 3, R3 built (2026-12-23)
+
+R3 (the wait for the worker threads, and mimalloc 3.7.3 as the engine's allocator; plan
+`docs/harness/plans/335-r3.md`) is built on `feature/335-r3` and passed gates 1 to 5 (§9): the judge's CPU on x86
+0.966 of develop's over the 8 cells (lower in 8 of 8), the default path 1.011, 0 differences, 0 bad exits. mimalloc
+stays although November's crash is not explained (R3-d, 2026-12-23). Its PR into develop is open (#479; gate 6, the
+wheels and the image, runs in its CI). The ratio against the C++ tool is measured with it (pf137, 2026-12-23,
+`335-v.md` §10): the judge is at 0.26 to 0.92 in 7 of 8 cells and at 1.41 in ACCESS 20,000 × 1, under 1.5; it still
+climbs with rows (pf139, §11: 1.90 on ACCESS and 1.35 on IMPACT at 40,000 rows on one BAM). Decided 2026-12-24: the
+bound is at most 1.5 in every cell of the kit, up to 20,000 rows on one BAM, which is met; the level limit is
+withdrawn, and the climb past 20,000 rows is a known limit (`335-v.md` §8). Next, on the operator's word: R3's merge,
+no earlier than 2026-12-30, with mimalloc's open reports read again and the Mac wheel's jobs run on the head; then
+what is left of Stage 3's other tickets (#150, #312, #412, #406).
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
@@ -35,7 +47,7 @@ no placement in either other-base graph) with its proof; the counter builds `d5t
 (batches pf125 and pf126, the 8 DNA cells, every MAF the same): D1 is sound on every cell (0 violations, 0 verdicts
 changed), D's ceiling measured directly is 20.8% of the floor cell's judge time, D1 in the step loop keeps
 12.0% with the lean scan (about 13.9% with the scan held to the reach): a ratio of about 2.04, about 1.84 with
-R1 and R3 at their ceilings (`335-d.md` §7). D7 decided 2026-12-20, (a): 1.5 stays the bar on that cell (`335-floor-pf121.md` §10: the ratio climbs with rows because the judge's cost per row is steady and the C++ tool's falls; a larger exact class V, the verdict from scans, is counted next: its reader table, the scans' cost, the share settled, before D1 or V is built). V counted 2026-12-20 (pf127, `335-floor-pf121.md` §11): sound on every cell, settles 94.5% of bucket (0, −4), 48.7% of the base on that cell, but its scans as built cost 35.7%, so it nets 13.8% with D1, no more than D1 alone; 1.5 needs the scans at 19.8 µs per strict scoring (now 33.5). D8 decided 2026-12-21, (a): V's scans made lean in the harness tree and counted again (pf128, `335-floor-pf121.md` §12): 10.3 µs per strict scoring, the same verdicts on every cell, V with D1 nets 38.9% on that cell (a ratio of about 1.45, about 1.25 with R1 and R3 at their ceilings, projected); next, V's build plan (D1 as its first part), then R1 and R3, then the ratio measured. V's build plan is written (2026-12-21, `docs/harness/plans/335-v.md`): Part A V before any state runs (proof V1 to V6 on D1's L1 to L5, the readers, the tests ported from d5t v8), with the 18-arm gate, solo timing on every local arm (RNA and production-like included) and pf116's HPC timing; then R1, R3 and pf121's ratio; Part B (D1's skip in the step loop) only if that ratio needs it (B1, decided 2026-12-21 after a review of the goal). The review: from the judge's whole CPU the floor cell projects to about 1.47 to 1.53 with V, so R1 and R3 are needed for a margin; the level limit stays unmet by any exact option known and goes to the operator with V's measured table. Part A's task plan: `docs/harness/plans/335-v-tasks.md` (2026-12-21; branch `feature/335-v` from develop 868c15eb, baseline clippy 0, cargo test 649, pytest 3,678). **Part A (V) is committed on `feature/335-v` (0e8c8d57, 2026-12-21; not pushed).** Its gates and HPC timing passed (pf129, `335-floor-pf121.md` §13): the 18-arm gate has 0 differences, every HPC MAF is the same, and the judge's own CPU is 0.627 of develop's (the floor cell's whole judge run 0.650). The local solo timing on every arm meets its bar (0 arms of 5 s or more over 1.03 in CPU; every MAF the same; `335-floor-pf121.md` §13). Follow-ups on the branch: the clippy 1.99 test fix and the results (6892979a); the release graph tests in the qa-check gate (90b0b6e7); the certificate, gate and shift-rule tests take each verdict with V on and with V off (decided 2026-12-21). V is in develop at 8ed0ba83 (2026-12-22, PR #475; `335-v.md` §9). R1, the four alignment tags read in one pass, is built on `feature/335-r1` (2026-12-22; every gate passed, `335-r1.md` §7: the judge's own CPU on x86 is 0.974 of develop's, level on the Mac). Next, each on the operator's word: R1's merge, then R3 (`335-v.md` §5), then pf121's ratio with V, and the level limit (`335-v.md` §8). #333
+R1 and R3 at their ceilings (`335-d.md` §7). D7 decided 2026-12-20, (a): 1.5 stays the bar on that cell (`335-floor-pf121.md` §10: the ratio climbs with rows because the judge's cost per row is steady and the C++ tool's falls; a larger exact class V, the verdict from scans, is counted next: its reader table, the scans' cost, the share settled, before D1 or V is built). V counted 2026-12-20 (pf127, `335-floor-pf121.md` §11): sound on every cell, settles 94.5% of bucket (0, −4), 48.7% of the base on that cell, but its scans as built cost 35.7%, so it nets 13.8% with D1, no more than D1 alone; 1.5 needs the scans at 19.8 µs per strict scoring (now 33.5). D8 decided 2026-12-21, (a): V's scans made lean in the harness tree and counted again (pf128, `335-floor-pf121.md` §12): 10.3 µs per strict scoring, the same verdicts on every cell, V with D1 nets 38.9% on that cell (a ratio of about 1.45, about 1.25 with R1 and R3 at their ceilings, projected); next, V's build plan (D1 as its first part), then R1 and R3, then the ratio measured. V's build plan is written (2026-12-21, `docs/harness/plans/335-v.md`): Part A V before any state runs (proof V1 to V6 on D1's L1 to L5, the readers, the tests ported from d5t v8), with the 18-arm gate, solo timing on every local arm (RNA and production-like included) and pf116's HPC timing; then R1, R3 and pf121's ratio; Part B (D1's skip in the step loop) only if that ratio needs it (B1, decided 2026-12-21 after a review of the goal). The review: from the judge's whole CPU the floor cell projects to about 1.47 to 1.53 with V, so R1 and R3 are needed for a margin; the level limit stays unmet by any exact option known and goes to the operator with V's measured table. Part A's task plan: `docs/harness/plans/335-v-tasks.md` (2026-12-21; branch `feature/335-v` from develop 868c15eb, baseline clippy 0, cargo test 649, pytest 3,678). **Part A (V) is committed on `feature/335-v` (0e8c8d57, 2026-12-21; not pushed).** Its gates and HPC timing passed (pf129, `335-floor-pf121.md` §13): the 18-arm gate has 0 differences, every HPC MAF is the same, and the judge's own CPU is 0.627 of develop's (the floor cell's whole judge run 0.650). The local solo timing on every arm meets its bar (0 arms of 5 s or more over 1.03 in CPU; every MAF the same; `335-floor-pf121.md` §13). Follow-ups on the branch: the clippy 1.99 test fix and the results (6892979a); the release graph tests in the qa-check gate (90b0b6e7); the certificate, gate and shift-rule tests take each verdict with V on and with V off (decided 2026-12-21). V is in develop at 8ed0ba83 (2026-12-22, PR #475; `335-v.md` §9). R1, the four alignment tags read in one pass, is in develop at 2c16c2b6 (2026-12-23, PR #478; every gate passed, `335-r1.md` §7: the judge's own CPU on x86 is 0.974 of develop's, level on the Mac). R3, a faster allocator, has its plan page (2026-12-23, `docs/harness/plans/335-r3.md`; built the same day, above): the engine waits for its worker threads, then mimalloc 3.7.3, with the exit test first. R3's decisions are made (2026-12-23, its §8, (a) for each): mimalloc 3.7.3, merged no earlier than 2026-12-30; the wait for the workers stays in any case; the allocator is kept only if the judge run's CPU is at most 0.98 of develop's and lower in at least 6 of 8 cells. The ratio with V, R1 and R3 is measured (pf137, 2026-12-23, `335-v.md` §10; above). The level limit is withdrawn (2026-12-24, `335-v.md` §8). Next, on the operator's word: R3's merge (no earlier than 2026-12-30, after gate 6 on the head of PR #479). #333
 (the RNA judge) resumes from `docs/harness/plans/333-rna-judge.md` §7, its last entry. Older resume notes
 are in the archive.
 
@@ -45,7 +57,8 @@ The rule (operator, 2026-11-14): speed is never bought with accuracy; a change i
 field of every row is identical on every set, and the whole `--verbose` log too. Every change below met it
 on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in every compare.
 - **Merged, stage 1:** S1, build settings (#439); S4, RNA and small items (#440, its fix #441). S1b
-  (mimalloc) was dropped: 1 judge run in about 3,500 ended with a segmentation fault at exit.
+  (mimalloc 3.3.2) was dropped: 1 judge run in about 3,500 ended with a segmentation fault at exit. R3 brings
+  mimalloc back as 3.7.3, with the wait for the workers (`335-r3.md`).
 - **Merged, phase 2:** S2, shared scans (#443); S3a, the judge's small proved items (#444); source fix B,
   each copy of a read gets its own call (#452, RJ-37); S3b, the certificate in the read call (#457);
   source fix A, the sort-order check with the wide read (#458, its reopen test #460); S5, a narrower fetch
@@ -54,7 +67,8 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
   traceback cell read once and only examined states traced (#468, 77fa91ac, 2026-12-15); A, scratch reuse in
   the judge and the region reader (#469, 502e35ef, 2026-12-16); K1, the AVX2 fill (#470, 77f922f2,
   2026-12-16); K1c, the fill's best ends on lanes (#471, d0cc5de0, 2026-12-17); C1, the copy check's
-  bookkeeping (#473, 05a48d8d, 2026-12-19); V, the verdict from scans (#475, 8ed0ba83, 2026-12-22).
+  bookkeeping (#473, 05a48d8d, 2026-12-19); V, the verdict from scans (#475, 8ed0ba83, 2026-12-22); R1, the
+  four alignment tags in one pass (#478, 2c16c2b6, 2026-12-23).
 - **HPC timing on whole BAMs** (the plan's pf77 and pf78, run as pf97 and pf99, 2026-12-11). CPU, new over
   old, the sum of the cells' medians, rules path / judge path:
   - S2 over phase 2's base (develop 7e20e609): 0.677 / 0.905. S3a over S2: 0.992 / 0.889.
@@ -173,13 +187,14 @@ on the 18-arm gate (`batch680/gate335.py`), and on HPC 0 MAF rows differ in ever
      progress refresh thread (`pipeline.py`, `with Progress(...)`), which Rich does not wait for. The output
      was complete, and the rerun was identical. It is in the harness's "Known effects" with its evidence. A
      fix (gbcms redraws the bar from its own thread and waits for it) is merged (2026-12-22, PR #477,
-     32ba0be1). S1b's fault at exit had the same rate; whether it had the same cause is not checked,
-     so R3's exit test should run on a build that has the fix.
+     32ba0be1). S1b's fault at exit had the same rate; its cause is not known (three candidates, `335-r3.md`
+     §2). R3's exit test ran on builds that have the fix: 0 bad exits in 20,000 plain runs on the Mac of develop's
+     build, of 3.3.2 without the wait and of R3, and in 20,000 of R3 on x86 (`335-r3.md` §9).
   5. F1 (`335-phase2.md` §3.8): the long-deletion junction judge's scan reads past the one-row window
      (invariant 1, test geometry only), for its own ticket.
-- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_v3`
-  (07b5f55c with `v3.patch`, the engine of develop 8ed0ba83; on HPC `o335v3`). `src_c1` (HPC `o335c1`)
-  stays for the ratio run (`335-v.md` §5). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The HPC
+- **Harness:** the gate `batch680/gate335.py` (18 arms); the next base build is `plan670/src_r1`
+  (the engine of develop 2c16c2b6; on HPC `o335r1`) until R3 merges, then `src_r3` (HPC `o335r3`). `src_c1`
+  (HPC `o335c1`) was the ratio run's base (`335-v.md` §10). The S3c-era builds are retired (`REMOVED_BUILDS.md`). The HPC
   ledger: `~/test/gbcms/harness/hpc/LEDGER.md`.
 
 ## Now — 6.8.0 starts (tracker #420)

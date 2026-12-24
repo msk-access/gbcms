@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A counting call waits for its worker threads before it returns. Before, the pool told them to stop and did
+  not wait, so on the repo's test data 6 of 620 runs still had worker threads when Python ran its last exit
+  handler. No crash is traced to them. The counts, the outputs and the log are the same. Plan:
+  `docs/harness/plans/335-r3.md`.
 - gbcms waits for its progress bar's thread before a run ends, after Ctrl-C too. Rich redraws a bar
   from a daemon thread that it tells to stop but does not wait for, and such a thread can crash Python
   when it wakes while Python shuts down. This is the likely cause of two segfaults at exit, each one run
@@ -272,6 +276,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      stops, but at the second in file order where it stopped at the first before, possibly with another
      error.
   Plan: `docs/harness/plans/335-phase2.md`.
+
+### Changed — speed: a faster allocator (#335)
+
+- The engine's Rust code takes its memory from mimalloc 3.7.3, which is built into the extension (a new C
+  dependency, MIT licence), in place of the system's allocator. Python, htslib and polars keep their own. No
+  count, output field or `--verbose` line changes (3,520 local runs, and every MAF of the x86 runs). On the
+  production speed cells (x86, IMPACT and ACCESS, 1 BAM and a fill-out), the sequence judge takes 0.966 of its
+  earlier CPU time over the 8 cells (lower in each), the default path 1.011 (its highest cell 1.024); peak memory
+  is at most 1.06 times. On an M-series Mac the runs of 5 s or more take 0.94 to 1.00 of their CPU time, and
+  peak memory is 0.72 to 1.34 times. Runs end cleanly: 0 bad exits in 20,000 on each of the two machines. Plan:
+  `docs/harness/plans/335-r3.md`.
 
 ### Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)
 

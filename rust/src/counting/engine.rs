@@ -858,9 +858,7 @@ fn count_bam_binned_core(
     // Configure thread pool. `--threads` is the TOTAL budget for this process; all
     // bin-level parallelism stays within it (see shared::resolve_thread_budget).
     let threads = crate::shared::resolve_thread_budget(threads);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
+    let pool = crate::shared::joined_pool(threads)
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
             format!("Failed to build thread pool: {}", e)
         ))?;

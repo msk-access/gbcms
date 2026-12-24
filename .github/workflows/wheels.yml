@@ -13,7 +13,8 @@ name: Wheels
 # the code); on a pull request into develop the outputs are compared across the Linux
 # environments only. Run this workflow by hand on a pull request that changes the engine's
 # maths or the order of its floating-point steps, before the merge, so the Mac and Linux
-# outputs are compared. Nothing is published.
+# outputs are compared. Nothing is published. Each recipe also checks the wheel it built
+# (the Linux library's names and thread storage, the Mac wheel's macOS floor).
 #
 # The "reference" wheel is the one earlier releases shipped (manylinux_2_34). Its
 # outputs on Rocky 9 are the baseline the manylinux_2_28 wheel must match, byte for byte.
