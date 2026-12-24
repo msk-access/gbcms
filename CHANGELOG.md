@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A counting call waits for its worker threads before it returns. Before, the pool told them to stop and did
+  not wait, so on the repo's test data 6 of 620 runs still had worker threads when Python ran its last exit
+  handler. No crash is traced to them. The counts, the outputs and the log are the same. Plan:
+  `docs/harness/plans/335-r3.md`.
 - gbcms waits for its progress bar's thread before a run ends, after Ctrl-C too. Rich redraws a bar
   from a daemon thread that it tells to stop but does not wait for, and such a thread can crash Python
   when it wakes while Python shuts down. This is the likely cause of two segfaults at exit, each one run
