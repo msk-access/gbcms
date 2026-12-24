@@ -8,12 +8,16 @@ user of libcurl and OpenSSL) is not needed. Contracts:
 - the extension links no libcurl and no OpenSSL (the lock holds neither crate);
 - the release builds its Linux wheel in the manylinux_2_28 image, through the one action
   the wheel checks also build with;
+- that action stops on a library that offers its allocator, or needs static thread storage;
 - the wheel checks install that wheel in Rocky Linux 8 and 9 with pip allowed binary
   wheels only, run the suite there, and compare a counting run's output digests.
 """
 
+import os
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +69,51 @@ def test_the_action_builds_in_the_requested_manylinux_image_without_openssl():
     assert "OPENSSL" not in step["with"]["docker-options"]
     assert "openssl" not in step["with"]["before-script-linux"].lower()
     assert "curl" not in step["with"]["before-script-linux"].lower()
+
+
+CLEAN = ("PyInit__rs", "bz_internal_error")
+
+
+@pytest.mark.parametrize(
+    ("names", "flags", "passes"),
+    [
+        (CLEAN, "BIND_NOW", True),
+        ((*CLEAN, "free"), "BIND_NOW", False),
+        ((*CLEAN, "mi_malloc"), "BIND_NOW", False),
+        ((*CLEAN, "_Znwm"), "BIND_NOW", False),
+        (CLEAN, "BIND_NOW STATIC_TLS", False),
+        (("bz_internal_error",), "BIND_NOW", False),
+    ],
+    ids=["clean", "free", "mimalloc", "operator-new", "static-tls", "not-our-library"],
+)
+def test_the_action_stops_on_a_library_that_offers_its_allocator(tmp_path, names, flags, passes):
+    """The release builds with this action, so its own wheel is checked, not only the one the
+    wheel checks build. The step runs here as written, on listings made up in place of the
+    wheel's (`unzip`, `nm` and `readelf` are stand-ins)."""
+    steps = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+    build = next(i for i, s in enumerate(steps) if "maturin-action" in s.get("uses", ""))
+    (check,) = [s for s in steps[build + 1 :] if "nm -D" in s.get("run", "")]
+    assert check["env"]["OUT"] == "${{ inputs.out }}"
+    listing = "\n".join(f"0000000000001000 T {name}" for name in names)
+    stand_ins = {
+        "unzip": 'mkdir -p "$5/gbcms" && : > "$5/gbcms/_rs.abi3.so"',
+        "nm": f"echo '{listing}'",
+        "readelf": f"echo '(NEEDED) [libc.so.6]'; echo '(FLAGS) {flags}'",
+    }
+    for name, body in stand_ins.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)}
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "gbcms.whl").touch()
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", check["run"]],
+        env={**env, "OUT": "dist"},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
 
 
 def test_the_wheel_checks_install_the_wheel_in_rocky_linux_8_and_9():

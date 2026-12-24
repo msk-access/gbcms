@@ -13,8 +13,8 @@ name: Wheels
 # the code); on a pull request into develop the outputs are compared across the Linux
 # environments only. Run this workflow by hand on a pull request that changes the engine's
 # maths or the order of its floating-point steps, before the merge, so the Mac and Linux
-# outputs are compared. Nothing is published. The build job also checks that the Linux
-# library offers no memory function and needs no static thread storage.
+# outputs are compared. Nothing is published. Each recipe also checks the wheel it built
+# (the Linux library's names and thread storage, the Mac wheel's macOS floor).
 #
 # The "reference" wheel is the one earlier releases shipped (manylinux_2_34). Its
 # outputs on Rocky 9 are the baseline the manylinux_2_28 wheel must match, byte for byte.
@@ -80,22 +80,6 @@ jobs:
           print(wheel, "->", platform, "glibc floors", floors, "limit", limit)
           assert floors and min(floors) <= limit, (platform, limit)
           PY
-      - name: The library keeps its allocator to itself
-        run: |
-          # The engine has its own allocator. A memory function among the names the library
-          # offers could take the place of the whole process's. And a library that needs static
-          # thread storage can fail to load into a Python that already runs.
-          unzip -q dist/*.whl 'gbcms/_rs*.so' -d "$RUNNER_TEMP/wheel"
-          cd "$RUNNER_TEMP/wheel"
-          nm -D --defined-only gbcms/_rs*.so > names.txt
-          readelf -d gbcms/_rs*.so > dynamic.txt
-          cat names.txt dynamic.txt
-          # both lists were read: the module's entry point, and the libraries it needs
-          grep -qE ' PyInit__rs$' names.txt
-          grep -q NEEDED dynamic.txt
-          memory='malloc|calloc|realloc|reallocarray|free|cfree|memalign|aligned_alloc|posix_memalign|valloc|pvalloc|malloc_usable_size'
-          if grep -E " (_*(libc_)?($memory)|_?mi_.*|_Z(n[wa]|d[la]).*)(@.*)?\$" names.txt; then exit 1; fi
-          if grep STATIC_TLS dynamic.txt; then exit 1; fi
       - name: Upload the wheel
         uses: actions/upload-artifact@v4
         with:
