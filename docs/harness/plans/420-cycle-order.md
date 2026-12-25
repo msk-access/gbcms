@@ -314,8 +314,107 @@ proves that it moves no count (binning invariance; every arm identical). Done wh
 on the pf71 kit (HPC) and the judge stays within 2 times the rules path's wall time per arm; or,
 where the judge is more accurate, when its ratio to the C++ tool is at most 1.5 in every cell of the kit; a
 cell above 1.5 goes to the operator (amended 2026-12-01 and 2026-12-24, §1.4). **The speed bar is met
-2026-12-23** (pf137, the engine of PR #479). Still open in this stage: R3's merge, and what is left of #150,
-#312, #412 and #406.
+2026-12-23** (pf137, the engine of PR #479). Still open in this stage: R3's merge, and #406.
+The four older tickets, sorted 2026-12-24 (#150 and #412 closed that day on the operator's word):
+
+| Ticket | What it asked for | State | Proposed |
+|:--|:--|:--|:--|
+| #150, reading deep regions | one slice of the reads per row; each read's end once; a narrower fetch; `libdeflate` | all merged (S2 #443, S1 #439, S5 #462). ACCESS 20,000 × 1, default path: 43.3 s in October, 8.7 s now; the C++ tool 46 s | closed 2026-12-24 |
+| #312, small speed items | slicing; no `polars` at start; the log level; the GTF once; a faster allocator | merged (S2, S4 #440, S1); the allocator is R3 (PR #479) | close when R3 merges |
+| | one verdict per read for the main, per-transcript and ASJD counts | not built; already in #333's list | stays in #333 |
+| | decode threads; a FASTA reader per thread; rules-path items; `--trace` to a file | not built, not worth it: decode threads compete with the bin threads; the preparation takes 0.1 s for 13,472 rows; the default path is at 0.14 to 0.23 of the C++ tool; the harness has `plain_trace.py` | drop |
+| #412, SNV rows handed to the judge | a profile; the floor checked; windows shared between rows | the first two done; the third not built. A routed row costs at most about 20 ms of CPU (25 in November). The local lists hold few: 30 of 585 panel rows, 0 of 649 production-like rows. If every row were routed, the run would cost what the judge's costs, at most 1.41 on the kit. RNA routes none, and in DNA the route ends with the default (4.5) | closed 2026-12-24 |
+| #406, the mask copies | one cap per site; merged zones kept apart past it; the time and memory | not built. The copies double with each nearby change and only their number is capped, so memory can still get large (the growth table below) | stays in Stage 3 as the growth item, before the default (4.5); the count rule and the cap are decided (2026-12-25, `406-joined-lists.md`); time and memory are the step after it |
+
+#406's third item, timed on HG002 (this Mac, `o335r3`'s engine against develop 3be1765b of November):
+
+| Rows | Judge CPU, November → now | Peak memory now |
+|:--|--:|--:|
+| 13 rows around two listed insertions of 22.7 kb | 114 s → 107 s | 1.2 GB |
+| 39 rows around listed insertions of 1.3 to 3.6 kb | 173 s → 92 s | 1.5 GB |
+| 5 rows around listed insertions of 1.0 and 1.2 kb | 28.5 s → 9.4 s | 0.2 GB |
+| 352 rows, the 12 most crowded insertions of 60 to 450 bases | not timed → 16 s | 0.3 GB |
+| 3 rows each, single insertions of 30 to 1,500 bases | not timed → 0.3 to 0.4 s | 0.1 GB |
+
+On HG002 the cost is in insertions above 1 kb with listed neighbours, and the cap of 64 sets was not reached at any of
+13,463 site builds of its `sv` set (9 rows of the pile-up below were not run), nor in the gate's logs (seven other
+HG002 sets and the fill-out). Our own data shows more: see "On our own data" below.
+
+**Growth** (the operator, 2026-12-24: memory and time must not grow exponentially). Measured on HG002 with
+`o335r3`'s engine, the judge, one thread, this Mac. The nearby changes are made-up one-base deletions added to a real
+insertion with a listed neighbour whose base the guard masks:
+
+| What grows | Judge CPU | Peak memory | Shape |
+|:--|:--|:--|:--|
+| Listed rows, 20,000 → 40,000 on one BAM (pf139, HPC, wall) | 2.99 ms (ACCESS) and 1.82 ms (IMPACT) for each added row | not read here | straight line |
+| SNV rows 2 bases apart, 1 → 64 | 0.2 → 1.1 s | 62 → 82 MB | straight line |
+| Deletions that overlap at one place, 16 → 32 → 64 | 0.8 → 1.9 → 6.7 s | 83 → 94 → 176 MB | about the square of the rows at the top; not exponential |
+| Reads at one SNV row, 1/32 → 1/2 of the pile-up below | 1.2 → 14.5 s | 80 → 233 MB | straight line |
+| Length changes within a read of a 401-base insertion, 0 → 6 | 0.3 → 1.1 s | 84 → 487 MB | **doubles with each**, then the stop: 0.9 s and 103 MB at 7 |
+| The same at a 22.7 kb insertion, 2 → 6 | 24 → 116 s | 0.5 → 4.0 GB | **doubles with each** in the graph's size |
+
+- **What the cap is.** `ZONE_MAX_ALTS` counts sets of nearby changes (64, so 6 changes that can all lie together). It
+  is not a memory limit. A copy holds the insertion's own bases, so the size is copies × insertion length, for each
+  thread. The thread's 128 MB budget stops the caches, not one read's own need.
+- **How often.** Of the set's 13,463 site builds, 110 lay these masks: 53 with no nearby change, 48 with 1 to 3, 9 with 4 to
+  6, none past 6.
+- **A lower cap is not the way out**: past the cap a read is scored on another layout, which can change a call, and
+  speed is not bought with accuracy. Two ideas that may keep every result, neither tried: do not copy the inserted
+  bases that no read from the anchor can reach; share the copies whose masks are the same.
+
+**On our own data** (the operator, 2026-12-24: the decision must not rest on HG002 alone). The judge arm's lists of
+batch680 (378 tier, 155 `across`, 328 WES), and `o335r3`'s engine on their BAM slices, one thread, this Mac
+(`harness/r3/joined406*.py`; the CPU times were taken on a busy machine, so read them as sizes):
+
+- **One sample's own list does not reach the copies today.** In the 861 finished judge runs, the masks were laid once, with no nearby
+  change, and the cap was never passed. The lists hold 23 insertions of 50 to 90 bases, with at most 1 length change
+  near one of them.
+- **A joined list is not** (every sample's rows over one BAM, a cohort fill-out's shape). One place holds 25 different
+  insertions of 15 to 90 bases from different samples:
+
+| Place (tier, and one ACCESS place) | Rows, length changes | BAMs | Own list, CPU s | Joined list, CPU s, median and most | Peak memory |
+|:--|--:|--:|--:|--:|--:|
+| the 25 insertions | 30, 25 | 34 | 0.4 | 27, 209 | 265 MB |
+| two with 8 and 11 length changes | 54 and 45 | 128 | 0.4 | 4.5 and 7.9, 16 | 140 MB |
+| the other five | 3 to 25 | 81 | 0.4 | 0.4 to 2.3, 3.6 | 94 MB |
+| ACCESS, 38 length changes | 159, 38 | 5 of 16 | 0.5 to 4.4 | 57, 138 | 423 MB |
+
+- **The shape is about the square**, not exponential: at the first place 1, 3, 6, 12, 18 and 25 insertions take 0.5,
+  0.8, 1.8, 6, 14 and 31 s (power 2.1). The time is in the scoring: each row's site has a state for each other row, on
+  a graph that holds them all. The default path takes 1.1 to 1.7 s for the 25
+  (the whole joined list: median 1.1 s, most 30 s). At this power 100 insertions would take
+  about 10 minutes a BAM (a projection).
+- **The cap is passed there, in all 34 BAMs** (2,832 times), and it changes counts: with a measuring copy
+  whose cap is 4,096 (never passed), 28 of 1,020 rows differ, all at two SNV rows and all in the REF counts. The cap
+  loses up to 93% of the REF reads the judge otherwise keeps there. Without the cap the 34 runs take 1,753 CPU s
+  against 1,205, and at most 397 MB against 238.
+- **The larger loss is not the cap's.** At those two SNV rows, REF reads summed over the 34 BAMs:
+
+| SNV row | Depth | Default path | Judge, the row alone | Judge, joined list, no cap | Judge, joined list, cap 64 |
+|:--|--:|--:|--:|--:|--:|
+| 1 | 29,645 | 29,146 | 28,854 | 5,476 | 4,627 |
+| 2 | 31,812 | 31,080 | 31,079 | 11,317 | 10,293 |
+
+  The ALT counts stay (60 to 62, and 420), so the VAF rises about 6 times at row 1 (0.2% to 1.3%) and 3 times
+  at row 2 (1.3% to 3.9%). **One listed insertion is enough** where it copies the SNV's base: beside one 90-base insertion the judge keeps 9%
+  of the depth as REF reads instead of 92% (3 BAMs), beside insertions of 57 to 72 bases 32% to 42%; insertions that do
+  not reach the SNV take none. Such a read also fits "the insertion, with the SNV in the other copy". No flag says it (`TIED_WITH` names reads that carry a change). In one sample's own list it is rare: in
+  the November build's runs, of 112 rows with an insertion of 15+ bases within 150 bases, 2 keep under 70% of their REF reads (the lowest 67%).
+- **REF is lost at the seven other places too** (209 BAM and list pairs, SNV and MNV rows): the default path counts 3,990,611 REF reads, the judge
+  3,594,933, of 4,116,407. The ALT counts stay.
+- **The cause is now traced** (2026-12-25). The insertion can lie on either side of the SNV. A REF read that ends inside the copy, or starts inside
+  it, fits "the insertion, with the SNV in the other copy" whole. So the share lost is about the insertion's length ÷
+  the read length: a plain string test with no gbcms code gives 91% for 90 bases and 100-base reads.
+- **Decided 2026-12-25, in its own plan:** `406-joined-lists.md` (which reads count REF, the cap, the time). An idea of 2026-12-24, to leave a listed allele out of a site where no read
+  carries it, is withdrawn: REJ-20261031-001 rejected it before (it breaks invariant 7). It would not cut the time
+  either: at the insertion rows the time is in the rival alleles' own graphs.
+- **The speed bar's kit holds no such place**, so "met" (1.5 in every cell) says nothing about a joined list.
+- **Not covered:** RNA (the judge refuses it in this build; the FORTE lists hold no insertion above 1 base), WES (its
+  lists hold no insertion of 15+ bases near another change), and lists of a whole cohort. For those a counts-only
+  census of the study files ran (`harness/r3/long_ins_census.py`); its output is for the operator to read.
+
+Seen on the way, in none of the four tickets: at a pile-up in chromosome 3's centromere (26,000 to 32,000 reads a
+row on a 35x genome), the judge takes about 100 s a row. The default path does all 13,472 rows of the set in 11 s.
 
 ### Stage 4: the default
 
@@ -334,8 +433,9 @@ gate; the tag (the operator pushes it).
 
 ## 4. Risks
 
-1. **Speed.** 2.37 times at the worst case after #335 phase 3 (pf121: ACCESS, 20,000 rows × 1 BAM;
-   3.25 after phase 2, 5.3 in pf73), and the ratio still climbs with rows. One cell is above 1.5.
+1. **Speed.** Under the bound: 1.41 times at the worst cell with V, R1 and R3 (pf137: ACCESS, 20,000 rows × 1
+   BAM; 2.37 after phase 3, 5.3 in pf73). The ratio still climbs with rows: above about 24,000 rows on one ACCESS
+   BAM it passes 1.5 (a known limit, `335-v.md` §11).
 2. **The judge fault.** Its mechanism is not known; it may be a class, not two places.
 3. **J1's size.** 98 DNA failures; each expectation change needs an operator notice. One notice
    per group keeps the operator's time bounded.

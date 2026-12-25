@@ -27,6 +27,10 @@ with 1.5 to 2x increase"). Report peak memory beside each timed cell, against th
 work began. Up to 2 times the baseline's peak is accepted when time falls and every output is
 identical; name any cell above 1.5 times; above 2 times, bring it to the operator.
 
+**Memory and time must not grow exponentially** (decided 2026-12-24) with the rows, the reads, the nearby changes or
+an allele's length. The one known place that does, up to a stop at 64 copies, is the judge's mask copies beside a long
+listed insertion (#406; the growth table is in `docs/harness/plans/420-cycle-order.md`, Stage 3).
+
 **Accuracy may cost time, within a bound** (decided 2026-12-01, amended 2026-12-24). The aim is always the
 floor: faster than the C++ tool. A path that gives the same counts must meet it. Only where the judge is
 measurably more accurate and the floor cannot be reached, it may be slower: at most 1.5 times the C++ tool's
@@ -46,7 +50,9 @@ The default path is at most 0.23 in every cell.
 harness arm is more than 3% slower in CPU time, measured solo (each run alone on the machine, warmed
 venvs, medians of repeats in the order AB then BA), counting runs of 5 s or more; shorter runs are noise
 (up to about 8%). An arm above 3% blocks the commit until the change is fixed, or until the operator
-accepts that arm by name. Faster arms elsewhere do not offset a slower one. The arms include the
+accepts that arm by name. Accepted so far: the default path on IMPACT 5,000 rows x 10 BAMs, 1.031 on x86
+for #335's V, R1 and R3 together (2026-12-24); the 3% line stays for every other arm and for each later
+change. Faster arms elsewhere do not offset a slower one. The arms include the
 production-like arms (decided 2026-12-03; `docs/harness/measurement-harness.md`, "Rules for running"):
 random positions with random ALT alleles at the production cells' row density, where a change that
 gains on real calls can lose (#335's certificate: 0.90 to 1.00 locally, 1.09 to 1.19 on production).
