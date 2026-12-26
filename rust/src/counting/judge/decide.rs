@@ -6,7 +6,9 @@
 //! the best of the rest by [`DELTA`] (one confident base), REF and OTHER likewise, else
 //! depth only. No priors; a tie is never credited.
 
-use log::trace;
+use std::collections::{BTreeSet, VecDeque};
+
+use log::{debug, trace};
 use crate::shared::bam_utils::{int_tag, placement_tags, PlacementTags};
 use rust_htslib::bam::record::{Cigar, Record};
 
@@ -614,10 +616,237 @@ fn scores_on(site: &Site, gr: &graph::GraphRead, left_out: Option<usize>) -> [Op
     best.map(|b| b.map(|(s, _)| s))
 }
 
-/// The read's programmes over the site's states, a workspace each (`wss`): each state's
-/// score and the band that decided it, and the best path of each state a call can be examined
-/// on, traced back from the values its scoring left there ([`Scored`]).
+/// Sets of neighbours a tied read is weighed beside, about at most, when asking whether another
+/// allele beats REF beside one ([`ref_beside_neighbours`]); past them the read stays tied.
+const NEIGHBOUR_SETS_MAX: usize = 400;
+
+/// The read's programmes over the site's states ([`Scored`]), a workspace each (`wss`): beside
+/// every neighbour in reach, or, where the read ties there and the neighbours are no argument
+/// against REF, beside those REF needs ([`ref_beside_neighbours`]).
 fn score_states(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
+    let all = score_beside(site, gr, None, wss);
+    ref_beside_neighbours(site, gr, &all, wss).unwrap_or(all)
+}
+
+/// The scoring of a read that ties beside all its neighbours (`all`) and is REF nonetheless; None
+/// where `all` stands. A neighbour does not hold back a read that REF fits (RJ-25): another allele
+/// that ties REF only by taking a neighbour the read does not show is no rival.
+///
+/// Only a read REF fits as well as any allele does is asked. An allele wins by [`DELTA`], and a
+/// neighbour is a change at every place it can sit, listed or found. Every set is
+/// weighed over the read's reach beside every neighbour ([`Site::graphs_beside`]) and with no band
+/// ([`graph::GraphRead::unbanded`]), so a path scores the same beside each set that holds the
+/// neighbours it takes.
+/// 1. Another allele that ties REF on a path taking no neighbour ties it whatever lies beside: the
+///    tie stays.
+/// 2. Beside no neighbour REF fits as well and wins: the read is REF.
+/// 3. Else REF keeps the neighbours of its best path it cannot fit as well without. Where it does
+///    not win beside them, the tie stays.
+/// 4. The tie stays too where there is a set of neighbours beside which another allele, fitting
+///    the read as well, beats REF.
+///
+/// Such a set lacks a neighbour REF needs: beside all of them REF fits as well as it does beside
+/// every neighbour, and the other allele no better. So the search leaves out each neighbour REF
+/// needs, then each it needs beside what is left, and so on, until no other allele fits as well (a
+/// set none fits as well without is not asked with more left out) or one beats REF there. Where the
+/// read was weighed beside [`NEIGHBOUR_SETS_MAX`] sets and more are asked for, the tie stays.
+fn ref_beside_neighbours(site: &Site, gr: &graph::GraphRead, all: &Scored, wss: &mut [Workspace]) -> Option<Scored> {
+    const REF: usize = Class::Ref as usize;
+    const RIVALS: [usize; 2] = [Class::Alt as usize, Class::Other as usize];
+    let score = |s: &Scored, c: usize| s.best[c].map_or(i32::MIN / 2, |(v, _)| v);
+    let rival = |s: &Scored| RIVALS.map(|c| score(s, c)).into_iter().max().expect("two rivals");
+    // how far REF is ahead of the best other allele
+    let lead = |s: &Scored| score(s, REF) - rival(s);
+    let top = score(all, REF);
+    if site.contexts().is_empty() || !(0..DELTA).contains(&lead(all)) {
+        return None;
+    }
+    // the neighbours the best path of state `k` takes, by one row of each
+    let takes = |s: &Scored, k: usize| -> Vec<usize> {
+        let mut on_path: Vec<usize> = s.rows[k].iter().copied().filter(|&c| site.is_context(c)).map(|c| site.neighbour(c)).collect();
+        on_path.sort_unstable();
+        on_path.dedup();
+        on_path
+    };
+    if RIVALS.into_iter().filter_map(|c| all.best[c]).any(|(v, k)| v > top - DELTA && takes(all, k).is_empty()) {
+        return None;
+    }
+    // no band: whether one stands depends on the rows in the graph, so beside fewer neighbours it
+    // could hide a path that is seen beside more
+    let unbanded = gr.unbanded();
+    let by_copy = site.scores_by_copy();
+    let keep = |neighbours: &[usize]| -> Vec<usize> { site.contexts().iter().copied().filter(|&c| neighbours.contains(&site.neighbour(c))).collect() };
+    let beside = |neighbours: &[usize], wss: &mut [Workspace]| score_beside(site, &unbanded, Some(&keep(neighbours)), wss);
+    // whether REF scores `least` or more beside `neighbours`, by its own states alone; where the
+    // masks lie by copy the best-scoring state of all says which copy the read lies in, so there
+    // every state is scored
+    let ref_fits = |neighbours: &[usize], least: i32, wss: &mut [Workspace]| -> bool {
+        if by_copy || !may_spare() {
+            return score(&beside(neighbours, wss), REF) >= least;
+        }
+        let (graphs, _) = site.graphs_beside(&keep(neighbours), &[]);
+        let mut of_ref = graphs.iter().zip(wss.iter_mut()).filter(|(st, _)| st.class as usize == REF);
+        of_ref.any(|(st, ws)| graph::fits_in_full(&ShortReads, &unbanded, &st.graph, least, ws))
+    };
+    // the sets the read is weighed beside: beside no neighbour first
+    let weighed = std::cell::Cell::new(0usize);
+    let weigh = || {
+        weighed.set(weighed.get() + 1);
+        #[cfg(test)]
+        SETS_WEIGHED.with(|c| c.set(c.get().max(weighed.get())));
+    };
+    weigh();
+    // the best score of another allele whose best path takes neighbours of `held` alone: it scores
+    // that at least beside them. Not where two rows of the path cannot lie together (past the cap
+    // of sets at one place, where it may take a neighbour at both ends of its run): beside fewer
+    // neighbours that path may be gone
+    let tied_beside = |held: &[usize]| {
+        let on_held = |&(v, k): &(i32, usize)| v > top - DELTA && takes(all, k).iter().all(|n| held.contains(n)) && site.lie_together(&all.rows[k]);
+        RIVALS.into_iter().filter(|_| may_spare()).filter_map(|c| all.best[c]).filter(on_held).map(|(v, _)| v).max()
+    };
+    // the neighbours REF needs beside any others, read off all its best paths at once; an allele
+    // that ties REF taking those alone ties it beside whatever REF keeps
+    let on_ref = takes(all, all.best[REF]?.1);
+    let (always, top_stands) = needed_beside_any(site, gr, all, &on_ref, wss);
+    if tied_beside(&always).is_some() {
+        return None;
+    }
+    // REF's score beside no neighbour: `.0` or more, less than `.1`; asked where these do not say
+    let alone = std::cell::Cell::new((i32::MIN, i32::MAX));
+    let ref_fits_alone = |least: i32, wss: &mut [Workspace]| -> bool {
+        if !may_spare() {
+            return ref_fits(&[], least, wss);
+        }
+        let (from, below) = alone.get();
+        if least > from && least < below {
+            alone.set(if ref_fits(&[], least, wss) { (least, below) } else { (from, least) });
+        }
+        least <= alone.get().0
+    };
+    // REF fits worse beside none where it needs one beside any; the other alleles are asked only
+    // where REF fits as well there (where its best path takes no neighbour it does)
+    if always.is_empty() && (on_ref.is_empty() || by_copy || !may_spare() || ref_fits_alone(top, wss)) {
+        let none = beside(&[], wss);
+        let fit = score(&none, REF);
+        alone.set((fit, fit + 1));
+        if fit >= top && lead(&none) >= DELTA {
+            return Some(none);
+        }
+    }
+    // the neighbours of REF's best path in `s` it cannot fit as well without; those `known` are
+    // taken as needed (one too many asks for more sets, and changes no answer short of the stop)
+    let needs = |s: &Scored, known: &[usize], wss: &mut [Workspace]| -> Vec<usize> {
+        let mut needed = s.best[REF].map_or_else(Vec::new, |(_, k)| takes(s, k));
+        for n in needed.clone().into_iter().filter(|n| !known.contains(n)) {
+            let less: Vec<usize> = needed.iter().copied().filter(|&o| o != n).collect();
+            let fits = if less.is_empty() {
+                ref_fits_alone(score(s, REF), wss)
+            } else {
+                weigh();
+                ref_fits(&less, score(s, REF), wss)
+            };
+            if fits {
+                needed = less;
+            }
+        }
+        needed
+    };
+    let needed = needs(all, &always, wss);
+    // REF needs none, and beside none it does not win
+    if needed.is_empty() {
+        return None;
+    }
+    // another allele that ties REF taking neighbours REF needs ties it beside them: REF scores no
+    // more there than 0, than `top` where that is its full score, than its own states say
+    if let Some(v) = tied_beside(&needed).filter(|_| !by_copy) {
+        if -v < DELTA || top_stands || !ref_fits(&needed, v + DELTA, wss) {
+            return None;
+        }
+    }
+    weigh();
+    let own = beside(&needed, wss);
+    if score(&own, REF) < top || lead(&own) < DELTA {
+        return None;
+    }
+    let every: BTreeSet<usize> = site.contexts().iter().map(|&c| site.neighbour(c)).collect();
+    // the sets left out, each with the neighbours REF needed where it was asked for; the smaller
+    // first, so that one no other allele fits as well without spares the larger
+    let mut asked: BTreeSet<Vec<usize>> = BTreeSet::new();
+    let mut left_out: VecDeque<(Vec<usize>, Vec<usize>)> = VecDeque::new();
+    let mut leave_out = |out: &[usize], needed: Vec<usize>, left_out: &mut VecDeque<(Vec<usize>, Vec<usize>)>| {
+        for &n in &needed {
+            let mut more = [out, &[n]].concat();
+            more.sort_unstable();
+            if asked.insert(more.clone()) {
+                left_out.push_back((more, needed.clone()));
+            }
+        }
+    };
+    leave_out(&[], needed, &mut left_out);
+    let mut settled: Vec<Vec<usize>> = Vec::new();
+    while let Some((out, known)) = left_out.pop_front() {
+        if settled.iter().any(|s| s.iter().all(|n| out.contains(n))) {
+            continue;
+        }
+        if weighed.get() >= NEIGHBOUR_SETS_MAX {
+            debug!("haplotype judge: a read REF fits is left tied, weighed beside {} sets of neighbours", weighed.get());
+            return None;
+        }
+        let rest: Vec<usize> = every.iter().copied().filter(|n| !out.contains(n)).collect();
+        weigh();
+        let less = beside(&rest, wss);
+        if rival(&less) <= top - DELTA {
+            settled.push(out);
+        } else if lead(&less) <= -DELTA {
+            return None;
+        } else {
+            leave_out(&out, needs(&less, &known, wss), &mut left_out);
+        }
+    }
+    Some(own)
+}
+
+/// Of the neighbours `on_ref` that REF's best path takes, those REF fits worse without, whatever
+/// else lies beside it: they are on every best path of REF's among all the neighbours
+/// ([`graph::on_every_best_path`]). One scoring in place of one for each neighbour a read shows.
+/// And whether that scoring found REF's score among all the neighbours to be its full score (the
+/// band that gave it hid no better path). None are named, and nothing is known, where the path
+/// takes none and where the masks lie by copy (they move with the neighbours left out).
+fn needed_beside_any(site: &Site, gr: &graph::GraphRead, all: &Scored, on_ref: &[usize], wss: &mut [Workspace]) -> (Vec<usize>, bool) {
+    let Some((top, k)) = all.best[Class::Ref as usize] else { return (Vec::new(), false) };
+    if on_ref.is_empty() || site.scores_by_copy() || !may_spare() {
+        return (Vec::new(), false);
+    }
+    let bit = |r: usize| site.is_context(r).then(|| on_ref.iter().position(|&n| n == site.neighbour(r))).flatten().map(|b| b as u32);
+    let Some(on_every) = graph::on_every_best_path(&ShortReads, gr, &all.graphs(site)[k].graph, top, bit, &mut wss[0]) else { return (Vec::new(), false) };
+    (on_ref.iter().take(64).enumerate().filter(|&(b, _)| on_every >> b & 1 == 1).map(|(_, &n)| n).collect(), true)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the most sets of neighbours a read was weighed beside
+    /// ([`ref_beside_neighbours`]).
+    pub(crate) static SETS_WEIGHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests only: [`ref_beside_neighbours`] spares no scoring ([`may_spare`]).
+    pub(crate) static SPARED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`ref_beside_neighbours`] may leave out a scoring whose answer it knows; a test turns
+/// this off to compare the two.
+#[inline]
+fn may_spare() -> bool {
+    #[cfg(test)]
+    let on = !SPARED_OFF.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let on = true;
+    on
+}
+
+/// The read's programmes over the site's states with the neighbours in reach as bubbles (`keep`:
+/// these context rows alone; None: every one): each state's score and the band that decided it,
+/// and the best path of each state a call can be examined on, traced back from the values its
+/// scoring left there ([`Scored`]).
+fn score_beside(site: &Site, gr: &graph::GraphRead, keep: Option<&[usize]>, wss: &mut [Workspace]) -> Scored {
     // Where the site lays the guard's masks by copy (a listed change moves a mask's offset on
     // every haplotype a read carrying it lies on), a read is scored first on the graphs with no
     // copy: the changes that move a mask's offset are plain alternatives, the masks at the
@@ -627,10 +856,19 @@ fn score_states(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Sc
     // state is scored again on graphs laid with copies for those changes only, held to the
     // copies of the changes the path carries and those it spans without carrying, which each
     // state's alignment may shift for as the change would; the others stay plain alternatives.
-    let first = score_first(site, gr, wss);
-    match lying_copy(site, &first) {
+    let first = match keep {
+        None => score_first(site, gr, wss),
+        Some(keep) => {
+            let (graphs, kept) = site.graphs_beside(keep, &[]);
+            Scored { over: Some(graphs.clone()), over_kept: kept, ..score_once(&graphs, gr, wss) }
+        }
+    };
+    match lying_copy(site, &first, keep) {
         Some((spanned, taken, free)) => {
-            let (over, kept) = site.graphs_over(&spanned);
+            let (over, kept) = match keep {
+                None => site.graphs_over(&spanned),
+                Some(keep) => site.graphs_beside(keep, &spanned),
+            };
             let mut second = score_once(&over, &gr.lying_in(taken.clone(), free.clone()), wss);
             second.over = Some(over);
             second.over_kept = kept;
@@ -642,14 +880,16 @@ fn score_states(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Sc
 }
 
 /// The changes of the masks' zone the read spans, those of them it carries, and those it
-/// spans without carrying, where the best-scoring state's path spans any ([`score_states`]).
-fn lying_copy(site: &Site, first: &Scored) -> Option<(Vec<usize>, Vec<usize>, Vec<usize>)> {
+/// spans without carrying, where the best-scoring state's path spans any ([`score_beside`]). `keep`: the context rows
+/// the graphs hold, None for every one.
+fn lying_copy(site: &Site, first: &Scored, keep: Option<&[usize]>) -> Option<(Vec<usize>, Vec<usize>, Vec<usize>)> {
     if !site.scores_by_copy() {
         return None;
     }
     // the best-scoring state, the one taking the fewest changes on a tie
     let top = first.best.iter().flatten().max_by_key(|&&(s, h)| (s, std::cmp::Reverse(site.taken_changes(&first.rows[h], first.reach[h]).len()), std::cmp::Reverse(h)))?;
-    let spanned = site.spanned_changes(first.reach[top.1]);
+    let mut spanned = site.spanned_changes(first.reach[top.1]);
+    spanned.retain(|r| keep.is_none_or(|k| k.contains(r)));
     if spanned.is_empty() {
         return None;
     }
@@ -659,7 +899,7 @@ fn lying_copy(site: &Site, first: &Scored) -> Option<(Vec<usize>, Vec<usize>, Ve
     Some((spanned, taken, free))
 }
 
-/// A read's first scoring, on the site's first graphs ([`score_states`]). Where the site is a plain
+/// A read's first scoring, on the site's first graphs ([`score_beside`]). Where the site is a plain
 /// SNV site ([`Site::v_strict`]) and trace logging and the fit measurement are off, V's exact scans
 /// run first ([`graph::v_scan`]). Where they settle the read, the winner (REF or ALT) scores 0 and
 /// the loser one mismatch, each on the winner's one path, and no state's programme runs: the two
@@ -700,7 +940,7 @@ fn score_first(site: &Site, gr: &graph::GraphRead, wss: &mut [Workspace]) -> Sco
     score_once(graphs, gr, wss)
 }
 
-/// [`score_states`]'s programmes over the graphs `graphs`, each state's best path on whichever
+/// [`score_beside`]'s programmes over the graphs `graphs`, each state's best path on whichever
 /// copy scores best, unless the read is held to some ([`graph::GraphRead::lies_in`]).
 fn score_once(graphs: &[StateGraph], gr: &graph::GraphRead, wss: &mut [Workspace]) -> Scored {
     let mut best: [Option<(i32, usize)>; 3] = [None; 3];

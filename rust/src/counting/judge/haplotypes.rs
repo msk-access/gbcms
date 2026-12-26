@@ -695,11 +695,19 @@ pub(crate) struct Site {
     /// kept, charged once to the thread's budget): what a held-back read's scores are without
     /// it ([`Site::graphs_without`]). Diagnostic only (TIED_WITH).
     without: KeptGraphs,
+    /// The first graphs laid again with some neighbours alone, by the context rows laid (a few
+    /// kept, charged once to the thread's budget): what a tied read is weighed on
+    /// ([`Site::graphs_beside`]).
+    beside: KeptGraphs,
     /// Per row, the input row whose haplotype over the window it spells (an index into
     /// `Variant::reach_rows`, the order the site was given them; an allele the reads show that
     /// is a listed row written another way is that row), None for X and for any allele the
     /// input does not list: the rows a diagnostic may name as listed (TIED_WITH, OBSERVED_ALLELE).
     listed_from: Vec<Option<usize>>,
+    /// Per row, the first row that spells the same haplotype over the window: a length change
+    /// placed at both ends of its run is two context rows and one neighbour, listed or not
+    /// ([`Site::neighbour`]).
+    first_alike: Vec<usize>,
     /// At a long insertion, whether no base within the haplotypes tells the equal windows
     /// apart once the guard's masks are read (every read is depth only).
     untold: bool,
@@ -1803,6 +1811,12 @@ impl Site {
         } else {
             meet(self.spans[a], self.spans[b])
         }
+    }
+
+    /// Whether the rows of one path can all lie on one haplotype. A path takes two that cannot only
+    /// where a place has more sets than are laid side by side ([`ZONE_MAX_ALTS`]).
+    pub(crate) fn lie_together(&self, rows: &[usize]) -> bool {
+        rows.iter().enumerate().all(|(i, &a)| rows[..i].iter().all(|&b| !self.conflict(a, b)))
     }
 
     /// Whether X substitutes bases without changing the length (an SNV or an MNP).
@@ -3097,14 +3111,11 @@ impl Site {
         // show that is a listed row written another way, such as anchored a base earlier, is
         // that row); X and the rows the input does not list: None
         let listed_haps: Vec<Option<Vec<u8>>> = listed_rows.iter().map(|l| holds(l).then(|| spelled(l))).collect();
-        let listed_from: Vec<Option<usize>> = rows
-            .iter()
-            .enumerate()
-            .map(|(k, r)| {
-                let hap = (k > 0).then(|| spelled(r))?;
-                listed_haps.iter().position(|l| l.as_ref() == Some(&hap))
-            })
-            .collect();
+        let haps: Vec<Vec<u8>> = rows.iter().map(&spelled).collect();
+        let listed_from: Vec<Option<usize>> =
+            haps.iter().enumerate().map(|(k, h)| listed_haps.iter().position(|l| k > 0 && l.as_ref() == Some(h))).collect();
+        let mut by_hap: HashMap<&[u8], usize> = HashMap::new();
+        let first_alike: Vec<usize> = haps.iter().enumerate().map(|(k, h)| *by_hap.entry(h).or_insert(k)).collect();
         // A state holding X's change at X's site: for a substitution X, an allele of the
         // same length over X's bases that reads X's bases where X changes them; and X with
         // a change both haplotypes carry at a base it keeps (above).
@@ -3239,7 +3250,9 @@ impl Site {
             plain: Vec::new(),
             over: KeptGraphs::default(),
             without: KeptGraphs::default(),
+            beside: KeptGraphs::default(),
             listed_from,
+            first_alike,
             untold: false,
             window0: 0,
             long_ins,
@@ -3374,21 +3387,55 @@ impl Site {
         if let Some(g) = self.without.get(&[left_out]) {
             return g;
         }
-        let same = self.listed_row(left_out);
-        let out = |c: usize| c == left_out || (same.is_some() && self.listed_row(c) == same);
+        let g = self.laid_beside(|c| self.neighbour(c) != self.neighbour(left_out), &[], false);
+        self.without.keep(&[left_out], &g);
+        g
+    }
+
+    /// The graphs with the context rows `keep` alone as bubbles, laid with copies of the masks'
+    /// zone for the changes `copied` of them ([`Site::graphs_over`]; none: as the first graphs):
+    /// a read scored on them shows how it fits each class beside those neighbours and no other.
+    /// Laid once per set where kept; the graphs and whether they were, as [`Site::graphs_over`].
+    pub(crate) fn graphs_beside(&self, keep: &[usize], copied: &[usize]) -> (std::rc::Rc<Vec<StateGraph>>, bool) {
+        // no row has the number that parts the two
+        let set = if copied.is_empty() { keep.to_vec() } else { [keep, &[usize::MAX], copied].concat() };
+        if let Some(g) = self.beside.get(&set) {
+            return (g, true);
+        }
+        let g = self.laid_beside(|c| keep.contains(&c), copied, true);
+        let kept = self.beside.keep(&set, &g);
+        (g, kept)
+    }
+
+    /// The graphs with the context rows `keeps` holds true for as their only bubbles, and copies
+    /// of the masks' zone for the changes `copied` of them. With `one_reach`, a read's reach and
+    /// bands are the first graphs' on each, so a row left out takes away its own paths alone (and,
+    /// where a place comes under the cap of sets, those of rows that cannot lie together). Without,
+    /// they are what the rows laid give (a diagnostic's: [`Site::graphs_without`]).
+    fn laid_beside(&self, keeps: impl Fn(usize) -> bool, copied: &[usize], one_reach: bool) -> std::rc::Rc<Vec<StateGraph>> {
         let mut graphs: Vec<StateGraph> = self
             .graphs
             .iter()
             .map(|st| {
-                let optional: Vec<usize> = self.rest.iter().copied().filter(|&c| !out(c) && st.row.is_none_or(|s| !self.conflict(s, c))).collect();
-                let graph = if self.by_copy { self.graph_over(st.row, &optional, &[]) } else { self.graph_of(st.row, &optional) };
+                let optional: Vec<usize> = self.rest.iter().copied().filter(|&c| keeps(c) && st.row.is_none_or(|s| !self.conflict(s, c))).collect();
+                let graph = self.graph_over(st.row, &optional, copied);
+                let graph = if one_reach { graph.reaching_as(&st.graph) } else { graph };
                 StateGraph { class: st.class, row: st.row, graph, share: graph::Share::default() }
             })
             .collect();
         link_all(&mut graphs);
-        let g = std::rc::Rc::new(graphs);
-        self.without.keep(&[left_out], &g);
-        g
+        std::rc::Rc::new(graphs)
+    }
+
+    /// The context rows in the reads' reach: the neighbours every state is weighed with.
+    pub(crate) fn contexts(&self) -> &[usize] {
+        &self.rest
+    }
+
+    /// The neighbour context row `r` is, named by its first row: a length change placed at both
+    /// ends of its run is one, whether the input lists it or the reads show it.
+    pub(crate) fn neighbour(&self, r: usize) -> usize {
+        self.first_alike[r]
     }
 
     /// The input row whose haplotype site row `r` spells (an index into `Variant::reach_rows`);
@@ -3404,11 +3451,12 @@ impl Site {
 
     /// Tests only: the graph sets the site keeps for the reads' spans, and the bytes charged to
     /// the budget for every graph set it keeps (those, and the first graphs laid again without
-    /// one listed neighbour, [`Site::graphs_without`]): what the thread's budget holds for it.
+    /// one listed neighbour, [`Site::graphs_without`], or beside some alone,
+    /// [`Site::graphs_beside`]): what the thread's budget holds for it.
     #[cfg(test)]
     pub(crate) fn kept_graphs(&self) -> (usize, usize) {
-        let ((sets, bytes), (_, without)) = (self.over.state(), self.without.state());
-        (sets, bytes + without)
+        let ((sets, bytes), (_, without), (_, beside)) = (self.over.state(), self.without.state(), self.beside.state());
+        (sets, bytes + without + beside)
     }
 
     /// The graphs a read is scored on first: with no copy of the masks' zone where the site

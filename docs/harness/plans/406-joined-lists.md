@@ -1,14 +1,14 @@
 # #406: the read judge on joined lists (REF reads, the cap, time and memory)
 
-Status: decided 2026-12-25, build started. Every option below was
+Status: decided 2026-12-25, built 2026-12-25 on `feature/406-ref-beside-neighbours` (section 10), not merged. Every option below was
 measured on copies that are never merged (`harness/r3/builds/cap*`: the engine of `o335r3` plus switches).
 New conditions: 1 · HPC batches: 0
 
 **Decided 2026-12-25**
 
 1. **Which reads count REF: rule e** (section 3), an amendment of RJ-25. A listed or found neighbour can explain a change that a read shows. It no longer holds back a read that REF fits as well as any
-   allele, unless another allele ties REF with no neighbour, or beats REF beside some set of neighbours. The rule holds on both read paths. Joined lists may be more than 3% slower for it (measured: 2% over 24 pairs,
-   32% at the made-up 105-row cluster). This holds for joined lists only; every other arm keeps the 3% bar.
+   allele, unless another allele ties REF with no neighbour, or beats REF beside some set of neighbours. The rule holds on both read paths. Joined lists may be more than 3% slower for it (measured then: 2% over 24 pairs,
+   32% at the made-up 105-row cluster; the final build: 7% less and 3% more). This holds for joined lists only; every other arm keeps the 3% bar.
 2. **The cap stays at 64 sets at one place** (`ZONE_MAX_ALTS`). RJ-27 names what happens past it: the rows of that place are plain alternatives, so one path may take two of them.
 3. **Time and memory get their own step under #335**, after this rule. It changes no count (section 5 has its bars).
 4. **The rule ships in 6.8.0.** There is no 6.7.1.
@@ -164,16 +164,17 @@ made-up samples of section 1 three times: with X alone in its list, with N too, 
 
 **Rule e in steps.** It acts only on a read that today ends as a tie and that REF fits as well as any allele does. "Wins" and "beats" mean by the
 judge's margin (`DELTA`, 4). A neighbour always means the whole row, at every place it can sit.
+Every scoring of these steps covers the same stretch of the reference, the one the read reaches with all its neighbours, and all of it (no band around the read's place).
 
 1. If another allele ties REF on a path with no neighbour, the tie stays.
 2. Score the read with no neighbour. If REF fits as well as the best score did, and wins, the read is **REF**.
 3. Otherwise take the neighbours on REF's best path, and drop each one REF does not need. If REF does not win beside the rest, the tie stays.
-4. Look for a set of neighbours beside which another allele beats REF. Start with all neighbours; take the ones on the rival's best path; compare REF and the rival beside exactly
-   those; then leave out each of them in turn and repeat, while a rival still fits as well as the best score did. If one set speaks for a rival, the tie stays.
+4. Look for a set of neighbours beside which another allele, which fits as well as the best score did, beats REF. If one set speaks for a rival, the tie stays.
+   Beside all the neighbours REF needs there is none, so such a set lacks one of them: leave out each neighbour REF needs, then each one it needs beside what is left, while a rival still fits as well.
 5. Otherwise the read is **REF**.
 
-**The search in step 4 has a hard stop.** In theory the sets double. So it stops after 400 sets, the tie stays (today's result), and a debug line says so. On our
-data it is far from that: at most 53 sets for one read beside 25 insertions, at most 8 at the other places (59 pairs).
+**The search in step 4 has a hard stop.** In theory the sets double. So it stops after about 400 scorings, the tie stays (today's result), and a debug line says so. On our
+data it is far from that: at most 19 scorings for one of 334,256 reads (243 pairs, section 10). On HG002 three of 1.27 million read calls pass the stop.
 
 **Why no ALT read can change under r, d1, d and e:** each acts only on a read that REF fits as well as anything does. An ALT call needs the ALT to
 win by the margin. So no such read was ALT, and none becomes ALT. (n is different: it changes which neighbours take part.)
@@ -333,7 +334,7 @@ Release 6.7.0 has the fault on the default path. One sample's own list does not 
    RJ-34's worked example (60 reads held back and named); RJ-28's twin; RJ-35's five; the long-insertion windows (RJ-23). The string check of section 3 becomes a random test.
 4. **The code:** `score_states` scores as today; only a tie that REF fits runs the steps. This order keeps V's shortcut, so the three Rust tests that count its use stay green. The graph with no neighbour is laid once
    for each row. The switches of the copy do not come along.
-5. **The bound:** a test with 25 insertions at one place asserts that no read tries more than 400 sets.
+5. **The bound:** one test counts the scorings of a read beside twenty listed copies (at most 6), one those of a held read that shows twelve listed SNVs (at most 2), and one shows that the tie stays past the stop.
 6. The whole gate, then the sets of section 3 again on the final build. **No existing test's expectation changes.**
 
 **Bars, fixed now**
@@ -391,3 +392,125 @@ Two reviewers (Opus, 2026-12-25) read the draft against the code. One tried to b
 | Effects missing: mFSD, fragments, flags, rescue, docs | measured or named (section 7) |
 
 After the review the string check got its control (each row alone). It showed the reads that e leaves held (row 5 of its table), which the draft did not name.
+
+## 10. The build and its results
+
+Built 2026-12-25 on `feature/406-ref-beside-neighbours`: `ref_beside_neighbours` in `rust/src/counting/judge/decide.rs`, with `Site::neighbour` and `Site::graphs_beside` in `haplotypes.rs`, and `on_every_best_path` and `Graph::reaching_as` in `graph.rs`.
+
+**What differs from section 7**
+
+- **Insertion and deletion rows lose nothing today**, so no red test exists for them. An insertion that ties there can slide over X. The judge then holds it as another allele at the site, not as a neighbour.
+- **The found case is an SNV nobody listed**, for the same reason.
+- **The copy made one check more than the decided steps:** where REF did not win with no neighbour, it also had to win beside its own neighbours before any was dropped. The build follows the decided text.
+  This is the only cause of the reads that differ from the copy in the made-up samples (below).
+
+**The first independent review** (Opus, 2026-12-25, on the code) found three faults. Each was reproduced, got a test that failed, and was fixed:
+
+| Finding | Fix |
+|:--|:--|
+| An insertion found in the reads was held at one place only, so REF at an MNV row depended on whether that insertion was listed (235 against 218 reads) | listed or found, a neighbour is now every row that spells the same change |
+| Reads that carry an SNV beside 25 insertions took 4 to 25 s | the search of step 4 has a new form (0.2 to 0.9 s; 0.4 to 0.5 s before the rule) |
+| At rows beside an insertion of 50 bases or more, the second look lost the shift of the masks | the second look now lays the masks as the first one does |
+
+**The search in its new form.** Beside all the neighbours REF needs, REF fits as well as anything. So a set that speaks for a rival must lack one of them. The search leaves out each neighbour REF needs, then each
+one it needs beside what is left, until no rival fits as well or one beats REF. The stop at 400 stays and counts every scoring.
+
+**One shortcut, added for the 105-row cluster.** There the rule first took 2.06 times today's CPU, over the bar of 1.4: 5,219 reads asked for 102,731 scorings, about 20 each, and all but 5 stayed tied. Each neighbour a read shows was tried alone.
+Now one full scoring walks every best path of REF. A neighbour on all of them is needed beside any others, so it is not tried. If a rival ties REF with such neighbours alone, the tie stays at once.
+
+**The second independent review** (Opus, 2026-12-25, on the shortcut) confirmed the walk and found one fault: at an insertion of 50 bases or more, past the cap of 64 sets, the graphs beside fewer neighbours laid the guard's masks in
+another way than the first graphs. So the shortcut and the full search could give other scores (the call was depth only both ways). It was reproduced and fixed where those graphs are laid; the same layout serves `TIED_WITH`.
+Two limits stay. Past the stop of 400 a read can now be settled that the longer search left tied, because it needs fewer scorings. Past the cap, two neighbours that cannot lie together may tie the read.
+
+**One reach for every set, and no band.** On HG002 the old and the new form of the search differed at 10 read calls of set sub61. The trace showed a fault older than both forms. The stretch of the reference a read is scored over (its
+reach) grows with the length changes of the neighbours in the graph. With neighbours left out it was shorter, so a path that takes none of them could lose its score. REF or the rival then lost for a reason that is not in the read's bases.
+Now every graph beside fewer neighbours keeps the reach of the first graphs.
+
+**The third independent review** (Opus, 2026-12-25, on that fix) found that the band had the same fault. A band around the read's own place stands or falls by the rows in the graph, so beside fewer neighbours it can hide a path that is seen
+beside more. The review made a read that was REF and is a true tie: it fits a copy of the stretch near X as well. Now the rule's own scorings use no band (`GraphRead::unbanded`): the full programme over one reach gives a path one score.
+The read's first scoring, which every read gets, is as before. Each of the two faults has a test that failed.
+
+| Form | CPU against today, 24 pairs | Answers that differ from the scoring with no band |
+|:--|--:|:--|
+| one reach, each graph its own band width | +0.5% | 22 of 11,438 tied reads on four of our runs |
+| one reach, the first graphs' band width | +4% | 0 of those 11,438; 62 of 501,027 on HG002 |
+| **one reach, no band (built)** | +7%; with the shortcuts below **-7%** | 50 of 501,189 on HG002 (below) |
+
+With it, the old and the new form of the search agree at 501,186 of 501,189 tied HG002 reads. At the other three the new form passes the stop of 400, so the tie stays, as decided.
+
+**The 50 reads** are those whose answer changes when the read's *first* scoring has no band either (46 are REF now and a tie then, 4 the other way). 22 of the 46 were traced (sets sub61 and tr):
+
+- **20 have the same scores both times.** REF fits them equally by two sets of neighbours, and step 3 weighs the set that its traceback names. One set gives REF, the other a tie. No set speaks for a rival.
+- **2 have another score:** the first scoring's band hides a better path for both alleles. That band is today's, for every read, and stays.
+
+**The speed kit stopped the build.** Without a band, four arms with samples' own or HG002 lists were over the 3% bar, and the operator's leave for more time holds for joined lists only. So the rule got exact shortcuts:
+
+- **A sure tie is not scored again.** Another allele whose best path takes only neighbours REF needs ties REF beside them. Most held reads end there.
+- **REF is asked alone** where only its score matters: one state in place of three or four.
+- **The certificate** (`graph/cert.rs`), which gives the full programme's own score, ends and path where the read scores -8 or more, now serves these scorings and every read with no band.
+- **`TIED_WITH` has today's reach again.** The rule's reach had cost it 2% on two arms, and changed its text at 11 HG002 rows; all 11 have today's text again.
+
+| CPU against today | Before the shortcuts | Final build |
+|:--|--:|--:|
+| HG002 tandem repeats (`hg002_tr`, 55 s) | +20.3% | +1.4% |
+| HG002 adjacent pairs (`hg002_c246`, 12 s) | +12.7% | +2.1% |
+| HG002 structural changes (`hg002_sv`, 1,443 s) | +6.5% | +2.3% |
+| IMPACT tumour lists (`panel`, 7 s) | +3.6% | +0.6% |
+
+**The fourth independent review** (Opus, 2026-12-25, on the shortcuts) compared the rule with and without them on 1.86 million made-up reads. It found one fault: past the cap of 64 sets, one path may take a neighbour at both ends of its run. The
+first shortcut took such a path for a sure tie, but beside that neighbour alone no path can do so. The read was depth only where the rule says REF (332 of the reads, nearly all at sites past the cap; no ALT call moved). Now a path whose rows cannot lie
+on one molecule is no sure tie (`Site::lie_together`), and the case is a test that failed. After the fix 0 of 2,142,000 made-up reads differ, 275,576 of them where the masks lie by copy. No real list had moved by the fault.
+
+**The shortcut changes no answer:** with the cap lowered to 2 sets, so that both paths are reached, 591,937 made-up read calls a path (960 sites) are the same with and without it.
+
+**The shortcuts change no count:** the final build and the one before the shortcuts agree at every count of every set below (the 243 joined pairs, 861 own-list runs, HG002, ACCESS, mFSD, the made-up samples), on both read paths.
+
+**Results of the final build**
+
+| Set | Against the copy |
+|:--|:--|
+| The 243 joined pairs, 8,877 rows | judge 3 rows differ (REF 2 lower in all); default path 1 row (REF 1 lower) |
+| IMPACT and ACCESS lists, the across set, WES (861 runs, 27,139 rows) | judge 8 rows differ (REF 16 lower in all); default path 0 |
+| ACCESS (21 pairs, 2,689 rows), both paths; mFSD (24 runs, 585 rows) | 0 rows differ |
+| HG002 (4 sets, 23,210 rows) | judge 133 rows differ: REF 72 up, 89 down, ALT at none; the truth scores are the same as the copy's, with no new REF at a true ALT read; default path 0 |
+| String check, six samples: ALT; REF where the text says REF | 68,282, the same; 10,102 (copy 10,095) |
+| String check: REF where it is wrong (rows 2 to 5 of section 3's table) | 92 of 19,608; 7 of 31,389; 42 of 25,355; 57 of 13,071: the same as the copy |
+| 31 noisy samples (errors 0.4%, 3% low base quality), 759,838 read calls a path | default path 0 differ; judge path 38 reads, all held by the copy and REF in the build |
+
+**The numbers a user sees, on the final build**
+
+| | Today | Final build | Default path |
+|:--|--:|--:|--:|
+| REF at SNV and MNV rows beside the 25 insertions | 110,017 | 154,545 | 155,329 |
+| REF at SNV and MNV rows, the seven other places | 3,594,933 | 4,016,485 | 3,990,611 |
+| ALT at both | 35,771 | 35,771 | 35,456 |
+| Rows over 5% under the default path | 1,422 | 21 | - |
+| REF at the 72 SNV rows the default path hands to the judge | 22,674 | 49,919 | (this is the default path) |
+| Samples' own lists, 25,865 rows: rows whose REF moves; REF gained | - | 33; 532 | 0; 0 |
+
+Of those 38 reads of the noisy samples the string check says REF for 25. The other 13 are ties by their bases, and the judge has a reason that the string check does not know:
+
+- **2 reads need two insertions that slide over one stretch.** The judge never puts two such changes on one molecule (`Site::conflict`). The default path calls them REF too.
+- **11 reads lie at one row whose only telling base is masked.** The listed insertion is a copy with one base changed. Other reads show that base as a change of its own, so the guard masks it, and REF then fits without the insertion.
+
+**Scorings:** on the 243 pairs at most 19 for one of 334,256 reads (default path: at most 5), and 93% need one or two. On HG002, 81,935 reads asked: 93% need one or two, 99.9% at most 47, and three pass the stop of 400.
+
+**Time and memory**
+
+Solo on this Mac (arm64), against the branch without the rule. x86 (HPC) is not timed yet.
+
+| | CPU | Bar of section 7 |
+|:--|--:|:--|
+| The 24 joined pairs, in sum (87 s today, 81 s now) | **-7%** | held (3%) |
+| The same, per place | -11% to +5% (4.8% at a place of 3.3 s, 9 rounds) | held (5%) |
+| The made-up 105-row cluster, 3 rounds | 1.03 times (17.7 s, 18.3 s) | held (1.4) |
+| The speed kit's 29 arms, both read paths | -1% to +2.3% at the 9 arms of 5 s or more | held (3%): no arm is over |
+
+Memory (bar: 2 times): at most 1.18 times today's at the 24 pairs (164 MB to 193 MB) and 1.12 times at the speed kit's arms; the largest arm, `hg002_sv`, stays at 3.4 GB.
+
+**Planted faults:** 29 faults were put into the rule, its shortcut, the reach and the band one at a time. 24 fail a test. The other five change no call: steps 1 and 2 are shortcuts for what step 3 finds, the scoring that step 3 returns is a tie by itself where
+REF does not win in it, and one guard only makes the shortcut step aside.
+18 more were put into the exact shortcuts and the certificate's new uses. 14 fail a test. The other four change no answer: one names a band where the function takes none, one only scores more often, and two take away a guard for a first scoring
+whose band hid a better path (0 of 642,600 made-up reads each).
+
+**Seen, not this rule's:** where the reads carry an insertion that no row lists, reads of X's own molecule can count REF. It is older than this rule: at one made-up site 688 reads before it and 713 with it when the insertion is listed, 736 when it is not.

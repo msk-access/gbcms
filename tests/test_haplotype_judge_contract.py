@@ -12,8 +12,11 @@ Each shape is one the size-specific rules got wrong or that the decision record 
 names; counts are (ref_count, alt_count) per row in input order. Runs through the CLI.
 """
 
+import collections
 import glob
+import itertools
 import random
+import re
 
 import pysam
 import pytest
@@ -1357,3 +1360,425 @@ def test_a_dense_cluster_of_rows_is_judged_in_bounded_time(tmp_path):
     assert c.rd == c.rd_fwd + c.rd_rev and c.ad == c.ad_fwd + c.ad_rev
     assert elapsed < 40, f"{elapsed:.1f}s"
     assert c.ad > 0 and c.rd > 0, (c.rd, c.ad)
+
+
+# ── A neighbour does not hold back a read that REF fits (RJ-25, amended 2026-12-25) ──
+#
+# A listed insertion N that repeats the sequence around X: a plain REF read that ends or starts
+# inside the repeat fits "N with X's ALT in the copy the read never reaches" as well as it fits
+# REF. No molecule need carry N, so it is no argument against REF. One read starts at every base
+# of each molecule, so a molecule gives READ_LEN reads over one base and every count is exact.
+
+COPY, COPY_LEN = 500, 60  # the repeated stretch, 0-based
+X_OFF = 25  # X's offset in it
+NB_REF = _contig(406)
+
+
+def _other(base):
+    return "CGTA"["ACGT".index(base)]
+
+
+def _snv(at):
+    return (at + 1, NB_REF[at], _other(NB_REF[at]))
+
+
+def _duplication(start=COPY, length=COPY_LEN):
+    """The stretch repeated, written at its left end as a VCF writes it."""
+    return (start, NB_REF[start - 1], NB_REF[start - 1] + NB_REF[start : start + length])
+
+
+def _inexact_copy(start=COPY, length=COPY_LEN):
+    """The stretch copied after itself with its first base changed."""
+    end = start + length
+    return (end, NB_REF[end - 1], NB_REF[end - 1] + _other(NB_REF[start]) + NB_REF[start + 1 : end])
+
+
+X_SNV, N_DUP = _snv(COPY + X_OFF), _duplication()
+
+
+def _molecule(tag, rows, ref=NB_REF, start=COPY - 150, stop=COPY + 230, quals=None):
+    """A read at every start of the molecule that carries `rows`, as an aligner writes it:
+    gapless where the reference holds its bases, else with its insertions and deletions, an
+    insertion at either end clipped. `quals` maps a reference offset to a base quality."""
+    hap, origin = _haplotype_with_origins(ref, rows)
+    reads = []
+    for s in range(start, stop):
+        seq, at = hap[s : s + READ_LEN], origin[s : s + READ_LEN]
+        if (whole := ref.find(seq)) >= 0:
+            at = list(range(whole, whole + READ_LEN))
+        first = next(i for i, o in enumerate(at) if o is not None)
+        last = READ_LEN - next(i for i, o in enumerate(at[::-1]) if o is not None)
+        cigar = [[4, first]] if first else []
+        for i in range(first, last):
+            if i > first and at[i] is not None and at[i - 1] is not None and at[i] > at[i - 1] + 1:
+                cigar.append([2, at[i] - at[i - 1] - 1])
+            op = 1 if at[i] is None else 0
+            if cigar and cigar[-1][0] == op:
+                cigar[-1][1] += 1
+            else:
+                cigar.append([op, 1])
+        cigar += [[4, READ_LEN - last]] if last < READ_LEN else []
+        bq = [(quals or {}).get(o, 30) for o in at]
+        reads.append(make_read(f"{tag}{s}", seq, at[first], tuple(map(tuple, cigar)), quals=bq))
+    return reads
+
+
+def _judged(tmp_path, rows, reads, judge="sequence", ref=NB_REF, name="nb", first=None):
+    """The counts of each row (or of the `first` ones), in input order, invariants checked."""
+    fa, bam = write_contig(tmp_path, ref, reads, name)
+    listed = [_rs.Variant("1", p - 1, r, a, "X") for p, r, a in rows]
+    pvs = _rs.prepare_variants(listed, fa, 5, False, 1, True, read_judge=judge)
+    counts = count_checked(
+        bam,
+        [pv.variant for pv in pvs[:first]],
+        decomposed=[pv.decomposed_variant for pv in pvs[:first]],
+        read_judge=judge,
+        reference_fasta=fa,
+    )
+    for c in counts:
+        assert c.dp >= c.rd + c.ad and c.dpf >= c.rdf + c.adf
+        assert c.rd == c.rd_fwd + c.rd_rev and c.ad == c.ad_fwd + c.ad_rev
+    return counts
+
+
+@pytest.mark.parametrize(
+    "molecules, expected",
+    [
+        ([[], [X_SNV]], (100, 100)),
+        ([[]], (100, 0)),
+        # the insertion's molecule: 35 and 26 of its reads show no insertion and hold X's base in
+        # one copy, 40 hold it in both. The other 59 show the insertion and one copy only: X's
+        # changed base could lie in the copy they do not read, so they stay depth only.
+        ([[], [N_DUP]], (201, 0)),
+        # both on one molecule, X in the second copy: the 35 end before it and show REF's bases
+        ([[], [N_DUP, X_SNV]], (135, 100)),
+        ([[N_DUP], [X_SNV]], (101, 100)),
+    ],
+    ids=["X only", "neither", "insertion only", "both in cis", "both in trans"],
+)
+def test_a_listed_duplication_over_the_row_does_not_hold_back_ref_reads(
+    tmp_path, molecules, expected
+):
+    """The worked example: a 60-base duplication with the SNV 25 bases inside it."""
+    reads = [r for k, rows in enumerate(molecules) for r in _molecule(f"m{k}_", rows)]
+    x, _ = _judged(tmp_path, [X_SNV, N_DUP], reads)
+    assert (x.rd, x.ad) == expected
+
+
+_AT = COPY + X_OFF  # X's base, 0-based
+_ROWS = {
+    "SNV": X_SNV,
+    "MNV": (_AT + 1, NB_REF[_AT : _AT + 2], "".join(map(_other, NB_REF[_AT : _AT + 2]))),
+    "deletion": (_AT, NB_REF[_AT - 1 : _AT + 3], NB_REF[_AT - 1]),
+    "insertion": (_AT, NB_REF[_AT - 1], NB_REF[_AT - 1] + "GATC"),
+}
+
+
+@pytest.mark.parametrize(
+    "row, neighbours, listed, unlisted",
+    [
+        ("SNV", [_inexact_copy()], [], []),
+        ("MNV", [N_DUP], [], []),
+        ("deletion", [N_DUP], [], []),
+        ("insertion", [N_DUP], [], []),
+        ("SNV", [N_DUP], [_snv(COPY - 20)], []),
+        ("SNV", [N_DUP], [], [_snv(COPY - 20)]),
+        ("SNV", [_duplication(COPY, k) for k in range(30, 80, 2)], [], []),
+        ("SNV", [_duplication(COPY, k) for k in range(30, 80, 2)], [_snv(COPY - 20)], []),
+    ],
+    ids=[
+        "an inexact copy",
+        "MNV row",
+        "deletion row",
+        "insertion row",
+        "REF reads carry a listed SNV",
+        "REF reads carry an unlisted SNV",
+        "25 insertions at one place",
+        "25 insertions, and REF reads carry a listed SNV",
+    ],
+)
+def test_a_row_counts_as_alone_beside_insertions_no_molecule_carries(
+    tmp_path, caplog, row, neighbours, listed, unlisted
+):
+    """REF and ALT are the counts of the same reads without the insertions in the input: for each
+    kind of row (an insertion over a length-changing row is an allele at its site, not a
+    neighbour), where REF's own reads carry another change, listed or not, and beside 25
+    insertions at one place, where the search for a set of neighbours that speaks against REF
+    ends before its bound."""
+    x = _ROWS[row]
+    reads = _molecule("ref_", listed + unlisted) + _molecule("alt_", [x])
+    (alone,) = _judged(tmp_path, [x, *listed], reads, name="alone", first=1)
+    with caplog.at_level(10, logger="_rs.counting.judge.decide"):
+        _rs.reset_log_caching()
+        (beside,) = _judged(tmp_path, [x, *listed, *neighbours], reads, name="beside", first=1)
+    assert alone.rd >= 95 and alone.ad >= 95
+    assert (beside.rd, beside.ad) == (alone.rd, alone.ad)
+    assert "sets of neighbours" not in caplog.text
+
+
+def test_ref_does_not_depend_on_whether_a_carried_insertion_is_listed(tmp_path):
+    """An insertion the reads show is one neighbour at both ends of the repeat it slides over, as a
+    listed one is: the reads that fit "the insertion and the row's ALT" as well stay held back, and
+    listing the insertion too changes no count of the MNV beside it."""
+    unit = "GATCAGATAGCGGCGGAGTG"
+    ref = _contig(2141, motifs=((COPY, unit * 2),))
+    inserted = (COPY, ref[COPY - 1], ref[COPY - 1] + unit)
+    x = (COPY + 2, ref[COPY + 1 : COPY + 3], "CA")
+    molecules = ([], [inserted], [inserted, x])
+    reads = [r for k, m in enumerate(molecules) for r in _molecule(f"m{k}_", m, ref=ref)]
+    (found,) = _judged(tmp_path, [x], reads, ref=ref, name="found")
+    (listed,) = _judged(tmp_path, [x, inserted], reads, ref=ref, name="listed", first=1)
+    assert found.rd > 200 and found.ad > 90
+    assert (found.rd, found.ad) == (listed.rd, listed.ad)
+
+
+def test_the_default_path_counts_ref_reads_at_an_snv_row_it_hands_to_the_judge(tmp_path):
+    """A listed deletion over the SNV hands its row to the judge under the rules too; the listed
+    duplication beside it no longer takes the row's REF reads there. (One ALT read fits the
+    deletion too.)"""
+    over = (_AT - 1, NB_REF[_AT - 2 : _AT + 2], NB_REF[_AT - 2])
+    reads = _molecule("ref_", []) + _molecule("alt_", [X_SNV])
+    x, *_ = _judged(tmp_path, [X_SNV, over, N_DUP], reads, judge="rules")
+    assert (x.rd, x.ad) == (100, 99)
+
+
+@pytest.mark.parametrize(
+    "ref_q, alt_q, fragments",
+    [(30, 30, (0, 0)), (20, 40, (0, 1)), (40, 20, (1, 0))],
+    ids=["equal", "ALT mate better", "REF mate better"],
+)
+def test_a_ref_mate_beside_an_alt_mate_follows_the_fragment_rule(tmp_path, ref_q, alt_q, fragments):
+    """One molecule carries the duplication and the SNV in its second copy. A mate that ends in
+    the first copy shows REF's bases and counts REF, its mate shows the SNV and counts ALT; the
+    fragment goes to the better base, and to neither within the quality threshold."""
+    by_start = {r.query_name: r for r in _molecule("m", [N_DUP, X_SNV])}
+    one, two = by_start[f"m{COPY - 60}"], by_start[f"m{COPY + 70}"]
+    for r, q, flag in ((one, ref_q, 99), (two, alt_q, 147)):
+        r.query_name, r.flag, r.query_qualities = "pair", flag, [q] * READ_LEN
+        r.next_reference_id = 0
+    one.next_reference_start, two.next_reference_start = two.reference_start, one.reference_start
+    x, _ = _judged(tmp_path, [X_SNV, N_DUP], [one, two])
+    assert (x.rd, x.ad, x.dpf) == (1, 1, 1)
+    assert (x.rdf, x.adf) == fragments
+
+
+def test_reads_that_show_the_insertion_and_one_copy_of_the_base_stay_held_back(tmp_path):
+    """Every molecule carries the insertion, whose first base differs from the stretch it copies,
+    and the SNV before it. The reads start past the SNV and are aligned over the stretch, so they
+    read the row's base in the insertion. They need the insertion to explain its first base, and
+    beside it REF and the ALT fit alike: none of them counts REF."""
+    n = _inexact_copy()
+    hap, _ = _haplotype_with_origins(NB_REF, [n, X_SNV])
+    reads = []
+    for tail in range(21):  # the bases read before the insertion, clipped
+        s = COPY + COPY_LEN - tail
+        cigar = ((4, tail), (0, READ_LEN - tail)) if tail else ((0, READ_LEN),)
+        reads.append(make_read(f"m{tail}", hap[s : s + READ_LEN], COPY, cigar))
+    x, _ = _judged(tmp_path, [X_SNV, n], reads)
+    assert (x.rd, x.ad, x.dp) == (0, 0, 21)
+
+
+def test_an_insertion_that_can_sit_on_either_side_of_the_row_is_weighed_at_both(tmp_path):
+    """In a CA repeat, one unit more can lie before X or after Y, two SNVs one unit apart that
+    make the same change. The unit before X with X's ALT and the unit after Y with Y's ALT are
+    one sequence, so reads over the repeat fit both rows alike and count REF at neither."""
+    ref = _contig(7, motifs=((COPY - 1, "G" + "CA" * 8 + "T"),))
+    unit = (COPY, "G", "GCA")
+    x, y = (COPY + 7, "C", "T"), (COPY + 9, "C", "T")
+    reads = _molecule("m", [unit, x], ref=ref, start=COPY - 60, stop=COPY - 20)
+    cx, cy, _ = _judged(tmp_path, [x, y, unit], reads, ref=ref)
+    assert (cx.rd, cx.ad, cx.dp, cy.rd, cy.ad, cy.dp) == (0, 0, 40, 0, 0, 40)
+
+
+def test_a_masked_base_at_the_row_stays_depth_only_beside_a_listed_insertion(tmp_path):
+    """A base below --min-baseq at X tells REF from the ALT with no neighbour at all: no REF."""
+    reads = _molecule("low", [], quals={COPY + X_OFF: 2})
+    x, _ = _judged(tmp_path, [X_SNV, N_DUP], reads)
+    assert (x.rd, x.ad, x.dp) == (0, 0, 100)
+
+
+def test_a_read_another_allele_fits_a_little_better_is_not_ref(tmp_path):
+    """Reads of a molecule that carries the row's ALT and one repeat unit more, which no row lists.
+    They show the longer repeat, and beside the listed duplication the row's ALT explains it better
+    than REF does, by less than the margin. REF does not fit them as well, so no neighbour is
+    argued away and they stay held back."""
+    unit = "TATTAGTATGCTGCTATACAAAAGGCGCAC"
+    ref = _contig(810, motifs=((COPY, unit * 3),))
+    inserted = (COPY, ref[COPY - 1], ref[COPY - 1] + unit)
+    x = (COPY + 28, "C", "G")
+    listed = (COPY + 1, ref[COPY], ref[COPY] + ref[COPY + 1 : COPY + 41])
+    reads = _molecule("m", [inserted, x], ref=ref, start=COPY - 3, stop=COPY - 1)
+    (c,) = _judged(tmp_path, [x, listed], reads, ref=ref, first=1)
+    assert (c.rd, c.dp) == (0, 2)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_reads_of_the_rows_own_molecule_are_not_ref_however_the_neighbours_are_listed(
+    tmp_path, split
+):
+    """In a unit repeated twice, "one unit more, and the row's ALT in the first unit" and "the same
+    change in the second unit" read alike up to the end of the second unit. Reads of the row's
+    molecule that end there fit REF beside the second row, and the row's ALT beside the insertion,
+    so they stay held back; also where the second change is listed as an MNV and as its two SNVs,
+    and REF still fits when the MNV alone is taken away."""
+    unit = "GATCAGATAGCGGCGGAGTG"
+    ref = _contig(2141, motifs=((COPY, unit * 2),))
+    inserted = (COPY, ref[COPY - 1], ref[COPY - 1] + unit)
+    change = "".join(map(_other, unit[5:7]))
+    x, second = ((at + 1, unit[5:7], change) for at in (COPY + 5, COPY + 25))
+    snvs = [(COPY + 26 + k, unit[5 + k], change[k]) for k in (0, 1)] if split else []
+    # every read holds the change and ends inside the unit that carries it
+    reads = _molecule("m", [inserted, x], ref=ref, start=COPY - 70, stop=COPY - 60)
+    (c,) = _judged(tmp_path, [x, inserted, second, *snvs], reads, ref=ref, first=1)
+    assert (c.rd, c.ad, c.dp) == (0, 0, 10)
+
+
+@pytest.mark.parametrize("pairs, held", [(6, False), (8, True)])
+def test_the_search_for_a_set_of_neighbours_is_bounded(tmp_path, caplog, pairs, held):
+    """REF reads that carry several two-base changes, each listed as an MNV and as its two SNVs,
+    so each can be left out and still be explained: the sets of neighbours double with each. Up
+    to the bound (400 sets weighed) the reads count REF; past it they stay depth only and a debug line
+    says so."""
+    at = [COPY - 5 - 3 * k for k in range(pairs)]
+    mnvs = [(p + 1, NB_REF[p : p + 2], "".join(map(_other, NB_REF[p : p + 2]))) for p in at]
+    snvs = [_snv(p + k) for p in at for k in (0, 1)]
+    # the reads hold every change and X's base, and end inside the copy
+    reads = _molecule("m", mnvs, start=COPY - 60, stop=COPY - 58)
+    with caplog.at_level(10, logger="_rs.counting.judge.decide"):
+        _rs.reset_log_caching()
+        x, *_ = _judged(tmp_path, [X_SNV, N_DUP, *mnvs, *snvs], reads)
+    assert (x.rd, x.ad) == ((0, 0) if held else (2, 0))
+    assert ("sets of neighbours" in caplog.text) == held
+
+
+def _places(ref, row):
+    """A pure insertion or deletion at every place it can sit; any other row where it is."""
+    pos, r, a = row
+    out = [row]
+    if (len(r) == 1) == (len(a) == 1) or r[0] != a[0]:
+        return out
+    while True:  # to the right
+        if len(a) > 1:
+            nxt = ref[pos]
+            if a[1] != nxt:
+                break
+            pos, r, a = pos + 1, nxt, nxt + a[2:] + nxt
+        else:
+            nxt = ref[pos : pos + len(r)]
+            if nxt[0] != nxt[-1] or r[1] != nxt[0]:
+                break
+            pos, r, a = pos + 1, nxt, nxt[0]
+        out.append((pos, r, a))
+    return out
+
+
+def _together(rows):
+    """Whether the rows can lie on one molecule where they are written: no REF span meets the
+    changed bases of another."""
+    rows = sorted(rows)
+    for (p, r, _), (q, s, b) in zip(rows, rows[1:], strict=False):
+        kept = next(
+            (k for k, (m, n) in enumerate(zip(s, b, strict=False)) if m != n), min(len(s), len(b))
+        )
+        if q <= p or p + len(r) > q + kept:
+            return False
+    return True
+
+
+def _one_molecule(ref, rows):
+    """Whether the judge puts the rows on one molecule: together where they are written, and no
+    two length changes that slide over one stretch."""
+    spans = [[p for p, _, _ in _places(ref, r)] for r in rows if len(r[1]) != len(r[2])]
+    slides = sorted((min(s), max(s)) for s in spans)
+    return _together(rows) and all(a[1] < b[0] for a, b in zip(slides, slides[1:], strict=False))
+
+
+def _spelled(ref, rows, lo, hi):
+    """Every sequence `ref[lo:hi]` can be with the rows applied, each at any place it can sit."""
+    out = set()
+    for placed in itertools.product(*(_places(ref, r) for r in rows)):
+        if _together(placed):
+            seq, at = [], lo
+            for p, r, a in sorted(placed):
+                seq += [ref[at : p - 1], a]
+                at = p - 1 + len(r)
+            out.add("".join(seq) + ref[at:hi])
+    return out
+
+
+def _dense_locus(rng, ref, centre):
+    """An SNV and 1 to 3 neighbours within 30 bases, most often a copy of the bases over it."""
+    base = ref[centre]
+    rows = [(centre + 1, base, _other(base))]
+    while len(rows) < 2 or rng.random() < 0.5 and len(rows) < 4:
+        at, kind = centre + rng.randint(-30, 30), rng.random()
+        if kind < 0.5:
+            k = rng.choice([8, 20, 40, 60])
+            at = centre - rng.randrange(k)
+            new = (at, ref[at - 1], ref[at - 1] + ref[at : at + k])
+        elif kind < 0.7:
+            new = (at + 1, ref[at], _other(ref[at]))
+        elif kind < 0.85:
+            new = (at + 1, ref[at : at + rng.randint(2, 6)], ref[at])
+        else:
+            new = (at + 1, ref[at], ref[at] + "".join(rng.choices("ACGT", k=rng.randint(1, 6))))
+        if all(new[0] != p for p, _, _ in rows):
+            rows.append(new)
+    return rows
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+def test_ref_calls_agree_with_a_plain_string_search_at_dense_places(tmp_path, caplog, seed):
+    """Error-free reads at random dense places, checked by a string search that shares no code
+    with the judge: beside which sets of the listed neighbours does the read's sequence lie on a
+    molecule with REF at the SNV, and beside which on one with the ALT or an allele over it? REF
+    is right where it alone fits with no neighbour; else where nothing else fits with none, or
+    beside a set REF does not fit, and REF fits beside a set nothing else does. Every such read
+    counts REF, and at most 1% of the others do."""
+    rng = random.Random(seed)
+    ref = "".join(rng.choices("ACGT", k=900 * 12))
+    loci, reads = {}, []
+    for i in range(12):
+        centre = 900 * i + 450
+        rows = _dense_locus(rng, ref, centre)
+        sets = [
+            z
+            for n in range(len(rows) + 1)
+            for z in itertools.combinations(rows, n)
+            if _one_molecule(ref, z)
+        ]
+        spelled = {z: _spelled(ref, z, centre - 250, centre + 250) for z in sets}
+        for h, carried in enumerate([(), *rng.sample(sets[1:], 2)]):
+            reads += _molecule(f"L{i}h{h}s", list(carried), ref, centre - 110, centre + 10)[::3]
+        loci[rows[0]] = (rows, spelled)
+    fa, bam = write_contig(tmp_path, ref, reads, "dense")
+    listed = [_rs.Variant("1", p - 1, r, a, "X") for rows, _ in loci.values() for p, r, a in rows]
+    pvs = _rs.prepare_variants(listed, fa, 5, False, 1, True, read_judge="sequence")
+    with caplog.at_level(5, logger="_rs.counting.engine"):
+        _rs.reset_log_caching()
+        count_checked(bam, [pv.variant for pv in pvs], read_judge="sequence", reference_fasta=fa)
+    calls = {}
+    for record in caplog.records:
+        if m := re.search(
+            r"read call 1:(\d+) (\S+)>(\S+) read=(\S+) mate=\d ref=(\w+) alt=", record.getMessage()
+        ):
+            calls[(int(m[1]), m[2], m[3]), m[4]] = m[5] == "true"
+    sequences = {r.query_name: r.query_sequence for r in reads}
+    called, seen = collections.Counter(), collections.Counter()
+    for (x, name), is_ref in calls.items():
+        if x not in loci:
+            continue
+        with_ref, with_other = set(), set()
+        for z, haps in loci[x][1].items():
+            if any(sequences[name] in hap for hap in haps):
+                at_site = {y for y in z if y == x or not _together((x, y))}
+                (with_other if at_site else with_ref).add(frozenset(z) - at_site)
+        none = frozenset()
+        right = none in with_ref - with_other or bool(
+            with_ref - with_other and none not in with_other and not with_other - with_ref
+        )
+        seen[right] += 1
+        called[right] += is_ref
+    assert min(seen[True], seen[False]) > 400
+    assert called[True] == seen[True]
+    assert called[False] <= 0.01 * seen[False]

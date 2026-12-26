@@ -21,6 +21,8 @@
 //!   bases lies on the graph off the band; else a wider band, then every base in the
 //!   read's reach.
 
+use std::collections::BTreeMap;
+
 use super::score::{self, BAND_SLACK, COPY_K, GAP_EXTEND, GAP_OPEN, WILD};
 
 mod cert;
@@ -283,7 +285,8 @@ pub(crate) struct Graph {
     preds: Vec<u32>,
     succ_off: Vec<u32>,
     succs: Vec<u32>,
-    /// Per row the graph holds (once), its REF span and the bases it changes the length by.
+    /// Per row the graph holds (once), its REF span and the bases it changes the length by; in a
+    /// graph laid with some of a site's rows, those of all of them ([`Graph::reaching_as`]).
     shifts: Vec<(i64, i64, i64)>,
     /// Per entry of `shifts`, whether the row lengthens the haplotype (an insertion).
     grows: Vec<bool>,
@@ -303,6 +306,15 @@ pub(crate) struct Graph {
 impl Graph {
     pub(crate) fn len(&self) -> usize {
         self.bases.len()
+    }
+
+    /// The graph with the length changes of `other` in place of its own, so that a read has the same
+    /// reach and the same bands ([`bands`]) on both: laid with some of `other`'s rows, it holds some
+    /// of `other`'s paths, and with no band each scores the same on both.
+    pub(crate) fn reaching_as(mut self, other: &Graph) -> Graph {
+        self.shifts.clone_from(&other.shifts);
+        self.grows.clone_from(&other.grows);
+        self
     }
 
     /// The bytes it holds on the heap (its arrays' capacities), for the budget of the graphs a
@@ -2132,8 +2144,9 @@ pub(crate) struct GraphRead<'r> {
     /// best alignment at no cost, which lowers what a band answers for ([`score::stand_floor`]).
     pub(crate) free_shift: i64,
     /// No band; the full programme over its reach: where any state of the read's site holds a
-    /// long insertion past its band ([`skips_bands`], set by `Site::graph_read`), and for
-    /// measurement under `GBCMS_JUDGE_BAND=full`.
+    /// long insertion past its band ([`skips_bands`], set by `Site::graph_read`), where a tied read
+    /// is weighed beside some of its neighbours ([`GraphRead::unbanded`]), and for measurement
+    /// under `GBCMS_JUDGE_BAND=full`.
     pub(crate) full: bool,
     /// A listed insertion longer than the band's slack in the read's reach but past the window
     /// its band widens for sends the read to the full programme ([`skips_bands`]). On for
@@ -2150,6 +2163,11 @@ impl GraphRead<'_> {
     /// The read lying on the changes `taken` it carries, and `free` it spans.
     pub(crate) fn lying_in(&self, taken: Vec<usize>, free: Vec<usize>) -> GraphRead<'_> {
         GraphRead { seq: self.seq, rp: self.rp.clone(), lies_in: Some((taken, free)), ..*self }
+    }
+
+    /// The read scored with no band, by the full programme over its reach ([`GraphRead::full`]).
+    pub(crate) fn unbanded(&self) -> GraphRead<'_> {
+        GraphRead { seq: self.seq, rp: self.rp.clone(), lies_in: self.lies_in.clone(), full: true, ..*self }
     }
 }
 
@@ -2582,7 +2600,7 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
             // the certificate first on a narrow band the length changes near the read widen (past
             // the narrow band it decides few bands), where the gate lets it; the programme where
             // it leaves the band open or the rule or the gate sends the band on, and on the wider
-            // band and the full programme
+            // band
             if step == 0 && certifies(m, g) && widened(halves[0]) && gated(read, g) {
                 match certified(m, read, g, &band, ws, floor_for(BAND_SLACK, read)) {
                     Certified::Stands(r) => {
@@ -2593,6 +2611,16 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
                     }
                     Certified::Falls => continue,
                     Certified::Open => {}
+                }
+            }
+            // a read with no band has the certificate first over its whole reach: a score it holds
+            // is the full programme's, with its ends and paths
+            if step == 2 && read.full && certifies(m, g) {
+                if let Some(r) = cert::certify(m, read.seq, g, &band, ws) {
+                    out[i] = Some((r.score, None));
+                    ws.last = Some((band, r));
+                    ws.last_cert = true;
+                    continue;
                 }
             }
             // columns are taken over only from a state whose programme ran at this step and kept
@@ -2808,6 +2836,120 @@ pub(crate) fn path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Opti
     }
     let r = run::<M, false>(m, read.seq, g, &band, ws);
     traceback(m, read.seq, g, &band, ws, r, None)
+}
+
+/// Whether the read scores `least` or more in `g` by the full programme over its reach, whatever
+/// band it has: on the certificate where that holds such a score ([`cert`]), else on the programme.
+pub(crate) fn fits_in_full<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, least: i32, ws: &mut Workspace) -> bool {
+    ws.last = None;
+    ws.last_cert = false;
+    if read.seq.is_empty() {
+        return least <= 0;
+    }
+    let band = GraphBand::reading(g, read, None, bands(g, read).0);
+    let score = if least >= cert::LEVEL && certifies(m, g) {
+        cert::certify(m, read.seq, g, &band, ws).map(|r| r.score)
+    } else if g.topological {
+        Some(run::<M, false>(m, read.seq, g, &band, ws).score)
+    } else {
+        Some(run_reference::<M, false, false>(m, read.seq, g, &band, ws).score)
+    };
+    score.is_some_and(|s| s >= least)
+}
+
+/// The rows on every best path of the read through `g`, as the bits `bit` names them by (rows with
+/// one bit are one change; None: not asked for): beside any choice of `g`'s rows that leaves such a
+/// change out, the read fits worse than `best`, its score through `g`. By the full programme, so a
+/// best path no band holds is counted; None (nothing known) where that scores better than the band
+/// that gave `best`, and for a graph not laid out in order.
+///
+/// The best paths are walked back from every cell that ends one, through every source that ties
+/// (as [`edge_walk`]), a cell only after all that lead to it (by row, then base, the aligned value
+/// first): it holds the changes on every way there. A path can start at a cell as good as it goes
+/// on from there, so both count.
+pub(crate) fn on_every_best_path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, best: i32, bit: impl Fn(usize) -> Option<u32>, ws: &mut Workspace) -> Option<u64> {
+    if !g.topological {
+        return None;
+    }
+    if read.seq.is_empty() {
+        return Some(0);
+    }
+    let seq = read.seq;
+    let band = GraphBand::reading(g, read, None, bands(g, read).0);
+    // a best score the certificate holds is found on it, a best path's cells with it
+    let by_cert = best >= cert::LEVEL && certifies(m, g);
+    let r = if by_cert { cert::certify(m, seq, g, &band, ws)? } else { run::<M, false>(m, seq, g, &band, ws) };
+    if r.score != best {
+        return None;
+    }
+    // a read best left over whole takes no row
+    if r.end.is_none() {
+        return Some(0);
+    }
+    Some(if by_cert { always_on(m, read.seq, g, &band, &ws.lead, &ws.cert, &ws.ends, bit) } else { always_on(m, read.seq, g, &band, &ws.lead, &ws.arrays(), &ws.ends, bit) })
+}
+
+/// The rows on every path of `read` back from its best ends `ends` over a run's cells
+/// ([`on_every_best_path`]).
+#[allow(clippy::too_many_arguments)]
+fn always_on<M: ErrorModel, C: Cells>(m: &M, seq: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], cells: &C, ends: &[(u32, u32)], bit: impl Fn(usize) -> Option<u32>) -> u64 {
+    let (open, ext) = (m.gap_open(), m.gap_extend());
+    let taken = |v: u32| g.segment_of(v as usize).row.and_then(&bit).filter(|&b| b < 64).map_or(0, |b| 1u64 << b);
+    let mut open_cells: BTreeMap<(u32, u32, u8), u64> = BTreeMap::new();
+    fn reach(open_cells: &mut BTreeMap<(u32, u32, u8), u64>, cell: (u32, u32, u8), held: u64) {
+        open_cells.entry(cell).and_modify(|h| *h &= held).or_insert(held);
+    }
+    for &(i, v) in ends {
+        reach(&mut open_cells, (i, v, EDGE_D), 0);
+    }
+    let mut always = u64::MAX;
+    while let Some(((i, v, kind), held)) = open_cells.pop_last() {
+        let c = sources_in(m, seq, g, band, lead, cells, v as usize, i);
+        match kind {
+            EDGE_D => {
+                let held = held | taken(v);
+                if c.diag <= lead[i as usize - 1] {
+                    always &= held;
+                }
+                if c.from_a {
+                    for &u in g.preds(v as usize) {
+                        if band.cell(u as usize, i - 1).is_some_and(|x| cells.a(u as usize, i - 1, x) == c.diag) {
+                            reach(&mut open_cells, (i - 1, u, EDGE_A), held);
+                        }
+                    }
+                }
+            }
+            EDGE_E => {
+                let held = held | taken(v);
+                for &u in g.preds(v as usize) {
+                    if let Some(x) = band.cell(u as usize, i) {
+                        if cells.a(u as usize, i, x) - open == c.en {
+                            reach(&mut open_cells, (i, u, EDGE_A), held);
+                        }
+                        if cells.e(u as usize, i, x) - ext == c.en {
+                            reach(&mut open_cells, (i, u, EDGE_E), held);
+                        }
+                    }
+                }
+            }
+            EDGE_F => {
+                if c.fo == c.f {
+                    reach(&mut open_cells, (i - 1, v, EDGE_A), held);
+                }
+                if c.fe == c.f {
+                    reach(&mut open_cells, (i - 1, v, EDGE_F), held);
+                }
+            }
+            _ => {
+                for (value, kind) in [(c.d, EDGE_D), (c.en, EDGE_E), (c.f, EDGE_F)] {
+                    if value == c.a {
+                        reach(&mut open_cells, (i, v, kind), held);
+                    }
+                }
+            }
+        }
+    }
+    always
 }
 
 /// The best path back from its end, each cell's move read back from the programme's arrays
@@ -3270,6 +3412,13 @@ pub(crate) mod tests {
 
     /// [`random_graph`] up to `max_len` bases and `max_rows` rows.
     fn random_graph_of(st: &mut u64, max_len: u64, max_rows: u64) -> Graph {
+        let (reference, rows) = random_parts(st, max_len, max_rows);
+        graph_of_parts(&reference, &rows, None)
+    }
+
+    /// The reference and the rows (span, allele) of a [`random_graph_of`].
+    #[allow(clippy::type_complexity)]
+    fn random_parts(st: &mut u64, max_len: u64, max_rows: u64) -> (Vec<u8>, Vec<((i64, i64), Vec<u8>)>) {
         let len = 4 + roll(st, max_len - 3) as i64;
         let unit: Vec<u8> = (0..1 + roll(st, 4)).map(|_| base(st)).collect();
         let repeat = roll(st, 3) == 0;
@@ -3281,8 +3430,15 @@ pub(crate) mod tests {
             let alt: Vec<u8> = (0..roll(st, 7)).map(|_| base(st)).collect();
             rows.push(((s, e), alt));
         }
+        (reference, rows)
+    }
+
+    /// The graph of `reference` and `rows` ([`random_parts`]), row `without` left out: the
+    /// reference is cut where that row's span starts and ends all the same.
+    fn graph_of_parts(reference: &[u8], rows: &[((i64, i64), Vec<u8>)], without: Option<usize>) -> Graph {
+        let len = reference.len() as i64;
         let mut cuts: Vec<i64> = vec![0, len];
-        for ((s, e), _) in &rows {
+        for ((s, e), _) in rows {
             cuts.push(*s);
             cuts.push(*e);
         }
@@ -3296,7 +3452,7 @@ pub(crate) mod tests {
             starting.push((w[0], id));
             ending.push((w[1], id));
         }
-        for (r, ((s, e), alt)) in rows.iter().enumerate() {
+        for (r, ((s, e), alt)) in rows.iter().enumerate().filter(|&(r, _)| Some(r) != without) {
             let id = b.segment(Some(r), (*s, *e), alt.clone());
             starting.push((*s, id));
             ending.push((*e, id));
@@ -3765,6 +3921,58 @@ pub(crate) mod tests {
         let (p, _) = kept_path_steps(&ShortReads, &gr, gs[1], d[1].1, &wss[1]);
         let (dp, _) = v_derive(gs[1], &v.path, -4);
         assert_eq!((&p.rows, &dp.rows), (&vec![0], &vec![]), "ALT's kept path takes the allele; P does not");
+    }
+
+    #[test]
+    fn a_row_is_on_every_best_path_where_the_read_fits_worse_without_it() {
+        // By its definition: the full programme scores less on the graph without the row. (A row
+        // of no bases shows on no path, so it is never named.) Two rows named as one are on every
+        // path where the read fits worse without both.
+        let (mut st, mut ws) = (0x4061_2025u64, Workspace::default());
+        fn as_read<'r>(seq: &'r [u8], rp: &[i64]) -> GraphRead<'r> {
+            GraphRead { seq, rp: rp.to_vec(), span: (rp[0], rp[rp.len() - 1] + 1), free_shift: 0, full: false, long: true, lies_in: None }
+        }
+        // a masked first base costs nothing on the row's base or left over: a best path starts after it
+        let reference = b"GATTACACCGTAGGCTTACGATCAGTCCAA";
+        let mut b = GraphBuilder::default();
+        let (row, rest) = (b.segment(Some(0), (0, 0), vec![b'A']), b.segment(None, (0, 30), reference.to_vec()));
+        b.edge(row, rest);
+        let seq = [&[WILD], &reference[..20]].concat();
+        assert_eq!(on_every_best_path(&ShortReads, &as_read(&seq, &(-1..20).collect::<Vec<i64>>()), &b.finish(), 0, |r| Some(r as u32), &mut ws), Some(0), "a start as good");
+        // a read that lacks six bases skips the one base the row has in their place: the row is
+        // on its best path by a base it does not align
+        let g = graph_of_parts(reference, &[((10, 16), vec![b'T'])], None);
+        let (seq, rp): (Vec<u8>, Vec<i64>) = (0..10).chain(16..30).map(|i| (reference[i as usize], i)).unzip();
+        let skips = -(GAP_OPEN + GAP_EXTEND);
+        assert_eq!(on_every_best_path(&ShortReads, &as_read(&seq, &rp), &g, skips, |r| Some(r as u32), &mut ws), Some(1), "a base skipped");
+        assert_eq!(on_every_best_path(&ShortReads, &as_read(&seq, &rp), &g, skips - 1, |r| Some(r as u32), &mut ws), None, "a band that missed the best path");
+        let (mut on, mut off, mut pairs, mut held) = (0, 0, 0, 0);
+        for case in 0..6000 {
+            let (reference, rows) = random_parts(&mut st, 90, 7);
+            let g = graph_of_parts(&reference, &rows, None);
+            let (seq, rp) = random_read(&g, &mut st);
+            let read = as_read(&seq, &rp);
+            let trim = bands(&g, &read).0;
+            let full = |g: &Graph| run::<ShortReads, false>(&ShortReads, &seq, g, &GraphBand::new(g, &rp, None, trim), &mut Workspace::default()).score;
+            let best = full(&g);
+            let fits = [best, best + 1].map(|least| fits_in_full(&ShortReads, &read, &g, least, &mut ws));
+            assert_eq!(fits, [true, false], "the full score {best}, case {case}");
+            held += usize::from(best >= cert::LEVEL && !seq.is_empty());
+            let named = on_every_best_path(&ShortReads, &read, &g, best, |r| Some(r as u32), &mut ws).expect("the full score");
+            for (r, (_, alt)) in rows.iter().enumerate() {
+                let worse = full(&graph_of_parts(&reference, &rows, Some(r))) < best;
+                assert_eq!(named >> r & 1 == 1, worse && !alt.is_empty(), "row {r}, case {case}");
+                *(if worse { &mut on } else { &mut off }) += 1;
+            }
+            if rows.len() == 2 && rows.iter().all(|(_, alt)| !alt.is_empty()) {
+                let neither = graph_of_parts(&reference, &rows[..1], Some(0));
+                let one = on_every_best_path(&ShortReads, &read, &g, best, |_| Some(0), &mut ws).expect("the full score");
+                assert_eq!(one & 1 == 1, full(&neither) < best, "both rows, case {case}");
+                pairs += usize::from(one & 1 == 1);
+            }
+        }
+        assert!(on > 500 && off > 5000 && pairs > 50, "the cases hold both answers: {on}, {off}, {pairs}");
+        assert!(held > 500 && held < 5500, "scores the certificate holds and scores it does not: {held} of 6000");
     }
 
     #[test]

@@ -244,7 +244,7 @@ MNP_ROW = ("chr1", BLOCK_START + 1, REF_BLOCK, ALT_BLOCK)
 SNV_AT_BLOCK_START = ("chr1", BLOCK_START + 1, "G", "A")
 
 
-def _invoke(tmp_path, bams, vcf_rows, rescue, fmt):
+def _invoke(tmp_path, bams, vcf_rows, rescue, fmt, judge=None):
     """Run ``gbcms dna`` on named BAMs; return (output dir, captured CLI output)."""
     fasta = tmp_path / "ref.fasta"
     fasta.write_text(">chr1\n" + REF + "\n")
@@ -261,14 +261,16 @@ def _invoke(tmp_path, bams, vcf_rows, rescue, fmt):
         args += ["-b", f"{name}:{_write_bam(tmp_path, name, reads)}"]
     if rescue:
         args.append("--rescue-mnp")
+    if judge:
+        args += ["--read-judge", judge]
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     return outdir, result.output
 
 
-def _run(tmp_path, bams, vcf_rows, rescue=True):
+def _run(tmp_path, bams, vcf_rows, rescue=True, judge=None):
     """Run ``gbcms dna`` to MAF; return {sample: [MAF rows]} in VCF order."""
-    outdir, _ = _invoke(tmp_path, bams, vcf_rows, rescue, "maf")
+    outdir, _ = _invoke(tmp_path, bams, vcf_rows, rescue, "maf", judge)
     rows = {}
     for name in bams:
         (path,) = glob.glob(str(outdir / f"{name}.maf"))
@@ -363,6 +365,22 @@ def test_a_stray_alt_read_does_not_stop_the_rescue(tmp_path):
     assert re.fullmatch(r"(chr)?1:201\(G>A\):9\+(chr)?1:205\(G>A\):1", audit["positions"]), audit[
         "positions"
     ]
+
+
+def test_a_listed_insertion_over_the_block_leaves_the_rescue_as_it_is(tmp_path):
+    """Under the sequence judge a listed 90-base duplication over the block, carried by no read,
+    takes no REF read from the row (RJ-25): the component carriers stay its partial evidence, so
+    the rescue's gate stays open and the row is written as without the insertion in the input."""
+    copy = REF[180:270]
+    duplication = ("chr1", 180, REF[179], REF[179] + copy)
+    reads = {"S": _component_carrier_reads()}
+    (alone,) = _run(tmp_path, reads, [MNP_ROW], judge="sequence")["S"]
+    beside, _ = _run(tmp_path, reads, [MNP_ROW, duplication], judge="sequence")["S"]
+    assert _audit(beside)["outcome"] == "rescued"
+    assert (_audit(beside)["original_ref"], _audit(beside)["original_partial"]) == ("20", "10")
+    count_cols = ("ref_count", "alt_count", "partial_alt", "alt_count_fragment", "gbcms_rescue")
+    assert {c: beside[c] for c in count_cols} == {c: alone[c] for c in count_cols}
+    _assert_counting_invariants(beside)
 
 
 def test_cis_carriers_are_not_candidates(tmp_path):
