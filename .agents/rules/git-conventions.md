@@ -84,6 +84,15 @@ PR CI runs only the pytest leg (Ubuntu, Python 3.11) on a change to markdown fil
 changed file ends in `.md`; lint, the Rust tests and the image checks are skipped, and any other
 file runs all of it (decided 2026-12-02).
 
+## Standing answers (decided 2026-12-28)
+
+Act on these two without a question, and on nothing else. They cover only what can be undone; in doubt,
+ask. Say which one you used in one line of the PR's description, right below its fault list.
+1. **Where a fix goes.** Fix a fault that this PR caused in this PR. For an older fault, draft a ticket,
+   show it to the operator, and do no work on it until the operator picks it.
+2. **Commit.** When the qa-check gate passes, commit on the work branch. Then ask one question for the
+   push and the PR together: the repository is public, so a push cannot be taken back.
+
 ## Merging
 
 The repository disallows GitHub auto-merge. Merge only when the operator asks (2026-10-26: "Use gh
@@ -93,15 +102,12 @@ merge commit, as for earlier PRs); if they are pending, say so and wait to be as
 poll CI from the session. Keep Auto-fix on, so failures, conflicts and review comments wake the
 session. After a merge, run the retirement checklist (`docs/harness/measurement-harness.md`).
 
-**Read the bot review as well as the checks** (operator, 2026-11-02: "Did you read greptile bot
-review"). Before you call a PR ready or merge it, read the bot's summary and every inline comment
-(`gh api --paginate repos/msk-access/gbcms/pulls/<n>/comments`; the summary is an issue comment). Report each
-finding to the operator with your verdict: valid and fixed, valid and ticketed, or not valid and why.
-A finding left unread blocks the merge as a failing check does. (Two PRs, #392 and #396, were merged
-on green checks with a valid finding unread; #402 was called ready with a 0 of 5 review.) Never report
-the bot's state from memory or from the app's PR status, which counts checks and does not show the
-bot's comments: read them with `gh` first, and if none is posted yet, say so with the time you looked
-(#439 was reported "not reviewed yet" unread; its 4 of 5 review had two valid findings).
+**Read the bot review as well as the checks** (decided 2026-11-02). Before you call a PR ready or merge
+it, read the bot's summary (an issue comment) and every inline comment (`gh api --paginate
+repos/msk-access/gbcms/pulls/<n>/comments`). Report each finding to the operator with your verdict: valid
+and fixed, valid and ticketed, or not valid and why. A finding left unread blocks the merge as a failing
+check does. Never report the bot's state from memory or from the app's PR status, which does not show the
+bot's comments: read them with `gh` first, and if none is posted yet, say when you looked.
 
 **Ask CodeRabbit for its review** (rule since 2026-12-17). The bot that reviews PRs to `develop` is
 CodeRabbit; Greptile has posted on none since #466. CodeRabbit does not review a PR whose base is not

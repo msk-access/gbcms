@@ -123,9 +123,3 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   exactly; where its reading is unclear, ask the operator, never settle it from remembered wording; before a docs
   commit, search the site pages for "operator" (the CIGAR term aside). The rule's home is
   `.agents/rules/decision-protocol.md`.
-
-## Local first while CI minutes are short (operator, 2026-11-17)
-"we are running currently out of github actioins minutes assigned to us and we should do most of it local untill we
-are sure". Build, test and gate on this machine (the qa-check gate in full, the local gate arms); push a branch or
-open a PR only when the work is sure, so CI runs once per finished change. HPC is not GitHub's and stays available
-under its own scope.
