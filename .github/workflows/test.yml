@@ -91,6 +91,8 @@ jobs:
     # `changes` output would drop the other legs' check names.
     env:
       RUN_LEG: ${{ needs.changes.outputs.markdown_only != 'true' || matrix.python-version == '3.11' }}
+      # The leg that launches the Nextflow pipeline (tests/test_nextflow_launches.py)
+      NEXTFLOW_LAUNCHES: ${{ matrix.python-version == '3.11' }}
     strategy:
       fail-fast: false
       matrix:
@@ -174,6 +176,20 @@ jobs:
           python -m pip check
           python -m pip list --format=freeze | grep -i -E '^(pysam|typer|click|rich|pydantic|polars)=='
           gbcms --help
+
+      # For the launch tests, which run the pipeline with the gbcms installed above. The version is
+      # the one nextflow-lint.yml pins; `nextflow -version` fetches the rest of it, since the tests
+      # launch offline.
+      - name: Install Nextflow (Python 3.11)
+        if: env.RUN_LEG == 'true'
+        run: |
+          if [ "$NEXTFLOW_LAUNCHES" = "true" ]; then
+            curl -fsSL --retry 3 -o nextflow-launcher \
+              https://github.com/nextflow-io/nextflow/releases/download/v26.04.0/nextflow
+            sudo install -m 755 nextflow-launcher /usr/local/bin/nextflow
+            rm nextflow-launcher
+            nextflow -version
+          fi
 
       - name: Run tests with coverage
         if: env.RUN_LEG == 'true'

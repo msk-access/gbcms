@@ -1,0 +1,354 @@
+# DNA_DEFAULTS in the commands below: all that a DNA task gets by default (two threads: the tests
+# launch with `--max_cpus 2`).
+defaults: >-
+  --alignment-backend pairhmm --read-judge rules --llr-threshold 2.3 --gap-open-prob 0.0001
+  --gap-extend-prob 0.1 --repeat-gap-open-prob 0.01 --repeat-gap-extend-prob 0.5 --threads 2
+  --min-mapq 20 --min-baseq 20 --fragment-qual-threshold 10 --context-padding 5
+  --filter-duplicates --filter-secondary --filter-supplementary --filter-qc-failed
+  --no-filter-improper-pair --no-filter-indel
+
+counting:
+  dna:
+    samples: ["s1,IN/s1.bam,,,,", "s2,IN/short.bam,,,,", "s3,IN/short.cram,,,,"]
+    arguments: --variants IN/v.vcf
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format vcf DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s2): gbcms dna --variants v.vcf --bam s2:short.bam --fasta ref.fa
+        --output-dir . --format vcf DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s3): gbcms dna --variants v.vcf --bam s3:short.cram --fasta ref.fa
+        --output-dir . --format vcf DNA_DEFAULTS
+    files: |
+      gbcms/s1.vcf, 3 rows
+      gbcms/s2.vcf, 3 rows
+      gbcms/s3.vcf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+  dna with the options:
+    samples: ["s1,IN/s1.bam,IN/s1.bam.bai,,,"]
+    arguments: >-
+      --variants IN/v.maf --format maf --suffix .x --column_prefix zz_ --preserve_barcode true
+      --show_normalization true --rescue_mnp true --rescue_mnp_threshold 0.5
+      --rescue_homopolymer true --adaptive_context false --alignment_backend sw
+      --observations_parquet true --umi_tag XM --apply_baq true --mfsd true --mfsd_parquet true
+      --mfsd_report true --mfsd_report_min_alt 2 --mfsd_report_max_variants 7 --min_mapq 7
+      --rna_min_mapq 9 --min_baseq 11 --fragment_qual_threshold 6 --context_padding 8
+      --filter_duplicates false --filter_qc_failed false --filter_indel true
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.maf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format maf --suffix .x --column-prefix zz_ --preserve-barcode
+        --show-normalization --rescue-mnp --rescue-mnp-threshold 0.5 --rescue-homopolymer
+        --no-adaptive-context --alignment-backend sw --read-judge rules --threads 2 --min-mapq 7
+        --min-baseq 11 --fragment-qual-threshold 6 --context-padding 8 --no-filter-duplicates
+        --filter-secondary --filter-supplementary --no-filter-qc-failed --no-filter-improper-pair
+        --filter-indel --umi-tag XM --apply-baq --mfsd --mfsd-parquet --mfsd-report
+        --mfsd-report-min-alt 2 --mfsd-report-max-variants 7 --observations-parquet
+    files: |
+      gbcms/s1.x.fsd.parquet
+      gbcms/s1.x.maf, 5 rows
+      gbcms/s1.x.mfsd_report.html
+      gbcms/s1.x.observations.parquet
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.maf
+      Output: out
+      Backend: sw
+  dna with the sequence judge:
+    samples: ["s1,IN/s1.bam,,-own,,"]
+    arguments: >-
+      --variants IN/v.vcf --suffix .x --read_judge sequence --llr_threshold 3.1
+      --gap_open_prob 0.001 --gap_extend_prob 0.2 --gap_open_prob_repeat 0.02
+      --gap_extend_prob_repeat 0.4 --rna_gap_open_prob 0.003 --rna_gap_extend_prob 0.3
+      --rna_gap_open_prob_repeat 0.03 --rna_gap_extend_prob_repeat 0.35
+      --filter_secondary false --filter_qc_failed false --filter_improper_pair true
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format vcf --suffix -own --alignment-backend pairhmm --read-judge
+        sequence --llr-threshold 3.1 --gap-open-prob 0.001 --gap-extend-prob 0.2
+        --repeat-gap-open-prob 0.02 --repeat-gap-extend-prob 0.4 --threads 2 --min-mapq 20
+        --min-baseq 20 --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates
+        --no-filter-secondary --filter-supplementary --no-filter-qc-failed --filter-improper-pair
+        --no-filter-indel
+    files: |
+      gbcms/s1-own.vcf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+  rna:
+    samples: ["s1,IN/s1.bam,,,,", "s2,IN/s2.bam,,,,"]
+    arguments: --variants IN/v.vcf --mode rna --qc_summary true --filter_supplementary false
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_RNA_WF:GBCMS_RNA (s1): gbcms rna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format vcf --alignment-backend pairhmm --llr-threshold 2.3
+        --gap-open-prob 0.005 --gap-extend-prob 0.25 --repeat-gap-open-prob 0.01
+        --repeat-gap-extend-prob 0.5 --threads 2 --min-mapq 1 --min-baseq 20
+        --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates --filter-secondary
+        --no-filter-supplementary --filter-qc-failed --no-filter-improper-pair --no-filter-indel
+        --apply-baq
+      - >-
+        GBCMS_RNA_WF:GBCMS_RNA (s2): gbcms rna --variants v.vcf --bam s2:s2.bam --fasta ref.fa
+        --output-dir . --format vcf --alignment-backend pairhmm --llr-threshold 2.3
+        --gap-open-prob 0.005 --gap-extend-prob 0.25 --repeat-gap-open-prob 0.01
+        --repeat-gap-extend-prob 0.5 --threads 2 --min-mapq 1 --min-baseq 20
+        --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates --filter-secondary
+        --no-filter-supplementary --filter-qc-failed --no-filter-improper-pair --no-filter-indel
+        --apply-baq
+      - >-
+        QC_SUMMARY: gbcms summarize --format json --output-dir . s1.vcf s2.vcf
+      - >-
+        QC_SUMMARY: gbcms summarize --format multiqc --output-dir . s1.vcf s2.vcf
+    files: |
+      gbcms/qc_summary/gbcms_qc_summary_mqc.json
+      gbcms/qc_summary/gbcms_qc_warning_mqc.json
+      gbcms/qc_summary/s1.qc_summary.json
+      gbcms/qc_summary/s2.qc_summary.json
+      gbcms/qc_summary/versions.yml
+      gbcms/s1.vcf, 3 rows
+      gbcms/s2.vcf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: RNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+  rna with the options:
+    samples: ["s1,IN/s1.bam,,,,"]
+    arguments: >-
+      --variants IN/v.maf --mode rna --format maf --suffix .x --column_prefix zz_
+      --preserve_barcode true --show_normalization true --rescue_mnp true
+      --rescue_mnp_threshold 0.5 --rescue_homopolymer true --adaptive_context false
+      --alignment_backend sw --observations_parquet true --umi_tag XM --rna_apply_baq false
+      --apply_baq true --gtf IN/a.gtf --enforce_strandedness false --strandedness forward
+      --library_type amplicon --min_mapq 7 --rna_min_mapq 9 --min_baseq 11
+      --fragment_qual_threshold 6 --context_padding 8
+      --filter_duplicates false --filter_qc_failed false --filter_indel true
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_RNA_WF:GBCMS_RNA (s1): gbcms rna --variants v.maf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format maf --suffix .x --column-prefix zz_ --preserve-barcode
+        --show-normalization --rescue-mnp --rescue-mnp-threshold 0.5 --rescue-homopolymer
+        --no-adaptive-context --alignment-backend sw --threads 2 --min-mapq 9 --min-baseq 11
+        --fragment-qual-threshold 6 --context-padding 8 --no-filter-duplicates --filter-secondary
+        --filter-supplementary --no-filter-qc-failed --no-filter-improper-pair --filter-indel
+        --umi-tag XM --no-baq --gtf IN/a.gtf --no-strandedness --strandedness forward
+        --library-type amplicon --observations-parquet
+    files: |
+      gbcms/s1.x.maf, 5 rows
+      gbcms/s1.x.observations.parquet
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: RNA
+      Variants: IN/v.maf
+      Output: out
+      Backend: sw
+  rna with its own gaps:
+    samples: ["s1,IN/s1.bam,,-own,,"]
+    arguments: >-
+      --variants IN/v.vcf --mode rna --suffix .x --llr_threshold 3.1 --gap_open_prob 0.001
+      --gap_extend_prob 0.2 --gap_open_prob_repeat 0.02 --gap_extend_prob_repeat 0.4
+      --rna_gap_open_prob 0.003 --rna_gap_extend_prob 0.3 --rna_gap_open_prob_repeat 0.03
+      --rna_gap_extend_prob_repeat 0.35 --rna_editing_db IN/edits.tsv
+      --filter_secondary false --filter_qc_failed false --filter_improper_pair true
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_RNA_WF:GBCMS_RNA (s1): gbcms rna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format vcf --suffix -own --alignment-backend pairhmm --llr-threshold 3.1
+        --gap-open-prob 0.003 --gap-extend-prob 0.3 --repeat-gap-open-prob 0.03
+        --repeat-gap-extend-prob 0.35 --threads 2 --min-mapq 1 --min-baseq 20
+        --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates --no-filter-secondary
+        --filter-supplementary --no-filter-qc-failed --filter-improper-pair --no-filter-indel
+        --apply-baq --rna-editing-db IN/edits.tsv
+    files: |
+      gbcms/s1-own.vcf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: RNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+
+before and after:
+  merge and summarize:
+    samples: ["s1,IN/s1.bam,,,duplex,", "s1,IN/s2.bam,,,simplex,", "s2,IN/s2.bam,,,duplex,"]
+    arguments: --variants IN/v.vcf --format maf --merge_counts true --qc_summary true
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format maf --suffix -duplex --column-prefix duplex_ DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s2.bam --fasta ref.fa
+        --output-dir . --format maf --suffix -simplex --column-prefix simplex_ DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s2): gbcms dna --variants v.vcf --bam s2:s2.bam --fasta ref.fa
+        --output-dir . --format maf --suffix -duplex --column-prefix duplex_ DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:MERGE_COUNTS (s1): gbcms merge --input duplex:s1-duplex.maf --input
+        simplex:s1-simplex.maf --output s1.merged.maf
+      - >-
+        QC_SUMMARY: gbcms summarize --format json --output-dir . s1-duplex.maf s1-simplex.maf
+        s1.merged.maf s2-duplex.maf
+      - >-
+        QC_SUMMARY: gbcms summarize --format multiqc --output-dir . s1-duplex.maf s1-simplex.maf
+        s1.merged.maf s2-duplex.maf
+    files: |
+      gbcms/merged/s1.merged.maf, 3 rows
+      gbcms/merged/versions.yml
+      gbcms/qc_summary/gbcms_qc_summary_mqc.json
+      gbcms/qc_summary/gbcms_qc_warning_mqc.json
+      gbcms/qc_summary/s1-duplex.qc_summary.json
+      gbcms/qc_summary/s1-simplex.qc_summary.json
+      gbcms/qc_summary/s1.merged.qc_summary.json
+      gbcms/qc_summary/s2-duplex.qc_summary.json
+      gbcms/qc_summary/versions.yml
+      gbcms/s1-duplex.maf, 3 rows
+      gbcms/s1-simplex.maf, 3 rows
+      gbcms/s2-duplex.maf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+      Sample s1: merging 2 BAM types: duplex, simplex
+      WARN: Sample s2: only 1 BAM type(s) — need ≥2 for merge, skipping
+  merge with the old names:
+    samples: ["s1,IN/s1.bam,,,duplex,", "s1,IN/s2.bam,,,simplex,"]
+    arguments: >-
+      --variants IN/v.vcf --format maf --merge_counts true --merge_add_combined false
+      --merge_legacy_naming true --filter_supplementary false
+    exit: 0
+    tasks:
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s1.bam --fasta ref.fa
+        --output-dir . --format maf --suffix -duplex --column-prefix duplex_ --alignment-backend
+        pairhmm --read-judge rules --llr-threshold 2.3 --gap-open-prob 0.0001 --gap-extend-prob
+        0.1 --repeat-gap-open-prob 0.01 --repeat-gap-extend-prob 0.5 --threads 2 --min-mapq 20
+        --min-baseq 20 --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates
+        --filter-secondary --no-filter-supplementary --filter-qc-failed --no-filter-improper-pair
+        --no-filter-indel
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants v.vcf --bam s1:s2.bam --fasta ref.fa
+        --output-dir . --format maf --suffix -simplex --column-prefix simplex_ --alignment-backend
+        pairhmm --read-judge rules --llr-threshold 2.3 --gap-open-prob 0.0001 --gap-extend-prob
+        0.1 --repeat-gap-open-prob 0.01 --repeat-gap-extend-prob 0.5 --threads 2 --min-mapq 20
+        --min-baseq 20 --fragment-qual-threshold 10 --context-padding 5 --filter-duplicates
+        --filter-secondary --no-filter-supplementary --filter-qc-failed --no-filter-improper-pair
+        --no-filter-indel
+      - >-
+        GBCMS_DNA_WF:MERGE_COUNTS (s1): gbcms merge --input duplex:s1-duplex.maf --input
+        simplex:s1-simplex.maf --output s1.merged.maf --no-combined --legacy-naming
+    files: |
+      gbcms/merged/s1.merged.maf, 3 rows
+      gbcms/merged/versions.yml
+      gbcms/s1-duplex.maf, 3 rows
+      gbcms/s1-simplex.maf, 3 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+      Sample s1: merging 2 BAM types: duplex, simplex
+  filter by sample:
+    samples: ["s1,IN/s1.bam,,,,", "s2,IN/s2.bam,,,,T-", "none,IN/s2.bam,,,,"]
+    arguments: --variants IN/v.maf --format maf --filter_by_sample true
+    exit: 0
+    tasks:
+      - FILTER_MAF (none)
+      - FILTER_MAF (s1)
+      - FILTER_MAF (s2)
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s1): gbcms dna --variants s1.filtered.maf --bam s1:s1.bam --fasta
+        ref.fa --output-dir . --format maf DNA_DEFAULTS
+      - >-
+        GBCMS_DNA_WF:GBCMS_DNA (s2): gbcms dna --variants s2.filtered.maf --bam s2:s2.bam --fasta
+        ref.fa --output-dir . --format maf DNA_DEFAULTS
+      - PIPELINE_SUMMARY
+    files: |
+      gbcms/pipeline_summary.tsv
+      gbcms/s1.maf, 2 rows
+      gbcms/s2.maf, 2 rows
+      gbcms/versions.yml
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.maf
+      Output: out
+      Backend: pairhmm
+      WARN: Sample none: 0 variants after MAF filtering — skipping
+    summary:
+      - ["sample", "status", "variants_matched", "variants_total", "duplicates_removed", "matched_tsbs", "mode"]
+      - ["none", "skipped", "0", "5", "0", "", "exact ('none')"]
+      - ["s1", "processed", "2", "5", "1", "s1", "exact ('s1')"]
+      - ["s2", "processed", "2", "5", "0", "T-s2", "regex (1 pattern(s): T-)"]
+
+refused:
+  no index:
+    samples: ["s1,IN/bare.bam,,,,"]
+    arguments: --variants IN/v.vcf
+    exit: 1
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+      BAI index not found for IN/bare.bam. Searched: IN/bare.bam.bai, IN/bare.bai
+  two rows of one name:
+    samples: ["s1,IN/s1.bam,,,,", "s1,IN/s2.bam,,,,"]
+    arguments: --variants IN/v.vcf
+    exit: 1
+    messages: |
+      gbcms v<version> — Nextflow Pipeline
+      Mode: DNA
+      Variants: IN/v.vcf
+      Output: out
+      Backend: pairhmm
+      Duplicate output keys detected: s1. Multiple rows share the same sample ID without a distinguishing 'suffix' or 'bam_type' column. This would cause output files to overwrite each other. Add a 'bam_type' or 'suffix' column to disambiguate.
+  unknown mode:
+    samples: ["s1,IN/s1.bam,,,,"]
+    arguments: --variants IN/v.vcf --mode both
+    exit: 1
+    messages: |
+      Invalid mode 'both'. Must be 'dna' or 'rna'. Use --mode dna|rna
+  size report without a MAF:
+    samples: ["s1,IN/s1.bam,,,,"]
+    arguments: --variants IN/v.vcf --mfsd_report true
+    exit: 1
+    messages: |
+      --mfsd_report requires --format maf (the report reads its mFSD statistics from the MAF output)
+  no variants:
+    samples: ["s1,IN/s1.bam,,,,"]
+    arguments: ""
+    exit: 1
+    messages: |
+      Variants file not specified! Use --variants
