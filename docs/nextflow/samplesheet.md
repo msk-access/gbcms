@@ -68,8 +68,8 @@ When no `tsb` column is provided, the `sample` column is matched **exactly** aga
 
 ```csv
 sample,bam
-P-0012345-T01-IM7,/path/to/tumor.bam
-P-0067890-T01-IM7,/path/to/tumor2.bam
+patientA-T01-IM7,/path/to/tumor.bam
+patientB-T01-IM7,/path/to/tumor2.bam
 ```
 
 ### Regex Match
@@ -78,11 +78,11 @@ Use the `tsb` column for pattern matching (e.g., patient-level filtering):
 
 ```csv
 sample,bam,tsb
-patient_A,/path/to/A.bam,P-0012345
-patient_B,/path/to/B.bam,P-0067890
+patient_A,/path/to/A.bam,patientA
+patient_B,/path/to/B.bam,patientB
 ```
 
-`P-0012345` matches any `Tumor_Sample_Barcode` containing that substring (e.g., `P-0012345-T01-IM7`, `P-0012345-T02-IM7`).
+`patientA` matches any `Tumor_Sample_Barcode` containing that substring (e.g., `patientA-T01-IM7`, `patientA-T02-IM7`).
 
 ### Comma-Separated Multi-Select
 
@@ -90,7 +90,7 @@ Select specific samples with comma-separated patterns:
 
 ```csv
 sample,bam,tsb
-tumor_pair,/path/to/A.bam,"P-0012345-T01-IM7,P-0012345-T02-IM7"
+tumor_pair,/path/to/A.bam,"patientA-T01-IM7,patientA-T02-IM7"
 ```
 
 Duplicate rows (matched by multiple patterns) are automatically deduplicated.
