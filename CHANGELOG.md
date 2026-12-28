@@ -55,8 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row counts of the default path REF goes from 22,674 to 49,919 (the reads' own bases say 52,216); under the
   judge, at 25 listed insertions, from 110,017 to 154,545 (the default path 155,329); at the worst row the VAF goes from 1.30% to 0.21%.
   No ALT read count moves. Of 25,865 rows of samples' own lists the judge moves 33, in REF only, and the default path
-  none. Joined lists take about 7% less CPU (24 pairs; up to 5% more at one place); the
-  other lists we time take at most 2.3% more (runs of 5 s or more). Plan: `docs/harness/plans/406-joined-lists.md`.
+  none. Joined lists take 5% to 7% less CPU (24 pairs; up to 6% more at one place); the
+  other lists we time take at most 3% more (runs of 5 s or more). Plan: `docs/harness/plans/406-joined-lists.md`.
 - A counting call waits for its worker threads before it returns. Before, the pool told them to stop and did
   not wait, so on the repo's test data 6 of 620 runs still had worker threads when Python ran its last exit
   handler. No crash is traced to them. The counts, the outputs and the log are the same. Plan:

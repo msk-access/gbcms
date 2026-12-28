@@ -2,13 +2,14 @@
 
 Status: decided 2026-12-25, built 2026-12-25 on `feature/406-ref-beside-neighbours` (section 10), not merged. Every option below was
 measured on copies that are never merged (`harness/r3/builds/cap*`: the engine of `o335r3` plus switches).
-New conditions: 1 · HPC batches: 0
+New conditions: 1 · HPC batches: 2
 
 **Decided 2026-12-25**
 
 1. **Which reads count REF: rule e** (section 3), an amendment of RJ-25. A listed or found neighbour can explain a change that a read shows. It no longer holds back a read that REF fits as well as any
    allele, unless another allele ties REF with no neighbour, or beats REF beside some set of neighbours. The rule holds on both read paths. Joined lists may be more than 3% slower for it (measured then: 2% over 24 pairs,
-   32% at the made-up 105-row cluster; the final build: 7% less and 3% more). This holds for joined lists only; every other arm keeps the 3% bar.
+   32% at the made-up 105-row cluster; the final build: 7% less and 3% more on the Mac, 5% less and 3% more on x86). This holds for joined lists only; every other arm keeps the 3% bar.
+   Accepted 2026-12-28: 5.9% more CPU on x86 at one joined place of eight (place 7), over section 7's bar of 5% a place. It holds for this place and this change only.
 2. **The cap stays at 64 sets at one place** (`ZONE_MAX_ALTS`). RJ-27 names what happens past it: the rows of that place are plain alternatives, so one path may take two of them.
 3. **Time and memory get their own step under #335**, after this rule. It changes no count (section 5 has its bars).
 4. **The rule ships in 6.8.0.** There is no 6.7.1.
@@ -497,16 +498,24 @@ Of those 38 reads of the noisy samples the string check says REF for 25. The oth
 
 **Time and memory**
 
-Solo on this Mac (arm64), against the branch without the rule. x86 (HPC) is not timed yet.
+Against the branch without the rule: solo on this Mac (arm64), and on x86 (HPC, 2026-12-28, whole nodes, 4 threads, 4 repeats (`hg002_sv` 2), batches pf140 and pf141, 556 runs, 0 failures). x86 decides.
 
-| | CPU | Bar of section 7 |
-|:--|--:|:--|
-| The 24 joined pairs, in sum (87 s today, 81 s now) | **-7%** | held (3%) |
-| The same, per place | -11% to +5% (4.8% at a place of 3.3 s, 9 rounds) | held (5%) |
-| The made-up 105-row cluster, 3 rounds | 1.03 times (17.7 s, 18.3 s) | held (1.4) |
-| The speed kit's 29 arms, both read paths | -1% to +2.3% at the 9 arms of 5 s or more | held (3%): no arm is over |
+| | CPU, Mac | CPU, x86 | Bar of section 7 |
+|:--|--:|--:|:--|
+| The 24 joined pairs, in sum (Mac 87 s to 81 s, x86 137 s to 130 s) | **-7%** | **-5%** | held (3%) |
+| The same, per place | -11% to +5% (4.8% at place 7, 9 rounds) | -9% to **+5.9%** (place 7, 5.4 s for 3 pairs; the others at most +0.8%) | over at place 7 on x86 (5%); accepted 2026-12-28 |
+| The made-up 105-row cluster | 1.03 times (17.7 s, 18.3 s) | 1.03 times (30.2 s, 31.2 s) | held (1.4) |
+| The speed kit's 29 arms, both read paths | -1% to +2.3% at the 9 arms of 5 s or more | not run whole | held (3%): no arm is over |
+| HG002 `hg002_sv`, `hg002_tr`, `hg002_c246`, read judge | +2.3%, +1.4%, +2.1% | +1.0%, +1.5%, +2.9% | held (3%) |
+| Production-like lists: 8 settings of IMPACT and ACCESS, 1,000 to 20,000 rows, up to 10 BAMs | part of the kit | read judge -0.7% to +1.5% (+0.7% in sum); default path -6% to +0.9% | held (3%) |
 
-Memory (bar: 2 times): at most 1.18 times today's at the 24 pairs (164 MB to 193 MB) and 1.12 times at the speed kit's arms; the largest arm, `hg002_sv`, stays at 3.4 GB.
+Place 7's excess on x86 is steady (5.7% to 6.3% in the four repeats) and about 0.1 s on a run of 2 s. The highest ratio to the C++ tool stays at 1.41 (ACCESS, 20,000 rows, one BAM: wall 0.997 of the build that ratio was measured on).
+
+Memory (bar: 2 times): on the Mac at most 1.18 times today's at the 24 pairs (164 MB to 193 MB) and 1.12 times at the speed kit's arms; the largest arm, `hg002_sv`, stays at 3.4 GB. On x86 at most 1.21 times at the pairs and 1.04 times elsewhere but the cluster (83 MB to 100 MB).
+
+**x86 counts as the Mac does:** 54 runs of the final build (the 24 pairs, HG002 `c246`, `tr`, `sv`, the cluster; both paths but for the last two) have 0 rows that differ. The Rust tests pass there: 666 in release, 665 in debug, clippy clean.
+
+**The production-like lists** hold random positions, so listed rows lie near each other: the read judge moves REF at 37 of 147,000 rows (`partial_alt` at 4, depth at 1, ALT at none), the default path none.
 
 **Planted faults:** 29 faults were put into the rule, its shortcut, the reach and the band one at a time. 24 fail a test. The other five change no call: steps 1 and 2 are shortcuts for what step 3 finds, the scoring that step 3 returns is a tie by itself where
 REF does not win in it, and one guard only makes the shortcut step aside.
