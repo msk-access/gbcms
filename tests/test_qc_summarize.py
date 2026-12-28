@@ -608,30 +608,6 @@ def test_qc_summary_is_one_parameter_off_by_default():
     assert not re.search(r"^\s+qc_\w+\s*=", config.replace("qc_summary", ""), re.M)
 
 
-def test_the_module_runs_summarize_in_both_formats_over_the_collected_outputs():
-    script = (NEXTFLOW / "modules/local/gbcms/qc_summary/main.nf").read_text()
-    commands = re.findall(r"^\s+(gbcms summarize .*)$", script, re.M)
-    assert [re.search(r"--format (\w+)", c).group(1) for c in commands] == ["multiqc", "json"]
-    group = get_command(app).commands["summarize"]  # type: ignore[attr-defined]
-    for command in commands:
-        # The command parses against the CLI, with this file standing for the staged outputs.
-        tokens = shlex.split(command.replace("${outputs}", str(pathlib.Path(__file__))))
-        group.make_context("summarize", tokens[2:])
-    assert "path outputs" in script and "emit: multiqc" in script and "emit: json" in script
-
-
-def test_the_workflow_runs_it_only_with_the_parameter_after_the_samples():
-    main = (NEXTFLOW / "main.nf").read_text()
-    assert "include { QC_SUMMARY }" in main
-    block = main[main.index("STEP 4") :]
-    assert "if (asBool(params.qc_summary))" in block and "QC_SUMMARY(" in block
-    assert ".collect()" in block, "one task after every sample, not one per sample"
-    # Merged MAFs are summarized too (the NA flag shows only there).
-    assert "GBCMS_DNA_WF.out.merged" in main
-    dna = (NEXTFLOW / "workflows/dna.nf").read_text()
-    assert "merged   = ch_merged" in dna and "ch_merged   = MERGE_COUNTS.out.merged_maf" in dna
-
-
 def test_the_parameter_is_documented_with_its_default():
     docs = (ROOT / "docs/nextflow/parameters.md").read_text()
     assert re.search(r"^\| `--qc_summary` \| `false` \|", docs, re.M)

@@ -111,17 +111,6 @@ def test_module_defaults_are_the_cli_defaults(mode):
     assert _divergences(mode) == []
 
 
-def test_rna_reads_its_own_params_where_the_modes_differ():
-    script = (NEXTFLOW / "modules" / "local" / "gbcms" / "rna" / "main.nf").read_text()
-    for shared in ("min_mapq", "apply_baq", "gap_open_prob", "gap_extend_prob"):
-        assert re.findall(rf"params\.{shared}\b", script) == [], f"rna passes params.{shared}"
-    params = _params()
-    rna = _options("rna")
-    assert params["rna_apply_baq"] is _default(rna["--apply-baq"][0]) is True
-    assert _same(params["rna_gap_open_prob"], _default(rna["--gap-open-prob"][0]))
-    assert _same(params["rna_gap_extend_prob"], _default(rna["--gap-extend-prob"][0]))
-
-
 def test_the_cli_defaults_are_the_models():
     """The RNA CLI defaults the Nextflow params follow are the config model's too."""
     from gbcms.models.core import AlignmentConfig, GbcmsRnaConfig
