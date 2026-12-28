@@ -23,8 +23,13 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not 
 
 
 def _check(repo, description, changes):
-    """Commit the old tests, then `changes` (a path to its new text, None to delete it)."""
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    """Commit the old tests, then `changes` (a path to its new text, None to delete it).
+
+    The base has moved on since the branch left it: it no longer has the old tests.
+    """
+    # A GIT_DIR left by a hook or a rebase would send these commits to a real repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
     def git(*args):
         identity = ("-c", "user.name=a", "-c", "user.email=a@b.c")
@@ -39,10 +44,16 @@ def _check(repo, description, changes):
             (repo / path).unlink() if text is None else (repo / path).write_text(text)
         git("add", "-A")
         git("commit", "-q", "--allow-empty", "-m", "c")
-    (repo / "description.md").write_bytes(description.encode())
+    git("branch", "pr")
+    git("checkout", "-q", "-b", "base", "HEAD~1")
+    git("rm", "-q", PY, RS)
+    git("commit", "-q", "-m", "c")
+    folder = repo / "a folder"
+    folder.mkdir()
+    (folder / "description.md").write_bytes(description.encode())
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "description.md", "HEAD~1", "HEAD"],
-        cwd=repo,
+        [sys.executable, str(SCRIPT), "description.md", "base", "pr"],
+        cwd=folder,
         env=env,
         capture_output=True,
         text=True,
@@ -68,9 +79,15 @@ def _check(repo, description, changes):
         pytest.param("- a: `test_new`\n- b", {PY: NEW_PY}, "names no test", id="no name"),
         pytest.param(
             "",
-            {"tests/test_b.py": OLD_PY},
+            {PY: OLD_PY.replace("f(1)", "f(4)"), "tests/test_b.py": OLD_PY},
             "test_old is on no line",
             id="an old name, a second file",
+        ),
+        pytest.param(
+            "- a: `test_old`",
+            {"tests/test_b.py": OLD_PY, "tests/test_c.py": OLD_PY},
+            "test_old is on no line",
+            id="one line, two new tests of one name",
         ),
     ],
 )
@@ -89,7 +106,12 @@ def test_a_branch_that_breaks_the_rule_fails(tmp_path, description, changes, say
             id="one line for each new test",
         ),
         pytest.param(
-            "- a: `test_new`\n- b, a new row: `test_old`",
+            "- a fault that\n  wraps: `test_new`\n  - more on it\n\n- b: `test_newer`\n",
+            {PY: NEWER_PY},
+            id="lines that wrap",
+        ),
+        pytest.param(
+            "- a: `test_new`\n- b, a new row: `test_old`\n- c, its id: `test_old[a row]`",
             {PY: NEW_PY.replace("f(1)", "f(4)")},
             id="a line for an old test's new row",
         ),

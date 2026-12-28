@@ -6,9 +6,10 @@ request guards against, with the one test function that guards it, in backticks:
 
     - a read that ends inside the run counts as ALT: `test_a_read_ending_inside_the_run_is_no_alt`
 
-It fails when a new test function is on no line, when a line names no test of a changed test file,
-and when a line names two. A test that moved is not new, a renamed one is, and a line may name an
-old test that got a new row. It cannot tell when two lines are really one fault: the reader does.
+Where there are new test functions, it fails when one is on no line, when a line names no test of a
+changed test file, and when a line names two. A test that moved is not new, a renamed one is, and a
+line may name an old test that got a new row. It cannot tell when two lines are really one fault: the
+reader does.
 
 On trial since 2026-12-28 for 20 merged pull requests; then the operator keeps or drops it.
 
@@ -22,9 +23,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-TEST_FILES = (":(glob)tests/**/test_*.py", ":(glob)rust/**/*.rs")
+TEST_FILES = (":(top,glob)tests/**/test_*.py", ":(top,glob)rust/**/*.rs")
 RUST_TEST = re.compile(r"^\s*#\[(?:test|rstest)\b.*?\bfn\s+(\w+)", re.MULTILINE | re.DOTALL)
-QUOTED = re.compile(r"`(?:[^`]*::)?(\w+)`")
+QUOTED = re.compile(r"`(?:[^`]*::)?(\w+)(?:\[[^`]*\])?`")
 
 
 def git(*args: str) -> str:
@@ -58,11 +59,15 @@ def changed_tests(base: str, head: str) -> tuple[Counter[str], Counter[str]]:
 
 
 def fault_lines(description: str) -> list[str]:
-    lines = []
+    """The bullets at the top, each with the indented lines under it."""
+    lines: list[str] = []
     for line in filter(str.strip, description.splitlines()):
-        if not line.startswith(("- ", "* ")):
+        if line.startswith(("- ", "* ")):
+            lines.append(line)
+        elif lines and line.startswith("  "):
+            lines[-1] += f" {line.strip()}"
+        else:
             break
-        lines.append(line)
     return lines
 
 
