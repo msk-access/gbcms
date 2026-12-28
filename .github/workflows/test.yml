@@ -91,6 +91,8 @@ jobs:
     # `changes` output would drop the other legs' check names.
     env:
       RUN_LEG: ${{ needs.changes.outputs.markdown_only != 'true' || matrix.python-version == '3.11' }}
+      # The leg that launches the Nextflow pipeline (tests/test_nextflow_launches.py)
+      NEXTFLOW_LAUNCHES: ${{ matrix.python-version == '3.11' }}
     strategy:
       fail-fast: false
       matrix:
@@ -174,6 +176,22 @@ jobs:
           python -m pip check
           python -m pip list --format=freeze | grep -i -E '^(pysam|typer|click|rich|pydantic|polars)=='
           gbcms --help
+
+      # For the launch tests, which run the pipeline with the gbcms installed above. The version is
+      # the one nextflow-lint.yml pins, as one file that holds all of Nextflow (the tests launch
+      # offline), checked against the digest GitHub shows for the release.
+      - name: Install Nextflow (Python 3.11)
+        if: env.RUN_LEG == 'true'
+        run: |
+          if [ "$NEXTFLOW_LAUNCHES" = "true" ]; then
+            curl -fsSL --retry 3 -o nextflow-dist \
+              https://github.com/nextflow-io/nextflow/releases/download/v26.04.0/nextflow-26.04.0-dist
+            echo "5e2b4a354b4d7634d7211b71417d61606878fb49e9b224b50ded6e2c69114870  nextflow-dist" \
+              | sha256sum --check
+            sudo install -m 755 nextflow-dist /usr/local/bin/nextflow
+            rm nextflow-dist
+            nextflow -version
+          fi
 
       - name: Run tests with coverage
         if: env.RUN_LEG == 'true'
