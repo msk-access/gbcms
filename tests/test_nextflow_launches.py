@@ -12,6 +12,7 @@ leg, which sets NEXTFLOW_LAUNCHES: there a missing `nextflow` fails.
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -110,11 +111,24 @@ def _launch(launch: dict, folder: Path) -> dict:
     command = ["nextflow", "run", str(ROOT / "nextflow" / "main.nf"), "-profile", "local"]
     command += ["--input", "samples.csv", "--fasta", f"{inputs}/ref.fa", "--outdir", "out"]
     command += ["--max_cpus", "2", "--max_memory", "4.GB"]
-    command += launch["arguments"].replace("IN/", f"{inputs}/").split()
-    run = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, timeout=300)
+    command += [word.replace("IN/", f"{inputs}/") for word in launch["arguments"].split()]
+    with subprocess.Popen(
+        command,
+        cwd=folder,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as run:
+        try:
+            printed, _ = run.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            os.killpg(run.pid, signal.SIGKILL)  # and the tasks it started
+            raise
 
     tasks, messages = [], []
-    for line in run.stdout.splitlines():
+    for line in printed.splitlines():
         if started := re.match(r"\[(\w\w/\w+)\] Submitted process > (.+)", line):
             (script,) = (folder / "work").glob(f"{started[1]}*/.command.sh")
             tasks += [f"{started[2]}: {c}" for c in _commands(script.read_text())] or [started[2]]
