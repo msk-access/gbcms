@@ -1,0 +1,36 @@
+name: Fault list
+
+# A pull request's description starts with the kinds of fault it guards against, one line and one
+# new test function for each (.agents/rules/testing.md). A workflow of its own, because it runs
+# again when the description is edited, and an edit must not start the test suite.
+
+on:
+  pull_request:
+    branches: [ develop ]
+    types: [ opened, edited, synchronize, reopened ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fault-list-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fault-list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the commit the branch left develop at must be in the clone
+
+      # The description reaches the shell through env, never pasted into the script.
+      - name: Compare the new tests with the description
+        env:
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s\n' "$DESCRIPTION" > "$RUNNER_TEMP/description.md"
+          python3 scripts/check_fault_list.py "$RUNNER_TEMP/description.md" "$BASE_SHA" "$HEAD_SHA"
