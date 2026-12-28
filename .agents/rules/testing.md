@@ -11,10 +11,9 @@ operator, are in `AGENTS.md` ("Counting tests"); they come first.
 
 ## Writing tests
 
-- One test per behavior, not per input. Put the input variations in one parametrized test (pytest
-  parametrize; rstest in Rust).
-- Before you add a test, search the existing tests for the same behavior. Extend or parametrize those
-  first. Make no new test file where one already covers the module.
+- A pull request's description starts with each kind of fault it guards against: one line, one new test
+  function. Every other case is a row in a table. A new test that fits no line is retired before merge.
+  CI checks the list (`scripts/check_fault_list.py` shows its form).
 - Test public behavior only. Write no tests of private helpers, and no test whose only assertion is that
   a mock was called.
 - When a test fails, fix the code or replace the test; never add a second test beside it. A replaced test
