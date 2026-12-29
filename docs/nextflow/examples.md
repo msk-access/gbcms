@@ -141,8 +141,8 @@ With patient-level filtering via `tsb` column in samplesheet:
 
 ```csv
 sample,bam,tsb
-patient_A,/path/to/A.bam,P-0012345
-patient_B,/path/to/B.cram,"P-0067890-T01,P-0067890-T02"
+patient_A,/path/to/A.bam,patientA
+patient_B,/path/to/B.cram,"patientB-T01,patientB-T02"
 ```
 
 See [Samplesheet — Multi-Sample MAF Filtering](samplesheet.md#multi-sample-maf-filtering) for details.
