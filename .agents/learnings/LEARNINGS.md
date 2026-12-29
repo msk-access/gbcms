@@ -33,6 +33,18 @@ regenerating a section.
 
 ---
 
+## [LRN-20261229-001] rule-body | delete commands were given before saying what could be moved instead
+- **Status:** resolved.
+- **Cause:** rule-body. For a clean-up of old result folders I gave the commands and offered no way to move anything
+  first. My scan had shown that two upload helpers of open tickets read the staged copies, and I did not say so. The
+  scan of scripts of any age and of links came only after the operator had run the commands: three old checks and four
+  links read the old results. Nothing of an open ticket was lost: each staged copy has a byte-equal twin and can be
+  linked back.
+- **Fix now:** the scan covers every script and link of any age and comes before the command; the message names what
+  is still used and where it can move; the command covers only the rest.
+- **Promotion target:** `docs/harness/measurement-harness.md`, "Retirement checklist", and the memory note
+  `working-agreements.md`. Done.
+
 ## [LRN-20261217-002] rule-body | hand-written CPU-specific code was offered as K1b's next step
 - **Status:** promoted (2026-12-17).
 - **Cause:** rule-body. The speed rules (memory `speed-floor`) said only that a speed-up must be exact and that x86

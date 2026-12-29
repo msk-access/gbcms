@@ -111,6 +111,9 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   background task, HPC job or agent run fails, the next message says what failed and what follows:
   fixed and rerun, stopped on purpose, a red-first test failing as intended, or still open. The
   operator should never need to ask.
+- **Say what we still need before a delete command** (decided 2026-12-29). First name what in the list is used
+  or may be needed and where it can move; move it; then give the command for the rest. The steps are in
+  `docs/harness/measurement-harness.md`, "Retirement checklist".
 - **Web search through Firecrawl** (2026-11-28: "Use Firecrawl to search the web when needed"). When a web search is
   needed, use Firecrawl first. If its tools are not loaded in the session, say so and use WebSearch.
 - **Decisions are written as plain rules, not quotes** (decided 2026-12-01; the operator asked why decisions were in

@@ -267,18 +267,20 @@ read to the REF and ALT local haplotypes). Entry points: `make_sites.py`, `run_t
 
 ## Retirement checklist (after each merge)
 
-Run it once the ticket's PR is merged and its issue is closed. Acceptance builds pile up one or two
-per ticket and are needed only until the merge; everything in a build is rebuildable from the
-commit in its `BUILT_FROM`.
+Run it once the ticket's PR is merged and its issue is closed. A build is needed only until the
+merge: it can be made again from the commit in its `BUILT_FROM`.
+
+**Before any delete command goes to the operator** (decided 2026-12-29), say in front of the command
+what in the list is still used or may be needed (scan every script and link for each path, whatever
+its age), and where it can move instead. Move that first; the command covers only the rest.
 
 1. **Builds.** Run `sp_tools/retire_builds.sh [--trash] <tree> ...` (for example `src_c63g`). For
    each tree it keeps the record (every file except `.venv`, `dist`, `target` and `src`) in
    `plan670/patches/<tree>/`. Where the tree holds its source (`src/`), it saves that source's edits
    against the `BUILT_FROM` commit as `edits.patch` and checks that the patch re-applies; a tree
    whose patch fails is not trashed. Only with `--trash` does it log the tree in `REMOVED_BUILDS.md`
-   and move it to the Trash; without `--trash` it keeps the record and checks the patch. Builds are
-   not registered worktrees, so no `git worktree remove` applies to them. The disk is freed only
-   once the operator empties the Trash.
+   and move it to the Trash; without `--trash` it keeps the record and checks the patch. The disk is freed
+   only once the operator empties the Trash.
 2. **Traces.** `gzip` raw `--trace` logs (about 400x smaller). Keep outputs, scripts and logs: they
    are the acceptance evidence.
 3. **Cargo.** `cargo clean` in `rust/` when `rust/target` exceeds a few GB (the debug profile
