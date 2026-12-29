@@ -1447,7 +1447,7 @@ def _judged(tmp_path, rows, reads, judge="sequence", ref=NB_REF, name="nb", firs
         ([[], [X_SNV]], (100, 100)),
         ([[]], (100, 0)),
         # the insertion's molecule: 35 and 26 of its reads show no insertion and hold X's base in
-        # one copy, 40 hold it in both. The other 59 show the insertion and one copy only: X's
+        # one copy, 40 hold it in both. The other 34 show the insertion and one copy only: X's
         # changed base could lie in the copy they do not read, so they stay depth only.
         ([[], [N_DUP]], (201, 0)),
         # both on one molecule, X in the second copy: the 35 end before it and show REF's bases
