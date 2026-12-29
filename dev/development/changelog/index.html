@@ -1546,8 +1546,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
   <code>Wheels</code> workflow installs the wheel in Rocky Linux 8 and 9 with Python 3.10 to 3.14.</li>
 <li>For developers: the built file is <code>src/gbcms/_rs.abi3.so</code> now. Python tries a
   version-specific suffix first, so a leftover <code>src/gbcms/_rs.cpython-3xx-*.so</code> from an earlier
-  build wins over it and runs the old engine. Move it to the Trash and run <code>maturin develop
-  --release</code> again; a new test fails when the loaded extension is not the <code>.abi3.so</code>.</li>
+  build wins over it and runs the old engine. Move it to the Trash and run <code>maturin develop --release</code> again; a new test fails when the loaded extension is not the <code>.abi3.so</code>.</li>
 </ul>
 <h3 id="changed-the-linux-wheel-installs-on-rhel-8-manylinux_2_28-and-the-extension-links-no-openssl-or-libcurl-234">Changed — the Linux wheel installs on RHEL 8 (manylinux_2_28), and the extension links no OpenSSL or libcurl (#234)<a class="headerlink" href="#changed-the-linux-wheel-installs-on-rhel-8-manylinux_2_28-and-the-extension-links-no-openssl-or-libcurl-234" title="Permanent link">¶</a></h3>
 <ul>
@@ -5330,8 +5329,8 @@ This major release changes several output behaviours:
 <h3 id="fixed_21">🔧 Fixed<a class="headerlink" href="#fixed_21" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>Fragment quality extraction</strong> (critical): All variant-type handlers (<code>check_insertion</code>, <code>check_deletion</code>, <code>check_mnp</code>, <code>check_complex</code>) now return actual <code>base_qual</code> from <abbr title="Compact Idiosyncratic Gapped Alignment Report - BAM alignment operation string">CIGAR</abbr> walk instead of 0 — fixes systematic ALT undercount for indels in fragment-level consensus</li>
-<li><strong>FILTER_MAF heredoc conflict</strong>: Restructured script from Python shebang to <code>python3 &lt;&lt; 'PYEOF'</code> pattern, resolving <code>SyntaxError</code> from bash syntax in Python context</li>
-<li><strong>FILTER_MAF string quoting</strong>: Changed to single-quoted Python strings for Nextflow variable interpolation to prevent CSV-parsed double-quote conflicts</li>
+<li><strong>FILTER_<abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> heredoc conflict</strong>: Restructured script from Python shebang to <code>python3 &lt;&lt; 'PYEOF'</code> pattern, resolving <code>SyntaxError</code> from bash syntax in Python context</li>
+<li><strong>FILTER_<abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> string quoting</strong>: Changed to single-quoted Python strings for Nextflow variable interpolation to prevent CSV-parsed double-quote conflicts</li>
 <li><strong><code>splitCsv</code> quote handling</strong>: Added <code>quote:'"'</code> parameter for correct RFC 4180 parsing of comma-separated TSB values within quoted CSV fields</li>
 <li><strong>mypy <code>no-redef</code> error</strong>: Removed redundant type annotation in <code>output.py</code> else branch</li>
 </ul>

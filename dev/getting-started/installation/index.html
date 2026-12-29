@@ -2369,8 +2369,7 @@ clusters that run containers.</p>
 <div class="admonition note">
 <p class="admonition-title">Singularity and Apptainer bind your HOME</p>
 <p>Both runtimes bring your home folder and your environment into the container. The
-image sets <code>PYTHONNOUSERSITE=1</code>, so packages that you installed with <code>pip install
---user</code> do not replace the ones in the image. A <code>PYTHONPATH</code> in your environment still
+image sets <code>PYTHONNOUSERSITE=1</code>, so packages that you installed with <code>pip install --user</code> do not replace the ones in the image. A <code>PYTHONPATH</code> in your environment still
 reaches the container: unset it, or add <code>--cleanenv</code>, if it holds another gbcms or
 other copies of the dependencies. <abbr title="Continuous Integration - Automated build and test system">CI</abbr> runs the image under Apptainer on every change
 that builds it, with a package in the caller's home as a trap, and requires output
