@@ -25,7 +25,7 @@ from pathlib import Path
 
 TEST_FILES = (":(top,glob)tests/**/test_*.py", ":(top,glob)rust/**/*.rs")
 RUST_TEST = re.compile(r"^\s*#\[(?:test|rstest)\b.*?\bfn\s+(\w+)", re.MULTILINE | re.DOTALL)
-QUOTED = re.compile(r"`(?:[^`]*::)?(\w+)(?:\[[^`]*\])?`")
+QUOTED = re.compile(r"`(?:[^`\[]*::)?(\w+)(?:\[[^`]*\])?`")
 
 
 def git(*args: str) -> str:

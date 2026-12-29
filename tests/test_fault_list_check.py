@@ -76,6 +76,12 @@ def _check(repo, description, changes):
         pytest.param(
             "- a: `test_new`\n- b: `test_nwe`", {PY: NEW_PY}, "names no test", id="a wrong name"
         ),
+        pytest.param(
+            "- a: `test_nwe[a.py::test_new[a row]]`",
+            {PY: NEW_PY},
+            "names no test",
+            id="a wrong name, a right one in its row",
+        ),
         pytest.param("- a: `test_new`\n- b", {PY: NEW_PY}, "names no test", id="no name"),
         pytest.param(
             "",
