@@ -31,7 +31,7 @@
             body[data-md-color-scheme="slate"] .gslide-title { color: var(--md-default-fg-color); }
             body[data-md-color-scheme="slate"] .gslide-desc { color: var(--md-default-fg-color); }
         </style><meta name="panzoom-theme" content="material">
-<meta name="panzoom-data" content='{"selectors": [".mermaid", ".d2"], "initial_zoom_level": 1.0}'> </head>
+<meta name="panzoom-data" content='{"selectors": [".d2", ".mermaid"], "initial_zoom_level": 1.0}'> </head>
 <body data-md-color-accent="custom" data-md-color-primary="custom" data-md-color-scheme="default" dir="ltr">
 <input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox">
 <input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox">
@@ -833,6 +833,19 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">¶</a></h3>
 <ul>
+<li><strong>A listed neighbour no longer holds back REF reads (RJ-25, amended 2026-12-25, #406).</strong> Beside a listed insertion that
+  repeats the sequence around a row, a plain REF read that ends or starts inside the repeat also fits "the insertion and the
+  row's ALT", so the sequence judge kept it as depth only: REF fell, ALT stayed, and the <abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr> rose. The insertion
+  did not have to be in the sample: one row of another sample in a joined list was enough. Now a read that REF fits as well as any allele counts
+  REF, unless another allele ties REF with no neighbour or beside the neighbours REF needs, or beats it beside some set
+  of neighbours (a read weighed beside about 400 sets stays depth only). <strong>This changes the
+  default path too</strong>, at the SNV rows it hands to the judge (an SNV with a listed indel or delins over its base): REF rises there.
+  Release 6.7.0 has the same fault at those rows. Measured on 243 pairs of our BAMs and joined lists: at 72 such SNV
+  row counts of the default path REF goes from 22,674 to 49,919 (the reads' own bases say 52,216); under the
+  judge, at 25 listed insertions, from 110,017 to 154,545 (the default path 155,329); at the worst row the <abbr title="Variant Allele Frequency - Fraction of reads supporting the variant allele">VAF</abbr> goes from 1.30% to 0.21%.
+  No ALT read count moves. Of 25,865 rows of samples' own lists the judge moves 33, in REF only, and the default path
+  none. Joined lists take 5% to 7% less CPU (24 pairs; up to 6% more at one place); the
+  other lists we time take at most 3% more (runs of 5 s or more). Plan: <code>docs/harness/plans/406-joined-lists.md</code>.</li>
 <li>A counting call waits for its worker threads before it returns. Before, the pool told them to stop and did
   not wait, so on the repo's test data 6 of 620 runs still had worker threads when Python ran its last exit
   handler. No crash is traced to them. The counts, the outputs and the log are the same. Plan:
