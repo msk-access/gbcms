@@ -1,0 +1,10 @@
+# Methods the engine must not call. A path that upstream renames turns its line off with only a
+# warning, so `shared` names each method once under `#[expect(clippy::disallowed_methods)]`: a
+# line that no longer fires then fails the gate (`cargo clippy --all-targets -- -D warnings`).
+disallowed-methods = [
+  { path = "rayon::ThreadPoolBuilder::build", reason = "its workers may outlive the pool: use shared::joined_pool" },
+  { path = "rayon::ThreadPoolBuilder::build_global", reason = "its workers never end: use shared::joined_pool" },
+  { path = "rayon::ThreadPoolBuilder::build_scoped", reason = "a scope does not wait for its threads' thread-locals: use shared::joined_pool" },
+  { path = "rust_htslib::faidx::Reader::fetch_seq", reason = "htslib allocates the memory and Rust's allocator releases it: read the FASTA with bio" },
+  { path = "rust_htslib::faidx::Reader::fetch_seq_string", reason = "htslib allocates the memory and Rust's allocator releases it: read the FASTA with bio" },
+]

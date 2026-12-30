@@ -7,6 +7,13 @@ mod normalize;
 mod shared;
 mod types;
 
+/// Memory for our Rust code comes from mimalloc, which takes and gives it back faster than the
+/// system's allocator. No output changes, because none depends on an address; the peak memory
+/// can. Python, htslib and polars keep their own allocators, so memory that C allocates must be
+/// released by C.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// pyo3-log's reset handle, kept so Python can invalidate the per-target
 /// level cache after changing logger levels (see `reset_log_caching`).
 static LOG_RESET_HANDLE: std::sync::OnceLock<pyo3_log::ResetHandle> = std::sync::OnceLock::new();

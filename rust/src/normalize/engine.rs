@@ -86,9 +86,7 @@ pub fn prepare_variants(
     // Build the rayon thread pool. `--threads` is the total
     // budget for this process (see shared::resolve_thread_budget).
     let threads = crate::shared::resolve_thread_budget(threads);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
+    let pool = crate::shared::joined_pool(threads)
         .map_err(|e| {
             pyo3::exceptions::PyRuntimeError::new_err(format!(
                 "Failed to build thread pool: {}",
