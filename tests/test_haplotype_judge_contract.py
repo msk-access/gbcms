@@ -1554,7 +1554,8 @@ def test_a_ref_mate_beside_an_alt_mate_follows_the_fragment_rule(tmp_path, ref_q
     by_start = {r.query_name: r for r in _molecule("m", [N_DUP, X_SNV])}
     one, two = by_start[f"m{COPY - 60}"], by_start[f"m{COPY + 70}"]
     for r, q, flag in ((one, ref_q, 99), (two, alt_q, 147)):
-        r.query_name, r.flag, r.query_qualities = "pair", flag, [q] * READ_LEN
+        r.query_name, r.flag = "pair", flag
+        r.query_qualities = [q] * READ_LEN  # type: ignore[assignment]
         r.next_reference_id = 0
     one.next_reference_start, two.next_reference_start = two.reference_start, one.reference_start
     x, _ = _judged(tmp_path, [X_SNV, N_DUP], [one, two])

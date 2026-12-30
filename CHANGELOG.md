@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repeats the sequence around a row, a plain REF read that ends or starts inside the repeat also fits "the insertion and the
   row's ALT", so the sequence judge kept it as depth only: REF fell, ALT stayed, and the VAF rose. The insertion
   did not have to be in the sample: one row of another sample in a joined list was enough. Now a read that REF fits as well as any allele counts
-  REF, unless another allele ties REF with no neighbour, or beats it beside some set of neighbours. **This changes the
+  REF, unless another allele ties REF with no neighbour or beside the neighbours REF needs, or beats it beside some set
+  of neighbours (a read weighed beside about 400 sets stays depth only). **This changes the
   default path too**, at the SNV rows it hands to the judge (an SNV with a listed indel or delins over its base): REF rises there.
   Release 6.7.0 has the same fault at those rows. Measured on 243 pairs of our BAMs and joined lists: at 72 such SNV
   row counts of the default path REF goes from 22,674 to 49,919 (the reads' own bases say 52,216); under the

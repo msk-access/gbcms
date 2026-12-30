@@ -7,7 +7,7 @@ New conditions: 1 · HPC batches: 2
 **Decided 2026-12-25**
 
 1. **Which reads count REF: rule e** (section 3), an amendment of RJ-25. A listed or found neighbour can explain a change that a read shows. It no longer holds back a read that REF fits as well as any
-   allele, unless another allele ties REF with no neighbour, or beats REF beside some set of neighbours. The rule holds on both read paths. Joined lists may be more than 3% slower for it (measured then: 2% over 24 pairs,
+   allele, unless another allele ties REF with no neighbour or beside the neighbours REF needs, or beats REF beside some set of neighbours. The rule holds on both read paths. Joined lists may be more than 3% slower for it (measured then: 2% over 24 pairs,
    32% at the made-up 105-row cluster; the final build: 7% less and 3% more on the Mac, 5% less and 3% more on x86). This holds for joined lists only; every other arm keeps the 3% bar.
    Accepted 2026-12-28: 5.9% more CPU on x86 at one joined place of eight (place 7), over section 7's bar of 5% a place. It holds for this place and this change only.
 2. **The cap stays at 64 sets at one place** (`ZONE_MAX_ALTS`). RJ-27 names what happens past it: the rows of that place are plain alternatives, so one path may take two of them.
