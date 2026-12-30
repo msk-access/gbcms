@@ -31,7 +31,7 @@
             body[data-md-color-scheme="slate"] .gslide-title { color: var(--md-default-fg-color); }
             body[data-md-color-scheme="slate"] .gslide-desc { color: var(--md-default-fg-color); }
         </style><meta name="panzoom-theme" content="material">
-<meta name="panzoom-data" content='{"selectors": [".d2", ".mermaid"], "initial_zoom_level": 1.0}'> </head>
+<meta name="panzoom-data" content='{"selectors": [".mermaid", ".d2"], "initial_zoom_level": 1.0}'> </head>
 <body data-md-color-accent="custom" data-md-color-primary="custom" data-md-color-scheme="default" dir="ltr">
 <input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox">
 <input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox">
@@ -833,6 +833,10 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">¶</a></h3>
 <ul>
+<li>A counting call waits for its worker threads before it returns. Before, the pool told them to stop and did
+  not wait, so on the repo's test data 6 of 620 runs still had worker threads when Python ran its last exit
+  handler. No crash is traced to them. The counts, the outputs and the log are the same. Plan:
+  <code>docs/harness/plans/335-r3.md</code>.</li>
 <li>gbcms waits for its progress bar's thread before a run ends, after Ctrl-C too. Rich redraws a bar
   from a daemon thread that it tells to stop but does not wait for, and such a thread can crash Python
   when it wakes while Python shuts down. This is the likely cause of two segfaults at exit, each one run
@@ -1060,6 +1064,17 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
      stops, but at the second in file order where it stopped at the first before, possibly with another
      error.
   Plan: <code>docs/harness/plans/335-phase2.md</code>.</li>
+</ul>
+<h3 id="changed-speed-a-faster-allocator-335">Changed — speed: a faster allocator (#335)<a class="headerlink" href="#changed-speed-a-faster-allocator-335" title="Permanent link">¶</a></h3>
+<ul>
+<li>The engine's Rust code takes its memory from mimalloc 3.7.3, which is built into the extension (a new C
+  dependency, MIT licence), in place of the system's allocator. Python, htslib and polars keep their own. No
+  count, output field or <code>--verbose</code> line changes (3,520 local runs, and every <abbr title="Mutation Annotation Format - Standard mutation annotation file format">MAF</abbr> of the x86 runs). On the
+  production speed cells (x86, IMPACT and ACCESS, 1 <abbr title="Binary Alignment Map - Compressed sequence alignment file format">BAM</abbr> and a fill-out), the sequence judge takes 0.966 of its
+  earlier CPU time over the 8 cells (lower in each), the default path 1.011 (its highest cell 1.024); peak memory
+  is at most 1.06 times. On an M-series Mac the runs of 5 s or more take 0.94 to 1.00 of their CPU time, and
+  peak memory is 0.72 to 1.34 times. Runs end cleanly: 0 bad exits in 20,000 on each of the two machines. Plan:
+  <code>docs/harness/plans/335-r3.md</code>.</li>
 </ul>
 <h3 id="docs-read-judgment-what-gbcms-takes-from-the-aligner-and-naming-the-reads-it-holds-back-rj-33-rj-34">Docs — read judgment: what gbcms takes from the aligner, and naming the reads it holds back (RJ-33, RJ-34)<a class="headerlink" href="#docs-read-judgment-what-gbcms-takes-from-the-aligner-and-naming-the-reads-it-holds-back-rj-33-rj-34" title="Permanent link">¶</a></h3>
 <ul>
