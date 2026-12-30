@@ -70,6 +70,10 @@ not REF for this row, and a tie between rows is neither row's AD (RJ-5).
   `normalize::engine::assign_judge_routing`, `meets_snv_site`; the count engine's `judge_of`).
   `check_snp` reads one base and weighs no listed length-changing allele. MNV rows stay on the
   rules.
+- Under the judge (routed SNV rows too) a neighbour (a context) does not hold back a read that REF
+  fits as well as any allele: it is REF unless another allele ties REF with no neighbour or beside
+  the neighbours REF needs, or beats it beside some set of neighbours; past about 400 sets weighed
+  the tie stays (2026-12-25; `judge/decide.rs`, `score_states`).
 - A delins replacing 50 REF bases or more has a core, 4 bases in from both ends
   (`window::delins_core`, `window::in_core`; the judge's `deleted_core`): a substitution there
   is a context of REF's molecules.

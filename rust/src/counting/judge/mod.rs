@@ -2249,6 +2249,299 @@ mod tests {
     }
 
     #[test]
+    fn a_read_is_weighed_beside_few_sets_of_neighbours_and_the_sets_kept_are_charged_once() {
+        use super::BUDGET_FOR_TESTS;
+        // X is an SNV inside twenty listed duplications, and the reads end inside the copy: they fit
+        // REF, and X's ALT beside any of the twenty. Those that carry a listed SNV need it beside
+        // REF. The twenty are not asked for one by one: a read is weighed beside no neighbour,
+        // beside the few on REF's best path with one left out, beside those REF needs, and beside
+        // all but the SNV. The graphs are caches as those laid for a read's span are: charged
+        // once while kept, the read's own where not, and no call depends on it.
+        let c = random_seq(700, 2649);
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        let x = Row::new(305, &c[305..306], &[differs(c[305])]);
+        let snv = Row::new(270, &c[270..271], &[differs(c[270])]);
+        let mut listed: Vec<Row> = (40..60).map(|k| Row::new(299, &c[299..300], &c[299..300].iter().chain(&c[300..300 + k]).copied().collect::<Vec<u8>>())).collect();
+        listed.push(snv.clone());
+        let (plain, carrying, alt) = (haplotype(&c, &[]), haplotype(&c, &[&snv]), haplotype(&c, &[&snv, &x]));
+        let reads = [read(&plain, 260, 52, 260, "52M"), read(&carrying, 260, 52, 260, "52M"), read(&alt, 260, 52, 260, "52M")];
+        let candidates = Candidates { listed, ..Candidates::default() };
+        let build = || haplotypes::Site::build(x.clone(), &candidates, (0, c.to_vec()), &reads).unwrap();
+        let verdicts = |s: &haplotypes::Site| -> Vec<_> { reads.iter().map(|r| judge(s, r, MIN_BQ, false)).map(|v| (v.call, v.best)).collect() };
+        let cached = || CACHED.with(std::cell::Cell::get);
+        BUDGET_FOR_TESTS.with(|b| b.set(Some(None)));
+        decide::SETS_WEIGHED.with(|n| n.set(0));
+        let s = build();
+        let uncapped = verdicts(&s);
+        assert_eq!(uncapped.iter().map(|v| v.0).collect::<Vec<_>>(), vec![Call::Ref, Call::Ref, Call::Alt]);
+        let weighed = decide::SETS_WEIGHED.with(std::cell::Cell::get);
+        assert!((1..=6).contains(&weighed), "one read was weighed beside {weighed} sets");
+        let (_, bytes) = s.kept_graphs();
+        assert!(bytes > 0 && cached() == bytes, "the thread's budget counts what the site keeps: {bytes} bytes");
+        let (kept, kept_bytes) = decide::second_scoring(&s, &reads[1]).expect("the read is weighed beside the SNV");
+        assert!(kept, "no limit: the site keeps the graphs");
+        assert_eq!(verdicts(&s), uncapped, "a second pass over the reads");
+        assert_eq!((s.kept_graphs().1, cached()), (bytes, bytes), "a second pass lays and charges nothing");
+        drop(s);
+        assert_eq!(cached(), 0, "the site gives its bytes back when it is dropped");
+        BUDGET_FOR_TESTS.with(|b| b.set(Some(Some(0))));
+        let s = build();
+        assert_eq!(verdicts(&s), uncapped, "no room");
+        assert_eq!((s.kept_graphs(), cached()), ((0, 0), 0), "no room: nothing is kept or charged");
+        let (kept, own_bytes) = decide::second_scoring(&s, &reads[1]).expect("the read is weighed beside the SNV");
+        assert!(!kept && own_bytes > kept_bytes, "no room: the read's programmes hold its graphs, {own_bytes} bytes against {kept_bytes}");
+        BUDGET_FOR_TESTS.with(|b| b.set(None));
+    }
+
+    #[test]
+    fn a_read_placed_off_its_bases_is_weighed_over_one_reach_beside_every_set_of_neighbours() {
+        // The read ends inside a listed duplication that X lies in, so it fits REF, and X's ALT
+        // beside the duplication. The aligner placed it 110 bases before the bases it holds, more
+        // than its length: it is found there because a listed deletion where it was placed widens
+        // its reach. REF needs neither neighbour, so the read is REF, as where it was placed on
+        // its bases: leaving the deletion out of a graph takes no base out of the read's reach.
+        let c = random_seq(900, 2651);
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        let x = Row::new(505, &c[505..506], &[differs(c[505])]);
+        let copy = Row::new(499, &c[499..500], &[&c[499..500], &c[500..540]].concat());
+        let deletion = Row::new(404, &c[404..485], &c[404..405]);
+        let (plain, alt) = (haplotype(&c, &[]), haplotype(&c, &[&x]));
+        let on = |hap: &[u8], at: i64| read(hap, 412, 100, at, "100M");
+        let candidates = Candidates { listed: vec![copy, deletion], ..Candidates::default() };
+        let call = |hap: &[u8], at: i64| {
+            let r = [on(hap, at)];
+            let s = haplotypes::Site::build(x.clone(), &candidates, (0, c.to_vec()), &r).unwrap();
+            judge(&s, &r[0], MIN_BQ, false).call
+        };
+        assert_eq!([call(&plain, 412), call(&plain, 302), call(&alt, 412), call(&alt, 302)], [Call::Ref, Call::Ref, Call::Alt, Call::Alt]);
+    }
+
+    #[test]
+    fn a_read_that_fits_a_copy_near_x_as_well_is_held_beside_every_set_of_neighbours() {
+        // The read ends inside a listed duplication that X lies in, and shows three substitutions
+        // no row lists. A copy of the stretch, further on, differs from the read at three bases
+        // too, one in each piece the check for copies off the band looks for. So X's ALT fits it
+        // as well as REF with no neighbour, by the copy, which says nothing of X: the read is
+        // held. No band of the read's hides the copy, whatever a listed insertion the read does
+        // not show does to the band: it widens it to the copy, or holds the read's first piece (no
+        // band around the read stands beside it), or does neither.
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        let changed = |s: &[u8], at: &[usize]| {
+            let mut s = s.to_vec();
+            at.iter().for_each(|&k| s[k] = differs(s[k]));
+            s
+        };
+        let call = |further: usize, copy_differs: &[usize], insertion: (usize, usize, bool)| {
+            let mut c = random_seq(1100, 2652);
+            let bases = changed(&c[412..512], &[30, 34, 70]);
+            c.splice(412 + further..512 + further, changed(&bases, copy_differs));
+            let x = Row::new(505, &c[505..506], &[differs(c[505])]);
+            let copy = Row::new(499, &c[499..500], &[&c[499..500], &c[500..540]].concat());
+            let (at, len, holds_piece) = insertion;
+            let mut inserted = random_seq(len, 2653);
+            if holds_piece {
+                inserted.splice(5..25, bases[..20].iter().copied());
+            }
+            let insertion = Row::new(at as i64, &c[at..at + 1], &[&c[at..at + 1], &inserted[..]].concat());
+            let r = [read(&bases, 0, 100, 412, "100M")];
+            let s = haplotypes::Site::build(x, &Candidates { listed: vec![copy, insertion], ..Candidates::default() }, (0, c.clone()), &r).unwrap();
+            judge(&s, &r[0], MIN_BQ, false).call
+        };
+        for (further, insertion) in [(140, (440, 130, false)), (130, (590, 30, true)), (150, (590, 30, false))] {
+            assert_eq!(call(further, &[10, 50, 90], insertion), Call::Depth, "a copy {further} on, as good as the read's own place, {insertion:?}");
+            assert_eq!(call(further, &[10, 20, 50, 90], insertion), Call::Ref, "a copy {further} on, worse by a base, {insertion:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_shows_many_neighbours_and_ends_before_x_is_held_after_two_scorings() {
+        // The read shows twelve listed SNVs and ends before X, so REF and X's ALT fit it alike,
+        // each beside the twelve and only there. That each is needed is read off REF's best paths
+        // at once, not asked one by one.
+        let c = random_seq(700, 2650);
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        let snv = |p: usize| Row::new(p as i64, &c[p..p + 1], &[differs(c[p])]);
+        let listed: Vec<Row> = (0..12).map(|k| snv(262 + 4 * k)).collect();
+        let carrying = haplotype(&c, &listed.iter().collect::<Vec<_>>());
+        let reads = [read(&carrying, 255, 60, 255, "60M")];
+        let candidates = Candidates { listed, ..Candidates::default() };
+        let s = haplotypes::Site::build(snv(320), &candidates, (0, c.to_vec()), &reads).unwrap();
+        decide::SETS_WEIGHED.with(|n| n.set(0));
+        assert_eq!(judge(&s, &reads[0], MIN_BQ, false).call, Call::Depth);
+        let weighed = decide::SETS_WEIGHED.with(std::cell::Cell::get);
+        assert!((1..=2).contains(&weighed), "the read was weighed beside {weighed} sets");
+    }
+
+    #[test]
+    fn what_spares_a_scoring_leaves_every_verdict_as_asking_for_each_does() {
+        use haplotypes::LongInsRule::ReadOn;
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        let end = |r: &Row| r.pos + r.ref_al.len() as i64;
+        // each read's verdict, and the scorings the reads took in all
+        let run = |s: &haplotypes::Site, reads: &[ReadView], off: bool| -> (Vec<_>, usize) {
+            decide::SPARED_OFF.with(|c| c.set(off));
+            let mut weighed = 0;
+            let verdicts = reads.iter().map(|r| {
+                decide::SETS_WEIGHED.with(|n| n.set(0));
+                let v = judge(s, r, MIN_BQ, false);
+                weighed += decide::SETS_WEIGHED.with(std::cell::Cell::get);
+                (v.call, v.best)
+            }).collect();
+            decide::SPARED_OFF.with(|c| c.set(false));
+            (verdicts, weighed)
+        };
+        // X inserts 60 bases after 299 and the guard masks 310, so a mask lies at 370 of REF's
+        // haplotype too. Seven listed deletions make more sets than are laid side by side, so the
+        // masks lie there for every path. The read carries the first deletion and a listed SNV, and
+        // reads another base at 372: moved by the deletion the mask would hide it. Beside fewer
+        // neighbours the masks must lie as beside all.
+        let c = random_seq(800, 2651);
+        let x = Row::new(299, &c[299..300], &[&c[299..300], &random_seq(60, 2652)[..]].concat());
+        let deletion = |p: usize| Row::new(p as i64, &c[p..p + 3], &c[p..p + 1]);
+        let snv = Row::new(312, &c[312..313], &[differs(c[312])]);
+        let mut listed: Vec<Row> = (0..7).map(|k| deletion(330 + 10 * k)).collect();
+        let mut molecule = haplotype(&c, &[&snv, &listed[0]]);
+        molecule[370] = differs(molecule[370]);
+        listed.push(snv);
+        let reads = [read(&molecule, 305, 100, 305, "26M2D74M")];
+        let s = haplotypes::Site::build_ins(x, &Candidates { listed, masked: vec![310], ..Candidates::default() }, (0, c.to_vec()), &reads, ReadOn).unwrap();
+        assert!(!s.scores_by_copy(), "more sets than are laid side by side");
+        assert_eq!(run(&s, &reads, false).0, run(&s, &reads, true).0, "a long insertion's masks past the cap");
+        // Sites where sparing one scoring too many gives another verdict, by the bases from 120 on.
+        // The bases of the read under the quality floor are in lower case.
+        let hand = [
+            // Nine rows at one place, more sets than are laid side by side, so one path may take a
+            // neighbour at both ends of its run. Another allele's best path does (165:AATGTT>A,
+            // three behind REF, whose own path takes it once). Beside that neighbour alone no path
+            // can, the other allele falls four behind, and the read is REF.
+            ("a neighbour taken twice past the cap", "180:A>T", "179:G>GAGATGTTGAGATGTTC 182:ATGTTG>A 165:AATGTT>A 189:G>GTCTTCGT 183:T>TGAACGTGGTC 196:AGATGTT>A 198:A>ATAACGC 172:A>ATGTCCGAAT 165:AATGTTGAG>A", vec![],
+             "ACTGGTCGTCGTGTCAGACTACCAGAACCCCGGCAAGTCGGATTAAATGTTGAGATGTTGAGATGTTGAGATGTTCAGATGTTGAGATGTTGAGATGTTGAGATGTTGAGATGGAATCCTGGCTACTGTTTATCTTGAAC",
+             178, "CGAGATGTTGAGTTGTTCAGATGGTGAGATGTTCAGATGTTGAGATGTTGAGATGTT", Call::Ref),
+            // Beside no neighbour REF fits worse, which is asked first. A set further on asks it
+            // again at a lower score: the first answer does not hold there.
+            ("REF's score beside none, asked at two scores", "180:T>A", "175:T>TCCCCT 189:C>CTCCCCTCCC 196:C>A", vec![],
+             "CCGTCACCCAACACAGCCAAACCGTATACCCGTGACACAGCGCCCTCCCCTCCCCTCCCCTCCCCTCCCCTCCCCTCCCCTCCAAGATCGATTCACTGAGATATTAAGTTATTCCCCTCCCCTCCCCTCCCCTCCCCTCC",
+             175, "CTcCcCTCCCCTCCCCtCCCcACCCT", Call::Depth),
+            // X inserts 52 bases and the masks lie by copy: they move with the neighbour left out,
+            // so a tie beside all the neighbours says nothing of the scores beside fewer.
+            ("a tie where the masks lie by copy", "180:T>TGTAAACAAACACAAACCCTACTCAGACCGGGAATACAGGTTTAATTGGAGAG", "169:A>ATTCATCCTTCTGTAAA 195:ACCCTAC>A", vec![216, 218, 229],
+             "GCAATGCGAAGTCCTATTCATCCTACTGTATTATTCATCCTACTGTATTATTCATCCTACTGTAAACAAACACATACCCTACTCAGACCGGGAATACAGGTTTAATTGGAGAGCGGGGATCTGACTAAGAAGACCGGGGA",
+             182, "AAATTCATCCTACTGTAACCAAAGCACATTCCCTACTCAGACCGGGGATACAGGTTTAATTGGAGA", Call::Other),
+        ];
+        for (what, x, listed, masked, site, from, bases, call) in hand {
+            let row = |t: &str| {
+                let (pos, alleles) = t.split_once(':').unwrap();
+                let (r, a) = alleles.split_once('>').unwrap();
+                Row::new(pos.parse().unwrap(), r.as_bytes(), a.as_bytes())
+            };
+            let c = [&random_seq(120, 1)[..], site.as_bytes(), &random_seq(160, 11)[..]].concat();
+            let quals = bases.bytes().map(|b| if b.is_ascii_lowercase() { MIN_BQ - 1 } else { Q }).collect();
+            let reads = [read_q(bases.to_uppercase().as_bytes(), quals, from, &format!("{}M", bases.len()))];
+            let s = haplotypes::Site::build(row(x), &Candidates { listed: listed.split(' ').map(row).collect(), masked, ..Candidates::default() }, (0, c), &reads).unwrap();
+            let each = run(&s, &reads, true).0;
+            assert_eq!(each[0].0, call, "{what}: asked for each");
+            assert_eq!(run(&s, &reads, false).0, each, "{what}");
+        }
+        // random SNV rows among listed SNVs, insertions, copies and deletions, and reads of
+        // molecules that carry any of them, with an error now and then
+        let mut st = 0x4062_2025u64;
+        let mut roll = |n: usize| {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            (st % n as u64) as usize
+        };
+        let (mut at_once, mut one_by_one, mut called) = (0, 0, 0);
+        for case in 0..60 {
+            let mut c = random_seq(700, 3000 + case);
+            if case % 3 == 0 {
+                // a tandem repeat over the site
+                let unit = 2 + roll(12);
+                for i in 280..340 {
+                    c[i] = c[i - unit];
+                }
+            }
+            let snv = |p: usize| Row::new(p as i64, &c[p..p + 1], &[differs(c[p])]);
+            let x = snv(305 + roll(20));
+            let mut listed: Vec<Row> = Vec::new();
+            for _ in 0..4 + roll(9) {
+                let p = 262 + roll(90);
+                let k = 1 + roll(12);
+                let row = match roll(5) {
+                    0 => Row::new(p as i64, &c[p..p + 1], &[&c[p..p + 1], &random_seq(k, 9000 + p as u64)[..]].concat()),
+                    1 => Row::new(p as i64, &c[p..p + 1], &c[p..p + 1 + k]),
+                    2 => Row::new(p as i64, &c[p..p + 1 + k], &c[p..p + 1]),
+                    _ => snv(p),
+                };
+                if row.pos != x.pos && listed.iter().all(|l| l.pos != row.pos) {
+                    listed.push(row);
+                }
+            }
+            let mut reads = Vec::new();
+            for _ in 0..12 {
+                let mut on: Vec<&Row> = Vec::new();
+                for l in listed.iter().chain([&x]) {
+                    if roll(3) > 0 && on.iter().all(|o| end(l) < o.pos || end(o) < l.pos) {
+                        on.push(l);
+                    }
+                }
+                let mut m = haplotype(&c, &on);
+                let (from, len) = (225 + roll(80), 40 + roll(60));
+                if roll(3) == 0 {
+                    let e = from + roll(len);
+                    m[e] = differs(m[e]);
+                }
+                reads.push(read(&m, from, len, from as i64, &format!("{len}M")));
+            }
+            let Some(s) = haplotypes::Site::build(x, &Candidates { listed, ..Candidates::default() }, (0, c.to_vec()), &reads) else { continue };
+            let (with, without) = (run(&s, &reads, false), run(&s, &reads, true));
+            assert_eq!(with.0, without.0, "case {case}");
+            called += with.0.iter().filter(|v| v.0 == Call::Ref).count();
+            at_once += with.1;
+            one_by_one += without.1;
+        }
+        assert!(called > 50 && 4 * at_once < 3 * one_by_one, "{called} REF reads, {at_once} scorings against {one_by_one}");
+    }
+
+    #[test]
+    fn a_ref_read_weighed_beside_some_neighbours_keeps_the_masks_of_the_path_it_lies_on() {
+        use haplotypes::LongInsRule::ReadOn;
+        // X inserts 60 bases after the anchor at 299 that read as REF's haplotype with a listed
+        // two-base deletion (303, 304) in it, but for a few bases, all of them masked by the
+        // guard or past the reads' ends. Reads of the molecule that carries the deletion and a
+        // listed SNV at 294 tie REF and X, so REF is weighed again beside the neighbours it
+        // needs, those two. The masks must lie there as in the first scoring, moved by the
+        // deletion: a read whose telling base is masked, and one that ends before it, are depth
+        // only. Laid without the deletion's shift they left both a base that spoke for REF.
+        let c = random_seq(700, 2647);
+        let mut ins = random_seq(60, 2648);
+        let differs = |b: u8| *b"ACGT".iter().find(|&&t| t != b).unwrap();
+        for j in 1..=30 {
+            ins[j - 1] = c[if j <= 3 { 299 + j } else { 301 + j }];
+        }
+        for (i, at) in [(0, 300), (3, 305), (4, 306), (6, 308), (59, 299)] {
+            ins[i] = differs(c[at]);
+        }
+        let x = Row::new(299, &c[299..300], &[&c[299..300], &ins[..]].concat());
+        let deletion = Row::new(302, &c[302..305], &c[302..303]);
+        let snv = Row::new(294, &c[294..295], &[differs(c[294])]);
+        let molecule = haplotype(&c, &[&snv, &deletion]);
+        let on = |end: usize, low: Option<usize>| {
+            let mut q = vec![Q; end - 290];
+            if let Some(at) = low {
+                q[at - 290] = 2;
+            }
+            read_q(&molecule[290..end], q, 290, &format!("13M2D{}M", end - 303))
+        };
+        let reads = [on(316, None), on(316, Some(306)), on(306, None)];
+        let candidates = Candidates { listed: vec![snv, deletion], masked: vec![300, 305, 306], ..Candidates::default() };
+        let s = haplotypes::Site::build_ins(x, &candidates, (0, c.to_vec()), &reads, ReadOn).unwrap();
+        assert!(s.scores_by_copy(), "the site lays its masks by copy");
+        let got: Vec<Call> = reads.iter().map(|r| judge(&s, r, MIN_BQ, false).call).collect();
+        assert_eq!(got, vec![Call::Ref, Call::Depth, Call::Depth]);
+    }
+
+    #[test]
     fn the_windows_read_on_are_counted_in_the_columns_of_the_path_a_read_lies_on() {
         use haplotypes::LongInsRule::ReadOn;
         // X inserts 60 bases of new sequence after the anchor at 299 (a run of none, so the
