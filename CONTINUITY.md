@@ -6,26 +6,29 @@
 
 _Last updated: 2026-12-23_
 
-## Resume here — #335 phase 3, R3 built (2026-12-23)
+## Resume here — #335: time and memory on joined lists (2026-12-30)
+
+R3 (#479, 6e60f8d4) and the count rule of #406 (#487, 1d005dc8) are in develop since 2026-12-30, and #312 is closed.
+Next is the step on time and memory (#335, #406 stays open for it): plan `docs/harness/plans/335-joined-memory.md`,
+measured and tried on a throwaway copy. Nothing is built in the engine: the operator reads the plan and decides first.
+No comparison of allocators (decided 2026-12-30, `335-r3.md` §9). What led here:
 
 R3 (the wait for the worker threads, and mimalloc 3.7.3 as the engine's allocator; plan
-`docs/harness/plans/335-r3.md`) is built on `feature/335-r3` and passed gates 1 to 5 (§9): the judge's CPU on x86
+`docs/harness/plans/335-r3.md`) was built on `feature/335-r3` and passed gates 1 to 5 (§9): the judge's CPU on x86
 0.966 of develop's over the 8 cells (lower in 8 of 8), the default path 1.011, 0 differences, 0 bad exits. mimalloc
-stays although November's crash is not explained (R3-d, 2026-12-23). Its PR into develop is open (#479; gate 6, the
-wheels and the image, runs in its CI). The ratio against the C++ tool is measured with it (pf137, 2026-12-23,
+stays although November's crash is not explained (R3-d, 2026-12-23). The ratio against the C++ tool is measured with it (pf137, 2026-12-23,
 `335-v.md` §10): the judge is at 0.26 to 0.92 in 7 of 8 cells and at 1.41 in ACCESS 20,000 × 1, under 1.5; it still
 climbs with rows (pf139, §11: 1.90 on ACCESS and 1.35 on IMPACT at 40,000 rows on one BAM). Decided 2026-12-24: the
 bound is at most 1.5 in every cell of the kit, up to 20,000 rows on one BAM, which is met; the level limit is
-withdrawn, and the climb past 20,000 rows is a known limit (`335-v.md` §8). Next, on the operator's word: R3's merge,
-no earlier than 2026-12-30, with mimalloc's open reports read again and the Mac wheel's jobs run on the head; then
-#406, the last of Stage 3's four older tickets (`420-cycle-order.md` §3, Stage 3; #150 and #412 closed 2026-12-24,
-#312 closes with R3): near a long listed insertion the judge's memory doubles with each nearby length change. Our own
+withdrawn, and the climb past 20,000 rows is a known limit (`335-v.md` §8). #406 is
+the last of Stage 3's four older tickets (`420-cycle-order.md` §3, Stage 3; #150 and #412 closed 2026-12-24, #312
+2026-12-30): near a long listed insertion the judge's memory doubles with each nearby length change. Our own
 data (2026-12-24) shows a larger problem with a joined list (many samples' rows over one BAM): where 25 insertions share
 one place the judge takes 27 s a BAM against 0.4 s, passes the cap, and loses most REF reads at an SNV a listed
 insertion copies. **Decided 2026-12-25** (plan `docs/harness/plans/406-joined-lists.md`): rule e says which reads count
 REF beside a neighbour (an amendment of RJ-25, on both read paths); the cap stays at 64; time and memory get their own
-step under #335 after it, with no count change; it ships in 6.8.0. In build on `feature/406-ref-beside-neighbours`,
-which starts from R3's branch. The REF loss is on the default path and in 6.7.0 too, at the SNV rows it hands to the judge.
+step under #335 after it, with no count change; it ships in 6.8.0. The REF loss was
+on the default path too, and is in 6.7.0, at the SNV rows it hands to the judge.
 
 Phase 3's E1 (the edge flag in the fill, PR #466) and W+T (each traceback cell read once, only examined
 states traced, PR #468) and A (scratch reuse in the judge and the region reader, PR #469; A1 dropped after
