@@ -1,6 +1,6 @@
 # #335: time and memory beside a long insertion and on joined lists
 
-Status: plan, 2026-12-30; not decided, nothing built in the engine · base develop 1d005dc8 (#487 merged) · parent
+Status: decided 2026-12-30 (section 11); part one built, its gates under way · base develop 1d005dc8 (#487 merged) · parent
 `406-joined-lists.md` §5 (the step and its bars, decided 2026-12-25) · an exact speed-up only: no count, call,
 diagnostic, log line or error may change · memory `speed-floor` (x86 decides)
 New count conditions: 0 · Builds: 6 throwaway copies (`harness/r3/mem335/build1` to `build6`, never merged) · HPC batches:
@@ -66,6 +66,18 @@ are not kept. The deletions above start 8 bases from the insertion, and only som
 | | trial | 95 | 92 | 94 | 99 | 108 | 122 | 152 | 106 | **1.6** |
 
 The 22.7 kb site reached 48 copies at most in our lists, so its 3.1 GB is not the bound: with 64 it was 4.0 GB in December.
+
+**The real build** (the same lists, one run each, counts equal to develop's in every run; peak MB at 0, 3 and 6 changes):
+
+| Insertion | First deletion 8 bases away: develop | Built | 26 bases away: develop | Built |
+|:--|:--|:--|:--|:--|
+| 83 bases | 78, 91, 167 | 81, 85, 122 | 77, 90, 153 | 80, 82, 114 |
+| 147 bases | 117, 146, 291 | 124, 125, 156 | 121, 159, 413 | 119, 133, 176 |
+| 401 bases | 92, 95, 181 | 91, 91, 123 | 92, 119, 433 | 93, 99, 145 |
+
+So 6 changes take 1.3 to 1.6 times the memory of none (develop: 2.0 to 4.7). The bar of 2 times is met. At the 22.7 kb
+insertion: 343 MB at none, 527 MB at 4 changes (develop 3.1 GB). There the harder list is past the cap from 4 changes
+on; past it no copies are laid, and memory is about 60 MB for each listed row, a line, in develop and here alike.
 
 **The look for a repeat has a cost.** It is paid at every column of a graph with copies, and lost where nothing repeats
 (2 copies, a wide band). On made-up graphs in a test build the reviewer saw the shared fill take 1.1 to 1.9 times the
@@ -153,8 +165,8 @@ per run. A graph with copies that is not laid out in order keeps the cell-by-cel
    if one is equal in every value and flag, the new one is dropped and that one taken. So copies that part and come
    back together share again. The new form is built into both copies of the fill, plain and AVX2 (`run_from` `:963`);
    the trial has the plain one only.
-3. **The best ends.** Each kept column keeps its best total and the rows that reach it, with their edge flags. A taken
-   column adds those rows under its own base, in base order.
+3. **The best ends.** Each kept column keeps its best total and the rows that reach it. A taken column adds those rows
+   under its own base, in base order.
 4. **The certificate** (`cert.rs:193`) does the same with its bit sets.
 5. **The readers.** The walks ask the band where a cell lies (`GraphBand::cell`, `band.off`). After a run on a graph
    with copies, the workspace keeps a band of its own with the run's places of the columns. It is **per workspace**: states
@@ -179,8 +191,8 @@ after each run where its list of places is enough, and reads an environment swit
 1. A column is a function of the read, the base's letter, its rows, its neighbours' rows (for the edge flag) and the
    columns before it. The operations are maximums, additions and ORs, so the order of the bases before it does not
    matter to its values. Equal inputs give an equal column. The edge flag also depends on the rows and the bar of the
-   bases *after* a column, which the look does not compare. They are alike because a graph lays one zone by copy, and
-   every neighbour of a base is in its own copy or in none. A debug assertion holds this.
+   bases *after* a column. They are alike by construction: two bases share a place only where their neighbours, before
+   and after, are alike one by one, each in the base's own copy, in none, or in the same other copy.
 2. A column that is compared equal is equal: every value of A, E and F, with its flag, and its best ends.
 3. By 1 and 2, each cell read through the kept band holds the value that today's table holds there. The score, its
    ends in order, the edge flag and so the band that decides are today's.
@@ -225,13 +237,13 @@ nothing moves.
 |:--|:--|
 | A taken column is not the one the fill would give | One new test: random graphs laid as the judge lays them (one zone by copy), reads, bands and barred copies; every cell with its flag, score, ends in order, band and path against the plain fill, and the cells against the cell-by-cell programme |
 | The kept places land in a band that other states share | The same test runs several states together |
-| The edge search mixes two bases that share a column | The same test compares the edge search over the certificate |
-| The AVX2 copy differs, or is not the new fill | The existing `the_avx2_fill_is_the_scalar_fill_cell_for_cell`, extended to graphs with copies (today it has none) |
+| The edge search mixes two bases that share a column | The same test compares the edge search over the certificate and over the programme's cells |
+| The AVX2 copy differs, or is not the new fill | The same test runs both copies of the fill on x86 (CI) and compares them cell for cell |
 | The certificate takes a wrong column | The first new test, with the certificate on |
-| The memory doubles again | One new test: the kept cells at 6 changes are at most 2 times those at none (a count, not a time) |
+| The memory doubles again | One new test, a count and not a time: beside an insertion the read cannot span, the kept cells at 6 changes are at most 2 times those at none; beside one it spans, at most a third of the copies' cells |
 | A state takes columns from a run whose columns lie elsewhere | The existing `a_sites_states_decide_alike_with_their_frame_roots_band_first_columns_and_copy_check`, `a_taking_state_carries_its_sources_edge_flag_from_the_snapshot` and `many_states_at_one_site_decide_alike_and_their_lookups_read_fewer_entries` (the review planted this fault: these three fail) |
 
-Two new test functions, and one extended. No existing test's expectation changes. **One test's helper must change, and the
+Two new test functions. No existing test's expectation changes. **One test's helper must change, and the
 operator is told first:** `the_certificate_is_the_programme_at_its_level_on_random_graphs_reads_and_bands` compares the
 certificate's cells with the fill's. Its helper `same_certificate` looks them up through the run's own band, which no
 longer says where a graph with copies keeps its columns, so it fails on the trial and passes with the sharing off. It
@@ -263,11 +275,12 @@ about 2 hours 45 minutes (R3's times, on a quiet machine); gate 6 one to two hou
   changing it.
 - **x86 times** are not measured yet.
 
-## 11. Decision asked
+## 11. Decided
 
-**Build part one now, and run part two's trial after it?** Recommended. This changes the decision of 2026-12-25 in one
-point: part two is built only if its trial saves at least 2 times. The other choices: build both together (one review of
-two mechanisms, later), or part one only (the joined list's time stays as it is).
+- 2026-12-30: part one is built now. Part two gets a trial on a throwaway copy after it, and is built only if the trial
+  saves at least 2 times at the crowded place and makes no other arm more than 3% slower. This changes the decision of
+  2026-12-25 in that one point. Not taken: both built together (one review of two mechanisms, later); part one only (the
+  joined list's time stays as it is).
 
 ## 12. State
 
@@ -277,3 +290,7 @@ two mechanisms, later), or part one only (the joined list's time stays as it is)
   barred copies): 0 differences, and a planted wrong column is found. The large findings: the cost of the look had no
   gate; the AVX2 copy was missing; the kept places must belong to one state; the edge search's marks need base and row;
   the reason the edge flag is safe was not stated; the row on shared columns named the wrong tests.
+- 2026-12-30: part one built (`graph/columns.rs`, `graph.rs`, `graph/cert.rs`), its two tests first. Reviewed by an
+  independent agent (Opus): no input gives another output in 198,249 bands, 80,485 states and 49,140 reads at the judge's
+  own sites. It planted 25 faults; six passed the new tests. The random graphs now hold the shapes that show them, and one
+  weak spot no production code reaches is closed (a path run again left the kept band of the run before).

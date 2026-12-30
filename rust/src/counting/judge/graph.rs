@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use super::score::{self, BAND_SLACK, COPY_K, GAP_EXTEND, GAP_OPEN, WILD};
 
 mod cert;
+mod columns;
 mod gaps;
 mod scan;
 
@@ -269,7 +270,11 @@ impl GraphBuilder {
             copy_sets.push(Vec::new());
         }
         let gaps = gaps::Gaps::of(&segments, &bases, &coord, &shifts, &grows);
-        Graph { segments, bases, coord, seg_of, pred_off, preds, succ_off: succ_count, succs, shifts, grows, end_max, topological, copy_sets, gaps }
+        let mut g = Graph { segments, bases, coord, seg_of, pred_off, preds, succ_off: succ_count, succs, shifts, grows, end_max, topological, copy_sets, gaps, place: Vec::new(), places: 0 };
+        if g.has_copies() && g.topological {
+            (g.place, g.places) = columns::places(&g);
+        }
+        g
     }
 }
 
@@ -301,6 +306,11 @@ pub(crate) struct Graph {
     /// The places inside its span that hold no base, for the gate before the narrow band's
     /// certificate ([`gated`]).
     gaps: gaps::Gaps,
+    /// Per base, its place, and their number: bases of different copies of a zone share one where
+    /// their columns can be equal ([`columns::places`]). Empty where the graph holds no copies, or
+    /// is not laid out in order.
+    place: Vec<u32>,
+    places: usize,
 }
 
 impl Graph {
@@ -330,6 +340,7 @@ impl Graph {
             + self.copy_sets.capacity() * std::mem::size_of::<Vec<usize>>()
             + self.copy_sets.iter().map(|c| c.capacity() * 8).sum::<usize>()
             + self.gaps.heap_bytes()
+            + self.place.capacity() * 4
     }
 
     #[inline]
@@ -476,6 +487,14 @@ impl Graph {
     /// Whether the graph holds copies of a zone ([`Segment::copy`]).
     pub(crate) fn has_copies(&self) -> bool {
         self.copy_sets.len() > 1
+    }
+
+    /// Whether a run over it fills and keeps each different column once ([`columns`]): it holds
+    /// copies of a zone and is laid out in order. Two graphs laid out alike or of one frame hold
+    /// the same copies, so both do or neither.
+    #[inline]
+    fn shares_columns(&self) -> bool {
+        !self.place.is_empty()
     }
 
     /// The length changes of the rows within `by` of the reference span `[lo, hi]`.
@@ -783,6 +802,7 @@ fn poison(ws: &mut Workspace) {
     ws.copy_reach.iter_mut().for_each(|c| *c = g() % 2 == 0);
     ws.copy_states.iter_mut().for_each(|c| *c = g());
     ws.cert.poison(g);
+    ws.columns.poison(g);
 }
 
 impl Workspace {
@@ -790,13 +810,28 @@ impl Workspace {
     fn heap_bytes(&self) -> usize {
         let words = self.a.capacity() + self.e.capacity() + self.f.capacity() + self.lead.capacity() + self.col.diag.capacity() + self.col.en.capacity() + self.marks.capacity();
         let bytes = self.touched.capacity() + self.dir.capacity() + self.dpred.capacity() + self.epred.capacity() + self.copy_reach.capacity();
-        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity() + self.copy_states.capacity()) * 8 + self.stack.capacity() * 12 + self.cert.heap_bytes()
+        words * 4 + bytes + (self.ends.capacity() + self.interiors.capacity() + self.snap.1.capacity() + self.copy_states.capacity()) * 8 + self.stack.capacity() * 12 + self.mark_at.capacity() * 4 + self.cert.heap_bytes() + self.columns.heap_bytes()
     }
 
     /// The programme's arrays, as cells.
     #[inline]
     fn arrays(&self) -> Arrays<'_> {
         Arrays { a: &self.a, e: &self.e, f: &self.f }
+    }
+
+    /// The band through which the last run's cells are read back: the run's own (`band`), and where
+    /// that run kept each different column once ([`columns`]), the same rows with each base's column
+    /// where this run put it. Such a band is this workspace's alone: states of one band keep their
+    /// columns at different places.
+    fn kept_band(&mut self, g: &Graph, band: std::rc::Rc<GraphBand>) -> std::rc::Rc<GraphBand> {
+        if !g.shares_columns() {
+            return band;
+        }
+        let (off, cells) = (self.columns.take_starts(), self.columns.cells);
+        std::rc::Rc::new(match std::rc::Rc::try_unwrap(band) {
+            Ok(b) => GraphBand { off, cells, ..b },
+            Err(b) => GraphBand { v0: b.v0, v1: b.v1, lo: b.lo.clone(), hi: b.hi.clone(), off, cells, trim: b.trim, barred: b.barred.clone() },
+        })
     }
 
     /// The path traced back over the cells of the kept run: the certificate's sets where it
@@ -827,6 +862,10 @@ pub(crate) struct Workspace {
     /// kinds it marked (D, E, F, A), so no search clears the marks of the one before.
     marks: Vec<u32>,
     mark_gen: u32,
+    /// Per base of the band, where its marks start, over a graph laid in copies of a zone: a
+    /// stretch of its own from the search's first visit on (`u32::MAX`: none yet), as few of the
+    /// copies' bases are visited. Empty over another graph, whose marks lie as the band's cells do.
+    mark_at: Vec<u32>,
     stack: Vec<(u32, u32, u8)>,
     interiors: Vec<(u32, u32)>,
     /// The band that decided the last score ([`decided`]) and its run, whose values the
@@ -836,6 +875,9 @@ pub(crate) struct Workspace {
     last_cert: bool,
     /// The certificate's sets ([`cert::certify`]): the last band it was run over.
     cert: cert::Cert,
+    /// The columns the last run over a graph laid in copies of a zone kept, the certificate's or
+    /// the programme's.
+    columns: columns::Columns,
     /// The programme's best total, ends and edge flag as they stood before a base's column,
     /// kept for the states laid out alike that start from it ([`decided_states`]).
     snap: (i32, Vec<(u32, u32)>, bool),
@@ -960,6 +1002,10 @@ fn run<M: ErrorModel, const TRACK: bool>(m: &M, read: &[u8], g: &Graph, band: &G
 /// baseline ([`run_from_scalar`]). The body holds integer additions, maximums, comparisons and
 /// ORs only, so both copies give every cell, end and flag alike; a copy differs only in how many
 /// cells one instruction takes.
+///
+/// Over a graph laid in copies of a zone the fill keeps each different column once (`SHARE`,
+/// [`columns`]): its cells are read back through [`Workspace::kept_band`]. Such a run neither takes
+/// another state's columns nor keeps its totals for one (`start`, `snap_at`: None).
 fn run_from<M: ErrorModel, const TRACK: bool>(
     m: &M,
     read: &[u8],
@@ -973,13 +1019,23 @@ fn run_from<M: ErrorModel, const TRACK: bool>(
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the AVX2 copy needs only AVX2, and the CPU has it (checked just above; std
         // keeps the answer). Outside its cell-for-cell test this is the only call of that copy.
-        return unsafe { run_from_avx2::<M, TRACK>(m, read, g, band, ws, start, snap_at) };
+        return unsafe {
+            if g.shares_columns() {
+                run_from_avx2::<M, TRACK, true>(m, read, g, band, ws, start, snap_at)
+            } else {
+                run_from_avx2::<M, TRACK, false>(m, read, g, band, ws, start, snap_at)
+            }
+        };
     }
-    run_from_scalar::<M, TRACK>(m, read, g, band, ws, start, snap_at)
+    if g.shares_columns() {
+        run_from_scalar::<M, TRACK, true>(m, read, g, band, ws, start, snap_at)
+    } else {
+        run_from_scalar::<M, TRACK, false>(m, read, g, band, ws, start, snap_at)
+    }
 }
 
 /// The fill's copy built for the target's baseline ([`run_from`]): on x86-64, SSE2.
-fn run_from_scalar<M: ErrorModel, const TRACK: bool>(
+fn run_from_scalar<M: ErrorModel, const TRACK: bool, const SHARE: bool>(
     m: &M,
     read: &[u8],
     g: &Graph,
@@ -988,7 +1044,7 @@ fn run_from_scalar<M: ErrorModel, const TRACK: bool>(
     start: Option<(&Workspace, usize)>,
     snap_at: Option<usize>,
 ) -> GraphRun {
-    fill::<M, TRACK>(m, read, g, band, ws, start, snap_at)
+    fill::<M, TRACK, SHARE>(m, read, g, band, ws, start, snap_at)
 }
 
 /// The fill's copy built for x86-64 CPUs with AVX2 ([`run_from`]): the same body ([`fill`]) on
@@ -999,7 +1055,7 @@ fn run_from_scalar<M: ErrorModel, const TRACK: bool>(
 /// The CPU must have AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn run_from_avx2<M: ErrorModel, const TRACK: bool>(
+unsafe fn run_from_avx2<M: ErrorModel, const TRACK: bool, const SHARE: bool>(
     m: &M,
     read: &[u8],
     g: &Graph,
@@ -1010,7 +1066,7 @@ unsafe fn run_from_avx2<M: ErrorModel, const TRACK: bool>(
 ) -> GraphRun {
     #[cfg(test)]
     tally(&AVX2_RUNS);
-    let r = fill::<M, TRACK>(m, read, g, band, ws, start, snap_at);
+    let r = fill::<M, TRACK, SHARE>(m, read, g, band, ws, start, snap_at);
     #[cfg(test)]
     if AVX2_BREAK.with(std::cell::Cell::get) && band.cells > 0 {
         ws.a[0] ^= 2;
@@ -1020,9 +1076,9 @@ unsafe fn run_from_avx2<M: ErrorModel, const TRACK: bool>(
 
 /// The body of [`run_from`], built into each of its copies. Keep it to integer arithmetic: no
 /// floating point, no `cfg(target_feature)` and no feature check here, so every copy gives the
-/// same cells.
+/// same cells. `SHARE`: each different column filled and kept once ([`columns`]).
 #[inline(always)]
-fn fill<M: ErrorModel, const TRACK: bool>(
+fn fill<M: ErrorModel, const TRACK: bool, const SHARE: bool>(
     m: &M,
     read: &[u8],
     g: &Graph,
@@ -1040,7 +1096,9 @@ fn fill<M: ErrorModel, const TRACK: bool>(
         let last = *ws.lead.last().unwrap();
         ws.lead.push(last + m.overhang(b));
     }
-    let cells = band.cells;
+    debug_assert!(!SHARE || (start.is_none() && snap_at.is_none()), "a run that shares its own columns takes and gives none");
+    // where each different column is kept once, the arrays grow as columns are kept
+    let cells = if SHARE { 0 } else { band.cells };
     // Every cell of the band is written before it is read (a predecessor's column comes
     // first, a row's cell before the next row's), so the arrays need no clearing.
     for v in [&mut ws.a, &mut ws.e, &mut ws.f] {
@@ -1072,8 +1130,11 @@ fn fill<M: ErrorModel, const TRACK: bool>(
         from = q;
     }
     let snap_at = snap_at.map(|q| q.clamp(band.v0, band.v1));
+    if SHARE {
+        ws.columns.begin(g, band);
+    }
     {
-        let Workspace { a, e, f, lead, col, ends, snap, .. } = &mut *ws;
+        let Workspace { a, e, f, lead, col, ends, snap, columns, .. } = &mut *ws;
         let lead = &lead[..];
         for v in from..band.v1 {
             if snap_at == Some(v) {
@@ -1081,11 +1142,26 @@ fn fill<M: ErrorModel, const TRACK: bool>(
             }
             let (lo, hi) = (band.lo[v - band.v0], band.hi[v - band.v0]);
             if lo > hi {
+                if SHARE {
+                    columns.skip();
+                }
                 continue;
             }
             let len = (hi - lo + 1) as usize;
             let lo_u = lo as usize;
-            let off = band.off[v - band.v0] as usize;
+            let off = if SHARE {
+                if let Some(kept) = columns.take(g, band, v) {
+                    kept.end_at(v, score, ends);
+                    continue;
+                }
+                let at = columns.cells;
+                for w in [&mut *a, &mut *e, &mut *f] {
+                    columns::grow(w, at + len);
+                }
+                at
+            } else {
+                band.off[v - band.v0] as usize
+            };
             let base = g.bases[v];
             // The predecessors' diagonal (row i from row i - 1, from row 2 on) and deletion,
             // over this column's rows (index j: row lo + j).
@@ -1102,7 +1178,7 @@ fn fill<M: ErrorModel, const TRACK: bool>(
                 if ulo > uhi {
                     continue;
                 }
-                let uoff = band.off[u - band.v0] as usize;
+                let uoff = if SHARE { columns.start(u - band.v0) } else { band.off[u - band.v0] as usize };
                 // diagonal: rows i in [max(lo, ulo + 1, 2), min(hi, uhi + 1)] read row i - 1
                 let (d0, d1) = (lo.max(ulo + 1).max(2), hi.min(uhi + 1));
                 if d0 <= d1 {
@@ -1183,6 +1259,7 @@ fn fill<M: ErrorModel, const TRACK: bool>(
             let best = value(col_best) + total_lead;
             #[cfg(test)]
             let before = (best >= score).then(|| (score, ends.clone(), clipped));
+            let ends_at = if best > score { 0 } else { ends.len() };
             if best >= score {
                 if best > score {
                     score = best;
@@ -1222,6 +1299,11 @@ fn fill<M: ErrorModel, const TRACK: bool>(
                     a_prev = av;
                     fv = fnew;
                 }
+            }
+            if SHARE {
+                // F follows from A within the column
+                let same = |at: usize| a[at..at + len] == a[off..off + len] && e[at..at + len] == e[off..off + len];
+                columns.settle(g, band, v, len, best, (ends_at, ends.len()), false, same);
             }
         }
     }
@@ -1541,7 +1623,11 @@ fn edge_search<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, w
         marks.fill(0);
         ws.mark_gen = 1;
     }
-    if marks.len() < band.cells {
+    let mut mark_at = std::mem::take(&mut ws.mark_at);
+    mark_at.clear();
+    if g.shares_columns() {
+        mark_at.resize(band.v1 - band.v0, u32::MAX);
+    } else if marks.len() < band.cells {
         marks.resize(band.cells, 0);
     }
     let gen = ws.mark_gen;
@@ -1551,11 +1637,12 @@ fn edge_search<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &GraphBand, w
     interiors.clear();
     interiors.resize(band.v1 - band.v0, (u32::MAX, 0));
     let found = if cert {
-        edge_walk(m, read, g, band, &ws.lead, &ws.cert, &mut marks, &mut stack, &mut interiors, gen)
+        edge_walk(m, read, g, band, &ws.lead, &ws.cert, &mut marks, &mut mark_at, &mut stack, &mut interiors, gen)
     } else {
-        edge_walk(m, read, g, band, &ws.lead, &ws.arrays(), &mut marks, &mut stack, &mut interiors, gen)
+        edge_walk(m, read, g, band, &ws.lead, &ws.arrays(), &mut marks, &mut mark_at, &mut stack, &mut interiors, gen)
     };
     ws.marks = marks;
+    ws.mark_at = mark_at;
     ws.stack = stack;
     ws.interiors = interiors;
     found
@@ -1567,7 +1654,9 @@ const EDGE_E: u8 = 2;
 const EDGE_F: u8 = 4;
 const EDGE_A: u8 = 8;
 
-/// The edge search's walk from the nodes on `stack`, over `cells` ([`touches_edge`]).
+/// The edge search's walk from the nodes on `stack`, over `cells` ([`touches_edge`]). Its marks are
+/// per base and row, never per kept cell: the certificate's sets hold no edge flag, so of two bases
+/// that share a column one can lead to the edge and the other not.
 #[allow(clippy::too_many_arguments)]
 fn edge_walk<M: ErrorModel, C: Cells>(
     m: &M,
@@ -1576,17 +1665,33 @@ fn edge_walk<M: ErrorModel, C: Cells>(
     band: &GraphBand,
     lead: &[i32],
     cells: &C,
-    marks: &mut [u32],
+    marks: &mut Vec<u32>,
+    mark_at: &mut [u32],
     stack: &mut Vec<(u32, u32, u8)>,
     interiors: &mut [(u32, u32)],
     gen: u32,
 ) -> bool {
     let n = read.len() as u32;
     let (open, ext) = (m.gap_open(), m.gap_extend());
+    // the marks given out so far to bases with a stretch of their own (`mark_at`)
+    let mut given = 0u32;
     while let Some((i, v, kind)) = stack.pop() {
         let vu = v as usize;
         let (lo, hi) = (band.lo[vu - band.v0], band.hi[vu - band.v0]);
-        let idx = (band.off[vu - band.v0] + i - lo) as usize;
+        let at = match mark_at.get_mut(vu - band.v0) {
+            None => band.off[vu - band.v0],
+            Some(at) => {
+                if *at == u32::MAX {
+                    *at = given;
+                    given += hi - lo + 1;
+                    if marks.len() < given as usize {
+                        marks.resize(given as usize, 0);
+                    }
+                }
+                *at
+            }
+        };
+        let idx = (at + i - lo) as usize;
         let held = if marks[idx] >> 4 == gen { marks[idx] & 15 } else { 0 };
         if held & u32::from(kind) != 0 {
             continue;
@@ -2626,7 +2731,10 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
             // columns are taken over only from a state whose programme ran at this step and kept
             // its total and ends where they are taken from: a state that took columns itself
             // started its run at a base, and keeps them only from that base on
+            // (over graphs laid in copies of a zone none is: each run shares its own columns)
+            let apart = g.shares_columns();
             let start = from[i]
+                .filter(|_| !apart)
                 .map(|(s, _)| s)
                 .filter(|&s| filled[s] && snap_at[s].is_some_and(|q| q.clamp(band.v0, band.v1) >= began[s]))
                 .map(|s| (&head[s], snap_at[s].unwrap_or(0)));
@@ -2634,6 +2742,7 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
             if from[i].is_some_and(|(s, _)| filled[s] && began[s] > band.v0) {
                 tally(if start.is_some() { &CHAIN_TAKEN } else { &CHAIN_HELD });
             }
+            let snap = snap_at[i].filter(|_| !apart);
             began[i] = start.map_or(band.v0, |(_, q)| q.clamp(band.v0, band.v1));
             let r = if !g.topological {
                 if step < 2 {
@@ -2644,9 +2753,9 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
             } else {
                 // the edge flag carried where a band could stand on it (steps 0 and 1)
                 if step < 2 {
-                    run_from::<M, true>(m, read.seq, g, &band, ws, start, snap_at[i])
+                    run_from::<M, true>(m, read.seq, g, &band, ws, start, snap)
                 } else {
-                    run_from::<M, false>(m, read.seq, g, &band, ws, start, snap_at[i])
+                    run_from::<M, false>(m, read.seq, g, &band, ws, start, snap)
                 }
             };
             filled[i] = true;
@@ -2699,7 +2808,7 @@ pub(crate) fn decided_over<M: ErrorModel, S: States + ?Sized>(m: &M, read: &Grap
             if stands {
                 out[i] = Some((r.score, half));
                 if g.topological {
-                    ws.last = Some((band, r));
+                    ws.last = Some((ws.kept_band(g, band), r));
                 }
             }
         }
@@ -2739,7 +2848,7 @@ pub(crate) fn decided<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mu
         let r = if g.topological { run_tracked(m, read.seq, g, &band, ws, floor) } else { run_reference::<M, true, false>(m, read.seq, g, &band, ws) };
         if !r.clipped && r.score >= floor && (r.score == 0 || !copy_off_band(read.seq, g, &band)) {
             if g.topological {
-                ws.last = Some((std::rc::Rc::new(band), r));
+                ws.last = Some((ws.kept_band(g, std::rc::Rc::new(band)), r));
             }
             return (r.score, Some(half));
         }
@@ -2747,7 +2856,7 @@ pub(crate) fn decided<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, ws: &mu
     let full = GraphBand::reading(g, read, None, trim);
     let r = if g.topological { run::<M, false>(m, read.seq, g, &full, ws) } else { run_reference::<M, false, false>(m, read.seq, g, &full, ws) };
     if g.topological {
-        ws.last = Some((std::rc::Rc::new(full), r));
+        ws.last = Some((ws.kept_band(g, std::rc::Rc::new(full)), r));
     }
     (r.score, None)
 }
@@ -2825,6 +2934,8 @@ pub(crate) fn with_workspaces<R>(k: usize, f: impl FnOnce(&mut [Workspace]) -> R
 
 /// The read's best path in `g`, traced back in the band [`decided`] chose (`half`).
 pub(crate) fn path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Option<i64>, ws: &mut Workspace) -> GraphPath {
+    // the run below takes the cells the kept band is read through
+    ws.last = None;
     if read.seq.is_empty() {
         return GraphPath { score: 0, rows: Vec::new(), copy: 0, reach: (i64::MAX, i64::MIN) };
     }
@@ -2835,6 +2946,7 @@ pub(crate) fn path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Graph, half: Opti
         return traceback_reference(g, &band, ws, r);
     }
     let r = run::<M, false>(m, read.seq, g, &band, ws);
+    let band = ws.kept_band(g, std::rc::Rc::new(band));
     traceback(m, read.seq, g, &band, ws, r, None)
 }
 
@@ -2886,7 +2998,12 @@ pub(crate) fn on_every_best_path<M: ErrorModel>(m: &M, read: &GraphRead, g: &Gra
     if r.end.is_none() {
         return Some(0);
     }
-    Some(if by_cert { always_on(m, read.seq, g, &band, &ws.lead, &ws.cert, &ws.ends, bit) } else { always_on(m, read.seq, g, &band, &ws.lead, &ws.arrays(), &ws.ends, bit) })
+    Some(if by_cert {
+        always_on(m, read.seq, g, &band, &ws.lead, &ws.cert, &ws.ends, bit)
+    } else {
+        let band = ws.kept_band(g, std::rc::Rc::new(band));
+        always_on(m, read.seq, g, &band, &ws.lead, &ws.arrays(), &ws.ends, bit)
+    })
 }
 
 /// The rows on every path of `read` back from its best ends `ends` over a run's cells
@@ -4446,7 +4563,7 @@ pub(crate) mod tests {
     /// bases left over that depend on the bases, so the insertion's row-by-row branch and the
     /// substitution by the model run in the column programme.
     #[derive(Debug, Clone, Copy)]
-    struct OddCosts;
+    pub(super) struct OddCosts;
 
     impl ErrorModel for OddCosts {
         fn substitution(&self, read_base: u8, graph_base: u8) -> i32 {
@@ -4506,7 +4623,7 @@ pub(crate) mod tests {
     /// and the AVX2 copy into `w[1]` (from `starts[1]`): whether every output ([`FillOut`]) is
     /// the same.
     #[cfg(target_arch = "x86_64")]
-    fn fills_agree<M: ErrorModel, const TRACK: bool>(
+    pub(super) fn fills_agree<M: ErrorModel, const TRACK: bool>(
         m: &M,
         read: &[u8],
         g: &Graph,
@@ -4517,11 +4634,18 @@ pub(crate) mod tests {
     ) -> bool {
         assert!(std::arch::is_x86_feature_detected!("avx2"), "the AVX2 copy runs only where the CPU has AVX2");
         let [w0, w1] = w;
-        let r0 = run_from_scalar::<M, TRACK>(m, read, g, band, w0, starts[0], snap_at);
+        let share = g.shares_columns();
+        let r0 = if share { run_from_scalar::<M, TRACK, true>(m, read, g, band, w0, starts[0], snap_at) } else { run_from_scalar::<M, TRACK, false>(m, read, g, band, w0, starts[0], snap_at) };
         // SAFETY: the CPU has AVX2 (asserted above).
-        let r1 = unsafe { run_from_avx2::<M, TRACK>(m, read, g, band, w1, starts[1], snap_at) };
+        let r1 = unsafe {
+            if share {
+                run_from_avx2::<M, TRACK, true>(m, read, g, band, w1, starts[1], snap_at)
+            } else {
+                run_from_avx2::<M, TRACK, false>(m, read, g, band, w1, starts[1], snap_at)
+            }
+        };
         let out = |ws: &Workspace, r: GraphRun| -> FillOut {
-            let c = band.cells;
+            let c = if share { ws.columns.cells } else { band.cells };
             (ws.a[..c].to_vec(), ws.e[..c].to_vec(), ws.f[..c].to_vec(), ws.ends.clone(), snap_at.map(|_| ws.snap.clone()), (r.score, r.end, r.clipped))
         };
         out(&*w0, r0) == out(&*w1, r1)
@@ -4821,7 +4945,10 @@ pub(crate) mod tests {
         let mut w0 = Workspace::default();
         let r0 = run_reference::<ShortReads, true, true>(&ShortReads, read, g, band, &mut w0);
         let r1 = run::<ShortReads, false>(&ShortReads, read, g, band, ws);
-        let flag = touches_edge(&ShortReads, read, g, band, ws);
+        // the band the column programme's cells are read back through
+        let kept = ws.kept_band(g, std::rc::Rc::new(band.clone()));
+        // ([`touches_edge`] marks kept cells, so it walks no graph whose bases share them)
+        let flag = if g.shares_columns() { edge_search(&ShortReads, read, g, &kept, ws, false) } else { touches_edge(&ShortReads, read, g, &kept, ws) };
         assert_eq!((r0.score, r0.end, r0.clipped), (r1.score, r1.end, flag), "the programmes, case {case}");
         let Some(rc) = cert::certify(&ShortReads, read, g, band, wc) else {
             assert!(r0.score < cert::LEVEL, "case {case}: no certificate for a score of {}", r0.score);
@@ -4839,7 +4966,8 @@ pub(crate) mod tests {
             for i in lo..=hi {
                 let x = band.cell(v, i).expect("a cell of the band");
                 f = if i > lo { (w0.a[band.cell(v, i - 1).expect("the cell above")] - open).max(f - ext) } else { NEG };
-                let cells = [("A", w0.a[x], value(ws.a[x]), wc.cert.a(v, i, x)), ("E", w0.e[x], value(ws.e[x]), wc.cert.e(v, i, x)), ("F", f, value(ws.f[x]), wc.cert.f(v, i, x))];
+                let y = kept.cell(v, i).expect("a cell the run kept");
+                let cells = [("A", w0.a[x], value(ws.a[y]), wc.cert.a(v, i, x)), ("E", w0.e[x], value(ws.e[y]), wc.cert.e(v, i, x)), ("F", f, value(ws.f[y]), wc.cert.f(v, i, x))];
                 for (what, reference, column, got) in cells {
                     assert_eq!(reference, column, "{what} of base {v} row {i}, case {case}");
                     if reference >= cert::LEVEL {
@@ -4854,7 +4982,7 @@ pub(crate) mod tests {
         let fresh = || PathSteps { score: r0.score, steps: vec![Step::LeftOver; n], skipped_after: vec![0u32; n] };
         let p0 = traceback_reference(g, band, &w0, r0);
         let (mut s1, mut sc) = (fresh(), fresh());
-        let p1 = traceback(&ShortReads, read, g, band, ws, r1, Some(&mut s1));
+        let p1 = traceback(&ShortReads, read, g, &kept, ws, r1, Some(&mut s1));
         let pc = traceback_in(&ShortReads, read, g, band, &wc.lead, &wc.cert, rc, Some(&mut sc));
         assert_eq!((pc.score, &pc.rows, pc.copy, pc.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path, case {case}");
         assert_eq!((p1.score, &p1.rows, p1.copy, p1.reach), (p0.score, &p0.rows, p0.copy, p0.reach), "path of the columns, case {case}");

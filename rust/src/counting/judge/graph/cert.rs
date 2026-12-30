@@ -18,6 +18,7 @@
 //!   column's ends are read.
 
 use super::super::score::{GAP_EXTEND, GAP_OPEN, MISMATCH, WILD};
+use super::columns::Columns;
 use super::{Cells, ErrorModel, Graph, GraphBand, GraphRun, Workspace, NEG};
 
 /// The certificate's level: every cell value of -8 or more is the programme's.
@@ -185,12 +186,18 @@ pub(super) fn certify<M: ErrorModel>(m: &M, read: &[u8], g: &Graph, band: &Graph
         let last = *ws.lead.last().unwrap();
         ws.lead.push(last + m.overhang(b));
     }
-    let Workspace { lead, ends, cert, .. } = ws;
-    cert.fill(read, g, band, lead, ends)
+    let Workspace { lead, ends, cert, columns, .. } = ws;
+    if g.shares_columns() {
+        cert.fill::<true>(read, g, band, lead, ends, columns)
+    } else {
+        cert.fill::<false>(read, g, band, lead, ends, columns)
+    }
 }
 
 impl Cert {
-    fn fill(&mut self, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], ends: &mut Vec<(u32, u32)>) -> Option<GraphRun> {
+    /// `SHARE`: each different column's sets are filled and kept once, as the programme's cells are
+    /// ([`super::columns`]); `at` holds where each base's column has them.
+    fn fill<const SHARE: bool>(&mut self, read: &[u8], g: &Graph, band: &GraphBand, lead: &[i32], ends: &mut Vec<(u32, u32)>, columns: &mut Columns) -> Option<GraphRun> {
         let n = read.len();
         self.rows(read, lead);
         let Cert { v0, first, words, at, bits, matches, starts, scratch } = self;
@@ -212,6 +219,10 @@ impl Cert {
         let s_max = lead[..n].iter().take_while(|&&l| l >= LEVEL).count();
         let last_start = (0..band.v1 - band.v0).rev().find(|&c| band.lo[c] <= band.hi[c] && band.lo[c] as usize <= s_max);
         let mut live_until = 0usize;
+        let last_succ = |v: usize| g.succs(v).iter().copied().max().unwrap_or(0) as usize;
+        if SHARE {
+            columns.begin(g, band);
+        }
         for c in 0..band.v1 - band.v0 {
             let v = band.v0 + c;
             if score < LEVEL && v > live_until && last_start.is_none_or(|l| c > l) {
@@ -223,12 +234,26 @@ impl Cert {
             if lo > hi {
                 first.push(0);
                 words.push(0);
+                if SHARE {
+                    columns.skip();
+                }
                 continue;
             }
             let (fw, lw) = ((lo / 64) as usize, (hi / 64) as usize);
             let nw = lw - fw + 1;
             first.push(fw as u32);
             words.push(nw as u32);
+            if SHARE {
+                if let Some(kept) = columns.take(g, band, v) {
+                    at[c] = kept.at;
+                    kept.end_at(v, score, ends);
+                    if kept.live {
+                        live_until = live_until.max(last_succ(v));
+                    }
+                    continue;
+                }
+            }
+            let (score_before, ends_before) = (score, ends.len());
             // The predecessors' diagonal (row i from their row i - 1) at 0, -4, -7 and -8 or
             // more, and the sources of a deletion (their row i) at -7 and -8 or more.
             scratch.clear();
@@ -323,7 +348,17 @@ impl Cert {
                 }
             }
             if live != 0 {
-                live_until = live_until.max(g.succs(v).iter().copied().max().unwrap_or(0) as usize);
+                live_until = live_until.max(last_succ(v));
+            }
+            if SHARE {
+                // its ends stand last in the list (none where its best total is below the score)
+                let ends_at = if score > score_before { 0 } else { ends_before };
+                let len = SETS * nw;
+                let same = |k: usize| bits[k..k + len] == bits[here..here + len];
+                if !columns.settle(g, band, v, len, score, (ends_at, ends.len()), live != 0, same) {
+                    at[c] = columns.start(c) as u32;
+                    bits.truncate(here);
+                }
             }
         }
         if score < LEVEL {
