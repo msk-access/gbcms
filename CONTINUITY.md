@@ -6,7 +6,15 @@
 
 _Last updated: 2026-12-31_
 
-## Resume here — #335: time and memory on joined lists (2026-12-30)
+## Resume here — the decisions before the judge becomes the default (2026-12-31)
+
+#335, #368 and #369 are closed (2026-12-31), #406 is closed and its last step is in develop (#488, 53f2663f). Each open
+decision is measured and shown on one visual page, one at a time.
+- **#405 decided 2026-12-31:** under the judge a read off the position counts in DP whichever allele it shows (RJ-38;
+  plan `docs/harness/plans/405-depth-rule.md`; branch `feature/405-depth-rule`).
+- **Next, in this order:** #401 (with #306), #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
+
+## Before — #335: time and memory on joined lists (2026-12-30)
 
 R3 (#479, 6e60f8d4) and the count rule of #406 (#487, 1d005dc8) are in develop since 2026-12-30, and #312 is closed.
 Next is the step on time and memory (#335, #406 stays open for it): plan `docs/harness/plans/335-joined-memory.md`,

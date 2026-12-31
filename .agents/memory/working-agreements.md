@@ -88,8 +88,9 @@ adversarially, from the code and the numbers, not from the author's conclusion.
   understand how can Signout event got to AD 0 ... we should check and understand each"). A class
   count does not explain a signed-out call that falls to AD 0: look at its listed neighbours, the
   changes its ALT reads share and each read judgment's count (`docs/development/regression-panel.md`).
-- **Measure what is built before deciding** (2026-11-19: "we should measure if we already built"). A decision
-  never goes to the operator while a built option lacks a run on the row sets the recommended option ran on; the
+- **Every decision is measured and shown visually** (decided 2026-12-31). A decision goes to the operator one at a
+  time, with every option measured on our own data and drawn: the reads, what each option counts, the numbers side
+  by side. An option that is built but not run on the row sets of the recommended one is run first (2026-11-19); the
   coverage check is in `.agents/rules/decision-protocol.md` §8.
 - **Fix at the core, for accuracy; no patches unless asked** (2026-11-20: "we should solve problem at it core/source
   keeping accuracy in mind, and not patches unless i explicitly ask for patches"). Find the cause and change it where

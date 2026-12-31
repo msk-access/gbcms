@@ -7,6 +7,7 @@ decides it from its own bases, clipped ones included, with an aligned window
 anchor, inside a well-defined fragment (paired, mate mapped in the opposite
 orientation, TLEN set). Clipped bases past the fragment end are adapter and
 cannot admit a read; a clipped read the rule cannot decide stays out, as before.
+The sequence judge decides one that shows a third allele too, and counts it (RJ-38).
 DNA only: an RNA read's clip may hold the next exon's bases.
 """
 
@@ -131,9 +132,9 @@ def test_reads_without_a_fragment_are_not_admitted_by_clips(tmp_path):
     assert (c.rd, c.ad, c.dp) == (10, 0, 10)
 
 
-def test_undecided_clipped_reads_stay_out_of_depth(tmp_path):
-    """Clipped reads carrying a third allele: the rule cannot decide them, so DP
-    is unchanged and they are not partial evidence."""
+def _third_allele_case(tmp_path):
+    """10 REF reads over the event and 20 reads clipped from it whose bases show a third
+    allele: the FASTA, the BAM and the row's REF and ALT."""
     ref, alt, _ = _case()
     other = next(
         a
@@ -144,10 +145,26 @@ def test_undecided_clipped_reads_stay_out_of_depth(tmp_path):
     reads = _overlapping_ref(ref) + [
         _right_clipped(f"x{i}", third, s) for i, s in enumerate(range(POS - 90, POS - 70))
     ]
-    fa, bam = _files(tmp_path, ref, reads)
-    c = count_checked(bam, [_prepared(fa, ref[POS : POS + 2], alt)])[0]
+    return *_files(tmp_path, ref, reads), ref[POS : POS + 2], alt
+
+
+def test_undecided_clipped_reads_stay_out_of_depth(tmp_path):
+    """Clipped reads carrying a third allele under the rules: the rule cannot decide them,
+    so DP is unchanged and they are not partial evidence."""
+    fa, bam, ref_al, alt = _third_allele_case(tmp_path)
+    c = count_checked(bam, [_prepared(fa, ref_al, alt, read_judge="rules")], read_judge="rules")[0]
     _invariants(c)
     assert (c.rd, c.ad, c.dp, c.partial_alt) == (10, 0, 10, 0)
+
+
+def test_the_judge_counts_clipped_reads_that_show_a_third_allele(tmp_path):
+    """The same reads under the sequence judge: they show an allele, so they are in DP and
+    partial evidence, and REF and ALT are as under the rules (RJ-38)."""
+    fa, bam, ref_al, alt = _third_allele_case(tmp_path)
+    v = _prepared(fa, ref_al, alt, read_judge="sequence")
+    c = count_checked(bam, [v], reference_fasta=fa, read_judge="sequence")[0]
+    _invariants(c)
+    assert (c.rd, c.ad, c.dp, c.partial_alt) == (10, 0, 30, 20)
 
 
 def test_rna_reads_are_not_admitted_by_clips(tmp_path):

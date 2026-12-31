@@ -6,7 +6,7 @@ Technical terms used throughout the documentation.
 
 | Term | Definition |
 |:-----|:-----------|
-| **DP** | Total depth — all mapped, quality-filtered reads overlapping the variant anchor position, including REF, ALT, and 'neither'. `DP ≥ RD + AD`. |
+| **DP** | Total depth — all mapped, quality-filtered reads overlapping the variant anchor position, including REF, ALT, and 'neither', and the reads that miss it but show an allele in their own bases ([RJ-38](read-judgment.md#decided)). `DP ≥ RD + AD`. |
 | **VAF** | Variant Allele Frequency — `AD / (RD + AD)` |
 | **Strand Bias** | Fisher's exact test for read direction imbalance |
 | **AD** | Alternate allele depth (supporting reads) |
