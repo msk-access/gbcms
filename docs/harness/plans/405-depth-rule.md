@@ -121,7 +121,16 @@ depth. The pileup tools and the C++ predecessor go by alignment alone, for every
 let realigned reads in, by one test for all alleles (GATK: "informative", for each allele of the record). Not found:
 vg call, GraphTyper2, fgbio.
 
-Not in these numbers: the judge on `sv` (15,054 public rows), still running when this was written.
+**The four larger HG002 sets** (`tr`, `sv`, `sub61`, `c246`: 23,210 rows; `sv` finished after the decision). REF, ALT
+and `vaf` are equal in every row there too; DP moves in 1,181 rows.
+
+- **The depth test holds on `sv` and `sub61`**, which it had not used (`side405.py`; rows with 10 reads or more on both
+  sides). Rows that differ, median DP over the depth beside them: `sv` 0.859 under A and 0.752 under B (352 rows, A
+  nearer to 1 in 241, B in 106); `sub61` 0.843 and 0.727 (196 rows, 142 and 51). Rows that do not differ: 0.95.
+- **One place moves far more than any other:** the edge of an assembly gap beside the centromere, chr3:93,470,355 to
+  93,470,365, where the reference holds N and tens of thousands of reads pile up, clipped. A adds 28,882 reads at 8 rows
+  there (the largest 13,075, DP 707 to 13,782). Everywhere else in `sv` the largest move is 41 reads. DP at such a place
+  means nothing under either option.
 
 ## 6. Decision (2026-12-31)
 
