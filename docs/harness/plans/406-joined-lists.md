@@ -1,6 +1,6 @@
 # #406: the read judge on joined lists (REF reads, the cap, time and memory)
 
-Status: decided 2026-12-25, built 2026-12-25 on `feature/406-ref-beside-neighbours` (section 10), not merged. Every option below was
+Status: decided 2026-12-25, built 2026-12-25 on `feature/406-ref-beside-neighbours` (section 10), merged 2026-12-30 (#487, 1d005dc8). Time and memory (section 5) have their own plan, `335-joined-memory.md`. Every option below was
 measured on copies that are never merged (`harness/r3/builds/cap*`: the engine of `o335r3` plus switches).
 New conditions: 1 · HPC batches: 2
 

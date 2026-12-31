@@ -290,6 +290,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      error.
   Plan: `docs/harness/plans/335-phase2.md`.
 
+### Changed — memory: length changes listed beside a long insertion (#335, #406)
+
+- Under the sequence judge, memory no longer doubles with each length change listed beside a long insertion.
+  The judge lays the reference beside the insertion once per set of those changes (up to 64 copies), and it
+  scored each read on every copy in full. It now fills and keeps each different column of the scores once. No
+  count, output field or `--verbose` line changes. On HG002, with 1-base deletions added beside listed
+  insertions of 83 to 401 bases, peak memory at 6 deletions is 1.3 to 1.6 times that with none (2.0 to 4.7
+  before). Plan: `docs/harness/plans/335-joined-memory.md`.
+
 ### Changed — speed: a faster allocator (#335)
 
 - The engine's Rust code takes its memory from mimalloc 3.7.3, which is built into the extension (a new C

@@ -314,13 +314,14 @@ proves that it moves no count (binning invariance; every arm identical). Done wh
 on the pf71 kit (HPC) and the judge stays within 2 times the rules path's wall time per arm; or,
 where the judge is more accurate, when its ratio to the C++ tool is at most 1.5 in every cell of the kit; a
 cell above 1.5 goes to the operator (amended 2026-12-01 and 2026-12-24, §1.4). **The speed bar is met
-2026-12-23** (pf137, the engine of PR #479). Still open in this stage: R3's merge, and #406.
+2026-12-23** (pf137, the engine of PR #479). Still open in this stage: #406's time and memory
+(`335-joined-memory.md`); R3 and #406's count rule merged 2026-12-30.
 The four older tickets, sorted 2026-12-24 (#150 and #412 closed that day on the operator's word):
 
 | Ticket | What it asked for | State | Proposed |
 |:--|:--|:--|:--|
 | #150, reading deep regions | one slice of the reads per row; each read's end once; a narrower fetch; `libdeflate` | all merged (S2 #443, S1 #439, S5 #462). ACCESS 20,000 × 1, default path: 43.3 s in October, 8.7 s now; the C++ tool 46 s | closed 2026-12-24 |
-| #312, small speed items | slicing; no `polars` at start; the log level; the GTF once; a faster allocator | merged (S2, S4 #440, S1); the allocator is R3 (PR #479) | close when R3 merges |
+| #312, small speed items | slicing; no `polars` at start; the log level; the GTF once; a faster allocator | merged (S2, S4 #440, S1); the allocator is R3 (#479, 2026-12-30) | closed 2026-12-30 |
 | | one verdict per read for the main, per-transcript and ASJD counts | not built; already in #333's list | stays in #333 |
 | | decode threads; a FASTA reader per thread; rules-path items; `--trace` to a file | not built, not worth it: decode threads compete with the bin threads; the preparation takes 0.1 s for 13,472 rows; the default path is at 0.14 to 0.23 of the C++ tool; the harness has `plain_trace.py` | drop |
 | #412, SNV rows handed to the judge | a profile; the floor checked; windows shared between rows | the first two done; the third not built. A routed row costs at most about 20 ms of CPU (25 in November). The local lists hold few: 30 of 585 panel rows, 0 of 649 production-like rows. If every row were routed, the run would cost what the judge's costs, at most 1.41 on the kit. RNA routes none, and in DNA the route ends with the default (4.5) | closed 2026-12-24 |
