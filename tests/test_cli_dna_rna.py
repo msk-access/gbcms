@@ -6,6 +6,7 @@ Verifies that:
 - run command was removed in v4.1.0 (deprecated in v4.0.0)
 - RNA-specific options are not accepted by dna command
 - CLI correctly routes to the right Pipeline mode
+- --strandedness and --library-type reach the counts
 
 Note: Option presence is verified via Click's registered params rather than
 parsing help text, because Typer/Rich truncates the rendered options list
@@ -13,6 +14,9 @@ in CI environments (no real TTY), hiding options in the middle.
 """
 
 import click
+import pytest
+import rna_fixtures as rna
+from helpers import make_read
 from typer.main import get_command
 from typer.testing import CliRunner
 
@@ -128,3 +132,49 @@ def test_dna_lacks_gtf_option():
     """DNA command should NOT have --gtf (RNA-only)."""
     dna_params = _get_param_names("dna")
     assert "gtf" not in dna_params
+
+
+# ── RNA options reach the counts ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "options, counts",
+    [
+        ((), (8, 4, 12, 6)),
+        (("--strandedness", "forward"), (6, 2, 8, 4)),
+        (("--strandedness", "unstranded"), (14, 6, 20, 10)),
+        (("--library-type", "amplicon"), (14, 6, 20, 20)),
+    ],
+    ids=["defaults", "forward", "unstranded", "amplicon"],
+)
+def test_an_rna_library_option_reaches_the_counts(tmp_path, options, counts):
+    """REF, ALT, depth and fragments of one SNV on a '+' gene. Each fragment is a read pair
+    with both reads over it: 4 REF and 2 ALT sense to the gene under the default dUTP
+    protocol, 3 REF and 1 ALT antisense. An option lost on its way gives the defaults."""
+    snv, ref = 200, rna.mk_ref()
+    alt = "A" if ref[snv] != "A" else "C"
+    start = snv - 50
+    first, second, reverse = 0x1 | 0x40, 0x1 | 0x80, 0x10
+    reads = []
+    for name, base, pairs, flags in (
+        ("sense_ref", ref[snv], 4, (first | reverse, second)),
+        ("sense_alt", alt, 2, (first | reverse, second)),
+        ("anti_ref", ref[snv], 3, (first, second | reverse)),
+        ("anti_alt", alt, 1, (first, second | reverse)),
+    ):
+        seq = ref[start:snv] + base + ref[snv + 1 : start + rna.READ_LEN]
+        reads += [
+            make_read(f"{name}{i}", seq, start, ((0, rna.READ_LEN),), flag=flag)
+            for i in range(pairs)
+            for flag in flags
+        ]
+    (row,) = rna.run_rna(
+        tmp_path,
+        rna.write_vcf(tmp_path, [(snv + 1, ref[snv], alt)]),
+        rna.write_bam(tmp_path, ref, reads),
+        rna.write_fasta(tmp_path, ref),
+        rna.write_gtf(tmp_path),
+        extra=options,
+    )
+    names = ("ref_count", "alt_count", "total_count", "total_count_fragment")
+    assert tuple(int(row[c]) for c in names) == counts

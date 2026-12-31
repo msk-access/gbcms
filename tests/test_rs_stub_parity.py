@@ -12,7 +12,9 @@ as ``__text_signature__``, so it can simply be checked.
 What is compared: parameter **names**, their **order**, and **which** parameters carry a
 default. Not the default's rendered value — pyo3 renders non-literal defaults as ``...``
 (``sibling_variants=Vec::new()``), so comparing values would fail on correct stubs. Names,
-order, and default-presence are exactly what a caller's code depends on.
+order, and default-presence are exactly what a caller's code depends on. For a class, the
+**names** of its fields and methods are compared: mypy checks every `counts.<field>` against the
+stub alone, so a name the stub invents would pass it and fail in a run.
 """
 
 from __future__ import annotations
@@ -103,6 +105,20 @@ def _stub_signatures() -> dict[str, tuple[list[str], set[str]]]:
     return out
 
 
+def _stub_members() -> dict[str, set[str]]:
+    """The fields and methods (`__init__` aside) of each `class` in the stub."""
+    out: dict[str, set[str]] = {}
+    for node in ast.parse(STUB_PATH.read_text()).body:
+        if isinstance(node, ast.ClassDef):
+            names = {
+                b.target.id if isinstance(b, ast.AnnAssign) else b.name
+                for b in node.body
+                if isinstance(b, ast.AnnAssign | ast.FunctionDef)
+            }
+            out[node.name] = names - {"__init__"}
+    return out
+
+
 STUBS = _stub_signatures()
 
 
@@ -133,6 +149,16 @@ def test_stub_matches_runtime_signature(name):
         f"{name}: the extension defaults these but the stub marks them required: "
         f"{undocumented}. Callers are forced to pass values they need not supply."
     )
+
+
+def test_stub_classes_name_the_fields_the_extension_has():
+    """Every class the extension exports, each with exactly its fields and methods."""
+    runtime = {
+        name: {m for m in dir(cls) if not m.startswith("_")}
+        for name, cls in vars(_rs).items()
+        if isinstance(cls, type)
+    }
+    assert _stub_members() == runtime
 
 
 def test_the_check_actually_covered_the_module():

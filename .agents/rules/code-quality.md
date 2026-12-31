@@ -46,6 +46,9 @@ are in the qa-check skill (`.agents/skills/qa-check/SKILL.md`).
 - Pydantic models for all config — no raw dicts between layers
 - `SimpleNamespace` only in test fixtures and the one production placeholder, `_zero_counts()`
   (the zero-count row for a variant with no coverage); add no other
+- Read a field directly on an object with a known type (`counts.tied_with`), never through `getattr`
+  with a default or `hasattr`: a wrong name then takes the default unseen. The old places are listed
+  in `tests/test_field_reads_contract.py`, which refuses new ones in `src/gbcms/`
 
 ### pysam Type Patterns (tests)
 - Use `.cigartuples = [(op, len), ...]` NOT `.cigar = (...)`
