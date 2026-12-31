@@ -58,6 +58,12 @@ HG002 240 of 242 admitted clipped reads right; patient IMPACT tumour about 98% r
 without new truth: the matched-normal test is the listed way to settle the residual of about 1.7%. REF
 moving to neither at those rows is the judge's margin of 4, not the clips.
 
+## Depth holds every allele under the judge (RJ-38)
+
+Decided 2026-12-31 (#405): under the sequence judge a read that misses the position but shows an allele in its own
+bases counts in DP whichever allele it shows. The rules path counts only REF and ALT ones until it is removed. REF, ALT
+and `vaf` do not depend on it. Do not port the rules path's narrower gate to the judge.
+
 ## RNA `--min-mapq` defaults to 1
 
 RNA mode keeps reads STAR placed at two to four loci (MAPQ 3 or 1), counted once at the primary

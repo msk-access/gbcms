@@ -2200,20 +2200,17 @@ fn count_variant_with_mates<R: Reads + ?Sized>(
             }
         }
 
-        // ── ANCHOR OVERLAP CHECK (strict): DP, RD, and AD are all defined
-        // exclusively as depth at the variant anchor position (VCF POS).
-        // This matches samtools pileup, GATK FORMAT/DP, and VarDict conventions.
+        // ── ANCHOR OVERLAP CHECK: DP, RD and AD count the reads aligned over the
+        // variant anchor position (VCF POS), whatever they show, as samtools pileup
+        // does, and the reads that miss it but show an allele in their own bases
+        // (the two admissions below). Any other read of the classification window
+        // (±window_pad) counts nowhere: it says nothing about the locus.
         //
-        // Reads that are in the classification window (±window_pad) but do NOT
-        // overlap the anchor are used solely for haplotype evidence during
-        // allele classification above. They must NOT contribute to DP/RD/AD,
-        // because:
-        //   1. Their bases are not at the locus being reported.
-        //   2. Including them inflates DP above the true pileup depth.
-        //   3. It makes VAF (AD/DP) inconsistent with standard tools.
+        // The sequence judge admits such a read whichever allele it shows, REF, ALT
+        // or another (RJ-38); the rules path only where it shows REF or ALT.
         //
-        // REF+ALT ≤ DP is guaranteed because RD and AD are strict subsets
-        // of the anchor-overlap read set counted in DP here.
+        // REF+ALT ≤ DP is guaranteed because RD and AD are subsets of the reads
+        // counted in DP here.
         let overlaps_anchor = r_start <= variant.pos && r_end > variant.pos;
         // A read whose allele lies in its soft-clipped bases (an aligner clips an
         // ALT read near its end where the REF reads beside it align in full): the

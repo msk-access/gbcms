@@ -298,7 +298,7 @@ sub-issue of #331. 0.3 and 0.4 are open. #259 (package B) is in 6.9.0 while #276
 | Step | What | Note |
 |:--|:--|:--|
 | 2.1 | Fix the judge fault (from 1.1) | before any class below (D1-A) |
-| 2.2 | #405: which off-anchor reads count in DP (the trial's item 3) | two options, both emulated from the rules and judge arms |
+| 2.2 | #405: which off-anchor reads count in DP (the trial's item 3) | decided 2026-12-31: every allele, under the judge (RJ-38, `405-depth-rule.md`) |
 | 2.3 | #401 with #306: a found allele's 5% share (with the tied plan's part 3) | one class: the share |
 | 2.4 | The MNV and delins family: #410, #364, #414, #397 | the operator: "Decide it with this ticket's MNV family" |
 | 2.5 | #418: the judge weighs every allele a REF read reaches | the stopgap goes at the flip |
