@@ -4,14 +4,16 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-30_
+_Last updated: 2026-12-31_
 
 ## Resume here — #335: time and memory on joined lists (2026-12-30)
 
 R3 (#479, 6e60f8d4) and the count rule of #406 (#487, 1d005dc8) are in develop since 2026-12-30, and #312 is closed.
 Next is the step on time and memory (#335, #406 stays open for it): plan `docs/harness/plans/335-joined-memory.md`,
-decided 2026-12-30. Part one (each different column kept once) is built on `feature/335-joined-memory` and reviewed; its
-gates are in the plan's §9. Part two (one scoring for equal graphs) gets a trial on a throwaway copy after it.
+decided 2026-12-30. Part one (each different column kept once) is built on `feature/335-joined-memory`, reviewed, and
+passed all six gates, x86 included (plan §9). Part two (one scoring for equal graphs) is not built: its trial is 2.45
+times faster at the crowded place and 4 to 7% slower on ordinary lists on x86 (plan §6), so the joined list's time is a
+known limit.
 No comparison of allocators (decided 2026-12-30, `335-r3.md` §9). What led here:
 
 R3 (the wait for the worker threads, and mimalloc 3.7.3 as the engine's allocator; plan

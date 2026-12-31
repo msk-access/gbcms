@@ -1,10 +1,11 @@
 # #335: time and memory beside a long insertion and on joined lists
 
-Status: decided 2026-12-30 (section 11); part one built, gates 1 to 5 passed (section 9), gate 6 (x86) open · base develop 1d005dc8 (#487 merged) · parent
+Status: decided 2026-12-30 (section 11); part one built, all six gates passed (section 9); part two not built: its trial
+is 4 to 7% slower on ordinary lists on x86 (section 6) · base develop 1d005dc8 (#487 merged) · parent
 `406-joined-lists.md` §5 (the step and its bars, decided 2026-12-25) · an exact speed-up only: no count, call,
 diagnostic, log line or error may change · memory `speed-floor` (x86 decides)
 New count conditions: 0 · Builds: 6 throwaway copies (`harness/r3/mem335/build1` to `build6`, never merged) · HPC batches:
-0 so far, 1 planned (gate 6)
+1 (pf142 and pf143, 2026-12-30: gate 6 and the trial)
 
 **In short.** Beside a long listed insertion, the judge lays the masks' zone once per set of nearby length changes:
 up to 64 copies. Each read's scoring fills and stores every copy in full. That is where the memory goes: 3.1 GB at the
@@ -226,7 +227,7 @@ store keeps two generations of 8 MB a thread and drops the older one. It does no
 | Counts on our own lists and HG002 (385 runs) | 0 rows different |
 | The place with 25 insertions, 3 BAMs, 3 repeats | 2.30, 2.31 and 2.47 times less CPU: bar one met |
 | The other seven places | 1.00 to 1.34 times less |
-| Ordinary lists, 19 arms, 148 runs | no arm of 5 s or more over 1.02 (IMPACT, 20,000 rows); one short arm at 1.04 (0.6 s): bar two met here; x86 open |
+| Ordinary lists, 19 arms, 148 runs | no arm of 5 s or more over 1.02 (IMPACT, 20,000 rows); one short arm at 1.04 (0.6 s): bar two met here, not on x86 |
 | Peak memory, ordinary lists | at most 1.5 times (143 to 217 MB), at most 123 MB more; HG002 `sv` 2.25 to 2.62 GB |
 
 Three things the trial taught:
@@ -237,7 +238,25 @@ Three things the trial taught:
   columns to the states laid out like it, and about 8,400 paths there are scored again for lack of a stored one.
 - The timed arm "WES, 80 times over" is the same 3 rows 80 times, so its 17 times is no gain and is left out.
 
-A real build would use the store only where another listed row lies within the read's reach, so a lone row pays nothing.
+**The trial on x86, 2026-12-30: bar two is not met, so part two is not built** (section 11's rule; 4 repeats, 4 threads,
+medians; 0 rows different in every comparison with develop):
+
+| Judge, against part one | CPU, part one | Trial |
+|:--|--:|--:|
+| The place with 25 insertions, 3 BAMs | 74.3 s | 2.45 times less: bar one met |
+| All 24 joined pairs | 130.8 s | 1.63 times less |
+| ACCESS lists of 1,000, 5,000 and 20,000 rows, and 5,000 on 9 BAMs | 19.5 to 376 s | 1.066, 1.054, 1.069, 1.056 |
+| IMPACT lists of 1,000, 5,000 and 20,000 rows, and 5,000 on 10 BAMs | 12.3 to 474 s | 1.004, 1.044, 1.062, 1.040 |
+| The made-up list of 105 rows close together | 31.5 s | 1.060 |
+| HG002 `sv`, tandem repeats, c246 | 18.5 to 2,178 s | 0.973, 0.968, 1.008 |
+
+- It is not noise: on the four ACCESS lists every one of the 16 repeats is slower, by 3 to 8%.
+- The plan was to use the store only where another listed row lies within the read's reach, so a lone row pays nothing.
+  That does not meet the bar either: in the made-up list every row has a neighbour within 6 bases, and it is 6% slower.
+- Why x86 pays more than arm64 is not known; no profile was taken.
+- **Known limit:** the joined list's time stays: 27 s a BAM (median, this Mac) where 25 insertions share a place, 0.4 s on
+  a sample's own list.
+- Not tried: the store only where many length changes share a place. It needs a new trial and a new decision.
 
 ## 7. Effects
 
@@ -295,7 +314,7 @@ will look them up through the kept band. What it asserts stays.
 | 3. Time beside an insertion, solo, 11 each | new against develop at 0, 1, 2, 3, 6 changes: 83 bases 1.00, 0.96, 1.00, 1.00, 0.95; 147 bases 0.97, 0.98, 0.96, 0.91, 0.74; 401 bases 1.00, 1.00, 0.97, 0.97, 0.87 |
 | 4. 18 arms | 3,520 runs, 0 rows different; 317,146 log lines, 0 different; both bin-geometry checks equal |
 | 5. Solo timing, 29 arms, 220 runs | no arm slower in CPU. The nine arms of 5 s or more: 0.94 to 1.00 (table below); the MAF rows and the log lines equal in all 110 pairs |
-| 6. x86 | open: needs the operator's login |
+| 6. x86, 1,175 runs with the trial's | no list of 5 s or more over 1.02 (1.03 allowed); 0 rows different; the engine's tests pass there (668 in release, 667 in debug); table below |
 
 | Arm of 5 s or more (4 threads) | CPU, develop | New against develop | Peak MB, develop and new |
 |:--|--:|--:|--:|
@@ -309,7 +328,21 @@ will look them up through the kept band. What it asserts stays.
 | IMPACT panel | 7.0 s | 0.98 | 163, 163 |
 | HG002 long deletions | 5.5 s | 0.99 | 160, 163 |
 
-In 5 of the 110 pairs the log lines come in another order; develop's own repeats do the same on those two lists (4 threads).
+| x86 (4 threads, medians of 2 to 4) | CPU, develop | New against develop | Peak MB, develop and new |
+|:--|--:|--:|--:|
+| The 8 production-like DNA lists, judge, summed | 1,406 s | 1.004 (0.990 to 1.008) | at most 1.15 times (2,230, 2,560) |
+| The same lists, default path, summed | 396 s | 1.003 (0.972 to 1.019) | at most 1.08 times (604, 654) |
+| 24 joined pairs, judge, summed | 129.6 s | 1.009 | at most 1.03 times |
+| The made-up list of 105 rows close together, judge | 30.9 s | 1.017 | 100, 103 |
+| HG002 `sv`, the whole list, judge | 2,278 s | 0.956 | 2,738, 2,102 |
+| HG002 tandem repeats, judge | 87.0 s | 0.958 | 522, 436 |
+| HG002 c246, judge | 18.5 s | 0.999 | 282, 269 |
+| Beside the 22.7 kb insertion, 0, 3 and 4 changes | 45.2, 138.6, 117.5 s | 0.845, 0.498, 0.655 | 3,174, 507 at 4 |
+| Beside 83, 147 and 401 bases, 0 to 6 changes | 0.4 to 3.3 s | 0.74 to 1.008 | 421, 176 at 147 bases, 6 changes |
+
+On x86 the memory at the most changes is 1.35 to 1.53 times that at none (develop 2.1 to 6.2).
+
+In 5 of the 110 pairs (this Mac) the log lines come in another order; develop's own repeats do the same on those two lists (4 threads).
 
 **Time, mine:** the code and tests under an hour; gates 2 and 3 about 15 minutes; gate 4 about 2.5 hours and gate 5
 about 2 hours 45 minutes (R3's times, on a quiet machine); gate 6 one to two hours after the login.
@@ -322,7 +355,7 @@ about 2 hours 45 minutes (R3's times, on a quiet machine); gate 6 one to two hou
   widens by the insertion's length); a ticket if a real list ever holds one.
 - **The graphs still hold every copy** (47 MB a build at the worst site). The cap bounds it, and the bar is met without
   changing it.
-- **x86 times** are not measured yet (gate 6).
+- **The x86 lists** hold no RNA sample. RNA was timed on this Mac only, on the default path (gate 5).
 
 ## 11. Decided
 
@@ -344,3 +377,5 @@ about 2 hours 45 minutes (R3's times, on a quiet machine); gate 6 one to two hou
   own sites. It planted 25 faults; six passed the new tests. The random graphs now hold the shapes that show them, and one
   weak spot no production code reaches is closed (a path run again left the kept band of the run before).
 - 2026-12-30: part one passed gates 1 to 5 (section 9). Gate 6 waits for the operator's login.
+- 2026-12-31: gate 6 passed (section 9). The trial of part two fails bar two on x86, so by section 11 part two is not built
+  (section 6).
