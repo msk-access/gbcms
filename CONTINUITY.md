@@ -16,7 +16,9 @@ decision is measured and shown on one visual page, one at a time.
   `docs/harness/plans/401-found-share.md`; branch `feature/401-found-share`). The search for unlisted alleles goes in 6.8.0,
   before #331: measured, not built, and too slow on the hard public sets (section 9). Parked: how nearness is counted
   (section 8), and one wrong base in an allele the search builds (section 9).
-- **Next, in this order:** #306, #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
+- **#306 decided 2027-01-01:** the line (3 fragments and 5%) stays sharp, and rows near it get no note (RJ-25; the same plan,
+  section 10; the same branch).
+- **Next, in this order:** #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
 
 ## Before — #335: time and memory on joined lists (2026-12-30)
 

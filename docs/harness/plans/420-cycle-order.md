@@ -299,7 +299,7 @@ sub-issue of #331. 0.3 and 0.4 are open. #259 (package B) is in 6.9.0 while #276
 |:--|:--|:--|
 | 2.1 | Fix the judge fault (from 1.1) | before any class below (D1-A) |
 | 2.2 | #405: which off-anchor reads count in DP (the trial's item 3) | decided 2026-12-31: every allele, under the judge (RJ-38, `405-depth-rule.md`) |
-| 2.3 | #401 with #306: a found allele's 5% share (with the tied plan's part 3) | #401 decided 2027-01-01: the share stays, a tie is partial, and the search for unlisted alleles is built in 6.8.0, before #331 (RJ-25, `401-found-share.md` §9); #306 open |
+| 2.3 | #401 with #306: a found allele's 5% share (with the tied plan's part 3) | #401 decided 2027-01-01: the share stays, a tie is partial, and the search for unlisted alleles is built in 6.8.0, before #331 (RJ-25, `401-found-share.md` §9); #306 decided 2027-01-01: the line stays sharp, with no note, and the tied plan's part 3 is not built (§10) |
 | 2.4 | The MNV and delins family: #410, #364, #414, #397 | the operator: "Decide it with this ticket's MNV family" |
 | 2.5 | #418: the judge weighs every allele a REF read reaches | the stopgap goes at the flip |
 | 2.6 | The new classes from 1.2 | each on its own page |

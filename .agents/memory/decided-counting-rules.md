@@ -111,5 +111,8 @@ for long deletions stays.
 allele it is nearest. Do not propose the larger allele again: it hides a real allele beside a rare ALT. Parked, its own ticket: at a 1-base
 deletion beside a run of T, nearness is counted place by place and picks the wrong allele (plan `401-found-share.md` section 8).
 
+**The line of 3 fragments and 5% stays sharp** (decided 2027-01-01, RJ-25, #306). One fragment can flip a row; that is accepted (21 of 21,440 internal
+rows, one by more than 0.01 in VAF). Do not propose a note on the rows near it, two lines, or a name for alleles under the share again.
+
 **The search for unlisted alleles goes in 6.8.0** (decided 2027-01-01, #401), before the sequence judge becomes the DNA default: without it the judge
 counts more wrong ALT reads at insertions and delins than the rules path. Measured, not built; it must meet the 3% speed bar (plan section 9).
