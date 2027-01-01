@@ -12,7 +12,10 @@ _Last updated: 2026-12-31_
 decision is measured and shown on one visual page, one at a time.
 - **#405 decided 2026-12-31:** under the judge a read off the position counts in DP whichever allele it shows (RJ-38;
   plan `docs/harness/plans/405-depth-rule.md`; branch `feature/405-depth-rule`).
-- **Next, in this order:** #401 (with #306), #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
+- **#401 decided 2027-01-01:** a tie with an unlisted allele is partial, and the share stays as it is (RJ-25; plan
+  `docs/harness/plans/401-found-share.md`; branch `feature/401-found-share`). Open there: which release gets the search
+  for unlisted alleles, and a parked fault in how nearness is counted (section 8).
+- **Next, in this order:** #306, #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
 
 ## Before — #335: time and memory on joined lists (2026-12-30)
 

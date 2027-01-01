@@ -1,6 +1,7 @@
 # How many reads make an allele that nobody listed (#401, with #306)
 
-Status: measured; decided 2027-01-01 that a tie is partial, with no exception for reach (RJ-25; section 7). Open: the share, and the release of the search. The base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8
+Status: measured; decided 2027-01-01 that a tie is partial, with no exception for reach (RJ-25; section 7),
+and that the share stays as it is, option A (section 8). Open: the release of the search. The base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8
 (section 6, 2026-12-31); scored by what each read shows, with the witness rule, it passes all marks but speed on HG002 (section 7,
 2027-01-01). Options A to D and the bar were fixed before any number was read; E was added after (section 4).
 
@@ -386,3 +387,41 @@ solve both before this can be the default. Not compared with the C++ tool.
 
 **What this cannot see.** A real second allele in a patient; RNA on the judge (#333); the structural set under `subo` and `subp`
 (stopped to free the machine; `allo` is the version that stands).
+
+## 8. The share: option A stays (decided 2027-01-01)
+
+The share stays as it is: 3 fragments or more, and 5% of the fragments of the allele the found one is nearest. All five options were run again with
+the search on and a tie partial (`allp`, the decided rule), since sections 4 and 5 were measured without them.
+
+**Known molecules** (section 5's mixes; `share401t.py`). A equals the saved run.
+
+| | A | B | C | D | E |
+|:--|--:|--:|--:|--:|--:|
+| Reads of another allele counted ALT (`absent` + `rare` + `low`) | 82 | 506 | 450 | 701 | 82 |
+| True ALT reads counted ALT (the same three) | 2,180 | 2,228 | 2,188 | 2,232 | 2,180 |
+| Reads of another allele counted REF (`loh`) | 186 | 186 | 229 | 229 | 229 |
+| Reads that move with no second allele (`clean`, `hom`) | - | 0 | 0 | 0 | 0 |
+
+**HG002** (`share401q.py`, `share401x.py`). The options differ at 4 rows of the structural set and at none of the other sets; one row moves:
+chr4:660975, (RD, AD, partial) (0, 19, 12) under A and (0, 29, 1) under the others. The truth holds the insertion on both copies. Of the 89 reads over
+the spot, 82 fit the ALT better, 7 fit both the same and none fits REF better, so VAF 1.0 is right. The rules path counts (18, 23, 39) there, VAF 0.56,
+and 17 of its 18 REF reads fit the ALT better.
+
+**Internal data** (`share401q.py`, `int401*.py`; IMPACT, ACCESS, WES; 799 runs, 21,440 rows, 717 presence tests).
+
+- Rows where a read moves against A: B 1, C 1, D 10, E 0. An ALT count moves only under D: 4 rows, 3 variants (one counted in two runs), 37 reads from
+  partial to ALT.
+- What the reads of the 3 variants show. A 16-base change: a real second allele, the ALT with another last base, in 24 fragments on both strands; A is
+  right. A 19-base deletion: 3 reads that show one other base, partial under A and ALT under D; A is right. A 1-base deletion beside a run of 9 T: see
+  the fault below.
+- Insertions of 10 bases or more (104 rows; the longest 90 bases), each read laid whole on both alleles: 13 of 35,588 REF calls of the rules path
+  fit the ALT better, 0 of 35,588 of the judge. HG002's fault on the rules path is not seen here, and no insertion here is as long.
+
+**Fault found, parked: nearness is counted place by place.** In the third variant 4 fragments spell, as far as the reads show, the ALT with one T more.
+That is one change from the ALT (121 fragments) and two from REF (22). `carrier.rs` (`source`, over `apart`) compares the window place by place, so the
+added T shifts every later base and REF is the nearest. Against REF's 22 the allele passes; against the ALT's 121 it would need 7 and fail. 28 reads,
+most likely true ALT, stay partial (VAF 0.81 against 0.84). Read from the code and the reads; no change was tried. It is a fault of the measure, older
+than this ticket, and needs its own ticket. None of B, C and E mends it.
+
+**What this cannot see.** RNA under the judge (#333: run the options again there); how many other rows the fault touches; a tumour whose molecules are
+known. The line itself (one fragment more or less) is #306.

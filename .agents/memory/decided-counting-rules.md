@@ -106,3 +106,7 @@ high-fraction somatic event the clinical sign-out understated about sevenfold. T
 **A tie with an unlisted allele is partial** (decided 2027-01-01, RJ-25, #401). A read that fits the given ALT and another allele the reads spell
 counts `partial_alt`, however deep the two first differ: no exception for reach at insertions. Do not propose the reach limit again; RJ-24's limit
 for long deletions stays.
+
+**The share of an unlisted allele stays** (decided 2027-01-01, RJ-25, #401). Present means 3 fragments or more and 5% of the fragments of the
+allele it is nearest. Do not propose the larger allele again: it hides a real allele beside a rare ALT. Parked, its own ticket: at a 1-base
+deletion beside a run of T, nearness is counted place by place and picks the wrong allele (plan `401-found-share.md` section 8).
