@@ -33,6 +33,22 @@ regenerating a section.
 
 ---
 
+## [LRN-20270101-001] rule-body | new options were added to a question while it was open
+- **Status:** resolved.
+- **Cause:** rule-body. On #401 the operator was asked to choose about a tie; while the question was open I added a limit, then a note, each
+  found on the way, so one question looked like three and none could be judged.
+- **Fix now:** `.agents/memory/working-agreements.md`, "Explain so the operator can follow": one question, its options fixed before it is asked.
+- **Promotion target:** that line; no rule file changes.
+
+## [LRN-20261231-001] rule-trigger | a search was scored against the sample's copies, not against what the reads show
+- **Status:** open (the promotion waits for the operator).
+- **Cause:** rule-trigger. The rule exists (memory `genotyper-not-caller`: a score's truth is the reads' bases). For #401
+  reads that show another base than the given ALT were still reported as lost true ALT reads, because their molecule came
+  from the ALT's copy, and a way to tell errors from alleles was asked for, which is a caller's question.
+- **Fix now:** the plan `docs/harness/plans/401-found-share.md`, section 6, scores the same reads by their own bases.
+- **Promotion target:** `.agents/rules/decision-protocol.md`, section 7: a read whose own confident bases contradict the
+  given ALT is never counted as a lost ALT read, whatever its molecule.
+
 ## [LRN-20261229-001] rule-body | delete commands were given before saying what could be moved instead
 - **Status:** resolved.
 - **Cause:** rule-body. For a clean-up of old result folders I gave the commands and offered no way to move anything

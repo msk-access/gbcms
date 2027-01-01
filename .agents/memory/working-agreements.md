@@ -34,6 +34,8 @@ profiles only, and log every HPC step. Home of the rule: `docs/harness/plan-firs
 
 The operator follows from the app, often after time away; a label helps only once its meaning is in
 front of them.
+- **Fix the options before asking** (2027-01-01). One question, all its options known and measured first. What turns up while it is open is a
+  finding to explain or to park, not a new option. When the facts do change the options, say what was decided, what is withdrawn and what is left.
 - **Describe first, label in brackets** (2026-10-25: "when explaining dont just say RJ, Phase A etc,
   describe it and mention those in bracket"). Say what the thing is or does, then the label:
   "the fix round on the graph scorer (phase C)", "clipped bases inside the fragment are the read's own

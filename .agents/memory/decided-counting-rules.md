@@ -102,3 +102,7 @@ bias inflates a deletion's fraction. Why (2026-10-08): I advised ALT/depth for a
 deletion (7.9%); the informative VAF was about 48% in the tumour and 0% in the matched normal, a
 high-fraction somatic event the clinical sign-out understated about sevenfold. The docs already said
 `VAF = AD/(RD+AD)` (`docs/index.md`, `docs/reference/architecture.md`, `allele-classification.md`).
+
+**A tie with an unlisted allele is partial** (decided 2027-01-01, RJ-25, #401). A read that fits the given ALT and another allele the reads spell
+counts `partial_alt`, however deep the two first differ: no exception for reach at insertions. Do not propose the reach limit again; RJ-24's limit
+for long deletions stays.
