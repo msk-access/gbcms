@@ -1,7 +1,8 @@
 # How many reads make an allele that nobody listed (#401, with #306)
 
-Status: measured; decided 2027-01-01 that a tie is partial, with no exception for reach (RJ-25; section 7),
-and that the share stays as it is, option A (section 8). Open: the release of the search. The base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8
+Status: measured and decided 2027-01-01: a tie is partial, with no exception for reach (RJ-25; section 7); the share
+stays as it is, option A (section 8); the search goes in 6.8.0, before the judge becomes the default (section 9). The search is
+measured and not built. The base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8
 (section 6, 2026-12-31); scored by what each read shows, with the witness rule, it passes all marks but speed on HG002 (section 7,
 2027-01-01). Options A to D and the bar were fixed before any number was read; E was added after (section 4).
 
@@ -371,7 +372,7 @@ Likely RJ-13's cut of a clip past the fragment's end, measured without the inser
 | 2. Wrong ALT reads fall at depth, rise in none | passes: absent 52 to 10, rare 46 to 7, low 74 to 17; `loh` and `lohA` unchanged (second allele under 5%) |
 | 3. No second allele: at most 0.1% of ALT reads leave | passes: 0 of 39,587 |
 | 4. HG002: a read that leaves ALT shows a base not the ALT's | passes: 69 reads leave ALT (c246 40, tr 8, structural set 21) and all 69 show another base. Net against the copy a molecule came from: c246 0, tr 8 and the structural set 14 fewer true ALT reads, each with a base that is not the ALT's; REF counted ALT falls from 77 to 50 on c246 |
-| 5. Patient sets | passes: 0 ALT reads move in 23,478 rows; 3 IMPACT rows lose 4 REF reads to partial; ACCESS 3,611 and WES 354 rows: 0 move. Section 6's false find is gone |
+| 5. Patient sets | passes: 0 ALT reads move in 23,478 rows; 2 IMPACT rows lose 4 REF reads to partial and in 1 more a read goes from neither to partial (corrected, section 9); ACCESS 3,611 and WES 354 rows: 0 move. Section 6's false find is gone |
 | 6. Each accepted allele on 3 fragments or more, outside the engine | passes: 3 to 71 on c246, tr and the structural set, 6 or more on the patient sets. Read as: nearer the found allele than the ALT, and nearer the ALT than REF. "At most 2 other changes" cannot be checked base by base, since a neighbour's gap is one change to the engine and many bases to the check |
 | 7. Contract tests | pass: Rust 671; Python 3,703, the same 9 failures as without the search |
 | 8. At most 3% slower | **fails on the public sets.** Patients pass: ACCESS -0.9 and -0.3%, IMPACT +0.4, 0.0 and +2.1%, WES -0.2% (1.1 s). HG002 slices +20.9%, c246 +10.2%, tr +27.1%, deep `hom` +29.1%, deep `low` +49.9% (solo CPU, median of 3, 7 to 67 s) |
@@ -425,3 +426,47 @@ than this ticket, and needs its own ticket. None of B, C and E mends it.
 
 **What this cannot see.** RNA under the judge (#333: run the options again there); how many other rows the fault touches; a tumour whose molecules are
 known. The line itself (one fragment more or less) is #306.
+
+## 9. The release: the search goes in 6.8.0 (decided 2027-01-01)
+
+**Decided 2027-01-01: the search for unlisted alleles (`allp`: changed bases, gaps and extra bases; a tie is partial) goes in 6.8.0, before the
+sequence judge becomes the DNA default (#331).** The other choice was after 6.8.0.
+
+**Why.** At insertions and complex changes the judge without the search counts more wrong ALT reads than today's default does, so the new
+default would be worse there than the old one until the next release, and the counts would change twice.
+
+**Known molecules** (`rel401.py`; section 5's mixes `absent`, `rare` and `low`; 80 public places, 4,780 reads of an allele nobody listed):
+
+| | Today's default (rules) | Judge, no search | Judge with the search |
+|:--|--:|--:|--:|
+| Reads of the unlisted allele counted ALT | 137 | 288 | 82 |
+| of them at insertions of 50 to 299 bases | 96 | 221 | 50 |
+| of them at insertions of 10 to 49 bases | 2 | 21 | 0 |
+| of them at delins | 1 | 15 | 1 |
+| of them at all other types | 38 | 31 | 31 |
+| True ALT reads counted ALT | 2,158 | 2,224 | 2,180 |
+
+Example (chr3:5835398, 36 inserted bases; the row lists T at the 18th, the sample holds A there; 23 reads, true ALT 0): ALT 2, 11 and 0.
+
+**Internal data** (21,440 rows; search off against `allp`). No ALT read changes. 5 REF calls turn partial, in 2 IMPACT rows of one BAM; in a third
+row 2 reads go from neither to partial. ACCESS and WES: nothing moves. Section 7 first said 3 rows for the REF calls; it is 2.
+
+- The 2 rows are two listed FLT3 duplications of 21 and 36 bases. The 5 calls come from 4 reads. The reads carry another
+  duplication there that nobody listed: its extra bases, absent from REF there, are in 14 reads of 12 fragments, on both strands.
+  Without the search the judge knows only REF and the listed alleles, so REF is the least bad fit. With it, 4 of the 5 calls fit
+  the unlisted allele better than REF and 1 ties (`ref2part.py`, `ref2part2.py`, `ref2part3.py`).
+- Three of the 4 reads show the other duplication clearly, over 7 to 25 bases; the fourth shows 2 of its bases.
+- Not all are caught: in each row 1 of the 14 reads with the extra bases still counts as REF.
+
+**Cost.** The search exists only in a measuring build. The contract tests of the final build give the same with the search and without it (Rust 671
+pass; Python 3,717 pass, and the same 3 fail, which the test copy causes). Speed (solo CPU, search against none; median of 3, ACCESS's second run of 9):
+IMPACT +0.7, +0.3 and +2.2%; ACCESS -0.3 and +2.2%; WES -0.6%; HG002 slices +10.6%, c246 +8.7%, tr +13.3%, deep `hom` +16.7%, deep
+`low` +60.9%. Mark 8 (3%) fails on the public sets, so the product code must be faster than the measuring build.
+
+**Before it lands:** the speed bar above on every set; the ACCESS cell of 20,000 rows on one BAM again against the C++ tool (bar 1.5; 1.41 without the
+search); red tests first; the counts of this section again on the product build.
+
+**What this cannot see.** RNA (#333: run sections 5, 8 and 9 again there); how today's default counts the 5 FLT3 reads.
+
+**Fault found, parked: one base of a built allele.** At the 21-base row above the search writes the unlisted 33-base duplication with an A where all
+12 fragments show G. It changes the direction of none of the 5 calls. The cause is not looked for; it must be understood before the search lands.

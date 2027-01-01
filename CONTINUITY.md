@@ -4,7 +4,7 @@
 > Update the **Now** and **Next** sections as work progresses. When a "Now" section is finished,
 > move it to `.agents/archive/CONTINUITY_ARCHIVE.md` (older sections live there).
 
-_Last updated: 2026-12-31_
+_Last updated: 2027-01-01_
 
 ## Resume here — the decisions before the judge becomes the default (2026-12-31)
 
@@ -13,8 +13,9 @@ decision is measured and shown on one visual page, one at a time.
 - **#405 decided 2026-12-31:** under the judge a read off the position counts in DP whichever allele it shows (RJ-38;
   plan `docs/harness/plans/405-depth-rule.md`; branch `feature/405-depth-rule`).
 - **#401 decided 2027-01-01:** a tie with an unlisted allele is partial, and the share stays as it is (RJ-25; plan
-  `docs/harness/plans/401-found-share.md`; branch `feature/401-found-share`). Open there: which release gets the search
-  for unlisted alleles, and a parked fault in how nearness is counted (section 8).
+  `docs/harness/plans/401-found-share.md`; branch `feature/401-found-share`). The search for unlisted alleles goes in 6.8.0,
+  before #331: measured, not built, and too slow on the hard public sets (section 9). Parked: how nearness is counted
+  (section 8), and one wrong base in an allele the search builds (section 9).
 - **Next, in this order:** #306, #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
 
 ## Before — #335: time and memory on joined lists (2026-12-30)
