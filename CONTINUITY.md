@@ -6,19 +6,32 @@
 
 _Last updated: 2027-01-01_
 
-## Resume here — the decisions before the judge becomes the default (2026-12-31)
+## Resume here — the decisions before the judge becomes the default (2027-01-01)
 
-#335, #368 and #369 are closed (2026-12-31), #406 is closed and its last step is in develop (#488, 53f2663f). Each open
+#335, #368, #369, #405 and #406 are closed, and all the work so far is in develop at dcb7f6ef (#488 to #491). Each open
 decision is measured and shown on one visual page, one at a time.
 - **#405 decided 2026-12-31:** under the judge a read off the position counts in DP whichever allele it shows (RJ-38;
-  plan `docs/harness/plans/405-depth-rule.md`; branch `feature/405-depth-rule`).
+  plan `docs/harness/plans/405-depth-rule.md`).
 - **#401 decided 2027-01-01:** a tie with an unlisted allele is partial, and the share stays as it is (RJ-25; plan
-  `docs/harness/plans/401-found-share.md`; branch `feature/401-found-share`). The search for unlisted alleles goes in 6.8.0,
-  before #331: measured, not built, and too slow on the hard public sets (section 9). Parked: how nearness is counted
-  (section 8), and one wrong base in an allele the search builds (section 9).
+  `docs/harness/plans/401-found-share.md`). The search for unlisted alleles goes in 6.8.0, before #331: measured, not
+  built, and too slow on the hard public sets (section 9).
 - **#306 decided 2027-01-01:** the line (3 fragments and 5%) stays sharp, and rows near it get no note (RJ-25; the same plan,
-  section 10; the same branch).
-- **Next, in this order:** #397 part 2, #364, #410. Then #332 (tests), #334, #336 and #337.
+  section 10).
+
+**Left for the next iteration** (each on the operator's word):
+1. Close #401 and #306, with a comment that gives the decision.
+2. Three count decisions, in this order: #397 part 2 (a delins that replaces 50 REF bases or more: does a read that ends
+   inside the event count?), #364 (a delins read that shows the other allele's base at a changed base: partial or not?),
+   #410 (reads that carry a listed MNV and a listed insertion inside it: partial for both rows, or ALT?).
+3. Two builds before #331: the search for unlisted alleles (#492: its five tests first, then speed, then the cause of one
+   wrong base) and how nearness is counted (#493).
+4. Then #332 (tests), #334 (acceptance), #336 (HPC gate) and #337 (the switch). RNA (#333) stays apart; it measures the
+   decisions of #401 and #306 again.
+5. The 30 old places that read a field by its name with a silent default (`OLD_PLACES` in
+   `tests/test_field_reads_contract.py`; #490 blocks new ones): a clean-up in four commits, with no count change.
+
+Found, with no ticket: the naming scan can name an allele the reads do not carry at a deletion that runs past its window
+(`docs/harness/plans/tied-listed-reads.md`, section 7).
 
 ## Before — #335: time and memory on joined lists (2026-12-30)
 

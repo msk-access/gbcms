@@ -70,8 +70,8 @@ piece of the read and ties ALT. It is a separate scorer question.
 | J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73), 2026-12-13 (pf101, after #335 phase 2), 2026-12-19 (pf121, after phase 3) and 2026-12-23 (pf137, with V, R1 and R3) | pf137: met in 7 of 8 cells, 1.41 in the last (ACCESS 20,000 × 1); not level (pf139, 2026-12-24: 1.90 on ACCESS and 1.35 on IMPACT at 40,000 rows), a known limit (decided 2026-12-24, `335-v.md` §8, §11); the bound of 1.5 is met in every cell; table in 1.4 |
 | J5, HPC gate (#336) | not started | |
 | J6, switch-over (#337) | not started | 14 TEMPORARY judge switches to remove; `--rescue-homopolymer` to remove (#261) |
-| Before #331 | #401 (a found allele's share), #405 (DP for off-anchor reads) | not started; batch680 holds their arms |
-| Decide with the default | #410, #364, #414, #397 (the MNV and delins family), #418 (a stopgap to remove), #406 (memory) | measured in part |
+| Before #331 | #401 and #306 (a found allele's share and its line), #405 (DP for off-anchor reads) | decided 2026-12-31 and 2027-01-01 (section 3, rows 2.2 and 2.3); left to build: #492 (the search for unlisted alleles) and #493 (how nearness is counted) |
+| Decide with the default | #397 part 2, #364, #410 (the MNV and delins family), #418 (a stopgap to remove) | measured in part; #414 and #406 are closed |
 | Acceptance rows (the judge already counts them right) | #417, #425, #290, #276, #293 | close at the flip |
 
 ### 1.3a J1's 98 DNA failures, sorted (Stage 1.3, 2026-11-12)
@@ -300,7 +300,7 @@ sub-issue of #331. 0.3 and 0.4 are open. #259 (package B) is in 6.9.0 while #276
 | 2.1 | Fix the judge fault (from 1.1) | before any class below (D1-A) |
 | 2.2 | #405: which off-anchor reads count in DP (the trial's item 3) | decided 2026-12-31: every allele, under the judge (RJ-38, `405-depth-rule.md`) |
 | 2.3 | #401 with #306: a found allele's 5% share (with the tied plan's part 3) | #401 decided 2027-01-01: the share stays, a tie is partial, and the search for unlisted alleles is built in 6.8.0, before #331 (RJ-25, `401-found-share.md` §9); #306 decided 2027-01-01: the line stays sharp, with no note, and the tied plan's part 3 is not built (§10) |
-| 2.4 | The MNV and delins family: #410, #364, #414, #397 | the operator: "Decide it with this ticket's MNV family" |
+| 2.4 | The MNV and delins family: #397 part 2, #364, #410 (#414 is closed; what it left is in #397) | the operator: "Decide it with this ticket's MNV family" |
 | 2.5 | #418: the judge weighs every allele a REF read reaches | the stopgap goes at the flip |
 | 2.6 | The new classes from 1.2 | each on its own page |
 | 2.7 | A new baseline batch on the settled code (all four sets, local) | the arms for stages 3 and 4 |
