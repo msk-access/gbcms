@@ -8,7 +8,8 @@ plan-first page is used for its form; this item is not one of the trial's count-
 and it keeps a cost log)
 Rounds: 1 of 2 · New conditions: 1 of 3 · Builds: 2 measurement builds used (trace-only, never merged;
 operator, 2026-11-12: "Ok lets do it", then "Yes, one more trace"), the final build merged · HPC
-batches: 0 of 1 · Part 3 and the open question moved to #306 (operator, 2026-11-12)
+batches: 0 of 1 · Part 3 and the open question moved to #306 (operator, 2026-11-12), and decided there
+2027-01-01: not built
 
 ## 1. The class
 
@@ -219,8 +220,9 @@ batches: 0 of 1 · Part 3 and the open question moved to #306 (operator, 2026-11
   after it, and a deletion with a listed MNV past its end. The flag shows these rows' reads while
   those tickets decide their counts.
 - **#306:** part 3 and the open question moved there (operator, 2026-11-12). They name alleles under
-  the 5% cliff, so they belong with the cliff's own decision. #306 also needs the naming scan to
-  widen over a deletion that runs past its window (the 69-base deletion row, section 7).
+  the 5% cliff, so they belong with the cliff's own decision. **Decided there 2027-01-01: not built**
+  (`401-found-share.md` section 10). The naming scan still has to widen over a deletion that runs past
+  its window (the 69-base deletion row, section 7): parked, with no ticket of its own.
 - **#337 (J6):** the migration notes name `TIED_WITH` and the two naming changes.
 - **A separate question, not this item (it changes `partial_alt`):** the same evidence is filed in
   two places. A read that ties ALT and another allele, with plain REF beaten, is partial when the
