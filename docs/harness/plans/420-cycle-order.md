@@ -70,7 +70,7 @@ piece of the read and ties ALT. It is a separate scorer question.
 | J4, speed (#335) | measured 2026-10-30, 2026-11-13 (pf73), 2026-12-13 (pf101, after #335 phase 2), 2026-12-19 (pf121, after phase 3) and 2026-12-23 (pf137, with V, R1 and R3) | pf137: met in 7 of 8 cells, 1.41 in the last (ACCESS 20,000 × 1); not level (pf139, 2026-12-24: 1.90 on ACCESS and 1.35 on IMPACT at 40,000 rows), a known limit (decided 2026-12-24, `335-v.md` §8, §11); the bound of 1.5 is met in every cell; table in 1.4 |
 | J5, HPC gate (#336) | not started | |
 | J6, switch-over (#337) | not started | 14 TEMPORARY judge switches to remove; `--rescue-homopolymer` to remove (#261) |
-| Before #331 | #401 and #306 (a found allele's share and its line), #405 (DP for off-anchor reads) | decided 2026-12-31 and 2027-01-01 (section 3, rows 2.2 and 2.3); left to build: #492 (the search for unlisted alleles) and #493 (how nearness is counted) |
+| Before #331 | #401 and #306 (a found allele's share and its line), #405 (DP for off-anchor reads) | decided 2026-12-31 and 2027-01-01 (section 3, rows 2.2 and 2.3); left to build: #492 (the search for unlisted alleles) and #493 (how nearness is counted); three questions they left: #495 |
 | Decide with the default | #397 part 2, #364, #410 (the MNV and delins family), #418 (a stopgap to remove) | measured in part; #414 and #406 are closed |
 | Acceptance rows (the judge already counts them right) | #417, #425, #290, #276, #293 | close at the flip |
 

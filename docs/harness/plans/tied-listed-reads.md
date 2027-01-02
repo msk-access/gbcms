@@ -222,7 +222,7 @@ batches: 0 of 1 · Part 3 and the open question moved to #306 (operator, 2026-11
 - **#306:** part 3 and the open question moved there (operator, 2026-11-12). They name alleles under
   the 5% cliff, so they belong with the cliff's own decision. **Decided there 2027-01-01: not built**
   (`401-found-share.md` section 10). The naming scan still has to widen over a deletion that runs past
-  its window (the 69-base deletion row, section 7): parked, with no ticket of its own.
+  its window (the 69-base deletion row, section 7): #495.
 - **#337 (J6):** the migration notes name `TIED_WITH` and the two naming changes.
 - **A separate question, not this item (it changes `partial_alt`):** the same evidence is filed in
   two places. A read that ties ALT and another allele, with plain REF beaten, is partial when the

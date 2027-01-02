@@ -147,7 +147,7 @@ Options the reviews add:
 Reading: the defect is in the mechanism (the test counts the reads an item helps, never the reads
 it harms; every share is a stand-in for the harm). The measurement supports B over A (the order
 bias, the decided text, 0 conditions, no read lost). It does not support C′ over B. Dilution
-(5 of 8 made-up shapes; 13 patient reads at 2 rows) is the share family's question (#306, #401),
+(5 of 8 made-up shapes; 13 patient reads at 2 rows) is the share family's question (#306, #401; since 2027-01-02 #495),
 where C′ and E can be measured with a harm count in the trace and a negative shape for
 d55c5041's harm.
 

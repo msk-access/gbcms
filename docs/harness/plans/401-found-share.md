@@ -2,10 +2,11 @@
 
 Status: measured and decided 2027-01-01: a tie is partial, with no exception for reach (RJ-25; section 7); the share
 stays as it is, option A (section 8); the search goes in 6.8.0, before the judge becomes the default (section 9); the
-line of 3 fragments and 5% stays sharp, with no note on the rows near it (#306; section 10). The search is measured and
-not built. The base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8 (section
-6, 2026-12-31); scored by what each read shows, with the witness rule, it passes all marks but speed on HG002 (section
-7, 2027-01-01). Options A to D and the bar were fixed before any number was read; E was added after (section 4).
+line of 3 fragments and 5% stays sharp, with no note on the rows near it (#306; section 10). The line of 2 fragments in
+the error census stays at 2 (#306, decided 2027-01-02; section 10). The search is measured and not built. The
+base-by-base search was measured twice: scored by the molecule's copy it fails marks 4, 6 and 8 (section 6, 2026-12-31);
+scored by what each read shows, with the witness rule, it passes all marks but speed on HG002 (section 7, 2027-01-01).
+Options A to D and the bar were fixed before any number was read; E was added after (section 4).
 
 ## 1. The question
 
@@ -485,7 +486,8 @@ One fragment can change the calls of many reads at once. That is accepted, becau
   the ties leave too. This is the middle zone of section 2. The ticket's graded share comes to the same under the judge, because the reads
   that spell the allele are partial already. Two thresholds with a memory (hysteresis) have no meaning in a single pass.
 
-**The line moved by one fragment** (`near306.py`, `cliff306.py`; the presence test and the error census move together). A run was counted
+**The line moved by one fragment** (`near306.py`, `cliff306.py`; the presence test. The error census moves with it in this build, but
+the judge never runs it, so this table says nothing about its line; that is below). A run was counted
 again where a test sits on the line or one short of it, or where the log does not hold the test. The others cannot change; 83 of them
 were counted again all the same, and none does.
 
@@ -523,6 +525,21 @@ partial) is (16, 0, 16). With any one of the 3 taken out it is (16, 10, 0), VAF 
 One higher keeps 217 more true ALT reads on HG002 (0.7%) and lets more wrong ALT reads in, in both tests. The scorer goes by the molecule's copy, so
 the 217 can hold reads like the example's, which this rule makes partial; how many was not counted. The 3 and the 5% were not open here (section 8).
 
+**The line of 2 in the error census: kept at 2 (decided 2027-01-02).** This is the line #306 was written about: a wrong base that repeats
+on 2 fragments and 5% is another allele's (RJ-26). Only the rules path uses it, which is today's default and RNA. The sequence judge did
+not run it once in 806 DNA runs, so it ends for DNA with #331. On the rules path (`census306.py`, from the logs of section 4):
+
+| | Rows | Rows with exactly 2, where 2 is the line | Change, both lines one higher | VAF by more than 0.01 |
+|:--|--:|--:|--:|--:|
+| IMPACT | 20,471 | 15 | 5 | 2 |
+| ACCESS | 629 | 0 | 0 | 0 |
+| WES | 340 | 0 | 0 | 0 |
+| RNA, FORTE | 68 | 0 | 0 | 0 |
+| HG002, seven sets of hard places | 4,779 | 89 | 54 | 52 |
+
+The changes are the most this line can do: section 4's run moves both lines at once, and 3 in place of 2 was not measured alone. The
+build does not take this line below 2.
+
 **What this cannot see.** RNA (#333: run this section again there); a third allele in a tumour with known molecules, which HG002 cannot show;
 a test of the search that is one fragment short, which the log does not hold (most likely the 12 rows above; not checked).
 
@@ -531,4 +548,4 @@ a test of the search that is one fragment short, which the log does not hold (mo
 - **How a fragment is counted toward the line.** In the example 7 of the 10 fragments that show the other allele do not count: 6 have a base
   under Q20 somewhere in the stretch, 1 has its start clipped. This is about the count, not about the line (for #492, the search).
 - **The naming scan and long deletions** (`tied-listed-reads.md`, section 7): it reads only the visible end of a deletion that runs past
-  its window, so it can name an allele the reads do not carry. It was tied to #306 and has no ticket of its own.
+  its window, so it can name an allele the reads do not carry. It was tied to #306; now #495.
